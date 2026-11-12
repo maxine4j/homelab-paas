@@ -11,7 +11,7 @@ const ToolGroup = ({ items }: { items: AgentItem[] }) => {
 				? "completed"
 				: undefined;
 	return (
-		<details className='agent-tool-group'>
+		<details className='agent-tool-group' data-scroll-id={`item:${items.at(0)!.id}`}>
 			<summary>
 				<span className='agent-tool-indicator' data-status={status} aria-hidden='true'>
 					{running ? "◌" : failed ? "!" : status === "completed" ? "✓" : "·"}
@@ -65,6 +65,7 @@ export const AgentActivity = ({ items }: { items: AgentItem[] }) => {
 		) : (
 			<article
 				key={item.id}
+				data-scroll-id={`item:${item.id}`}
 				className={`agent-message agent-message-${item.role}`}
 				aria-label={item.role === "user" ? "You" : "Codex"}
 			>

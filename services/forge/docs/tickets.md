@@ -75,6 +75,16 @@ survive closing/reopening and switching conversations within the board; they are
 browser memory only. Planning history and Done conversations have read-only
 execution controls. Preview workflow reads use fixtures; mutations remain disabled.
 
+Ticket details also close after a primary click or touch gesture that starts and
+ends outside the dialog bounds when the backdrop is exposed. Dialog content,
+padding, gestures starting inside, and cancelled gestures do not dismiss it.
+The board busy guard blocks outside, Escape, and close-button dismissal during
+mutations; agent execution status alone does not block dismissal. Outside dismissal
+uses the existing close lifecycle, preserving board-memory conversation drafts
+without saving unsaved ticket fields, activating the board beneath, or adding
+history entries. Native modality and the full-viewport phone layout remain unchanged.
+This outside-dismissal contract applies only to ticket details, not ticket creation.
+
 Browser contracts are exported from `@homelab-paas/forge-contracts/tickets`:
 
 | Route                                       | Contract                                                                                                          |
