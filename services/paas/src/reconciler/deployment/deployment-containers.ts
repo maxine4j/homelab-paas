@@ -54,6 +54,7 @@ export class DeploymentContainers implements IDeploymentContainers {
 			volumes: resource.volumes,
 			devices: resource.devices,
 			supplementaryGroups: resource.supplementaryGroups,
+			privileged: resource.privileged,
 			selinuxLabeling: resource.selinuxLabeling,
 			hostPorts: resource.hostPorts,
 			limits: resource.limits,

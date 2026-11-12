@@ -228,6 +228,14 @@ test.each([undefined, true, false])(
 	},
 );
 
+test.each([undefined, true, false])("only enables privileged mode on explicit opt-in: %s", async (privileged) => {
+	const f = fixture(201, { Id: "c" });
+	await f.client.createContainer({ name: "app", image: "image", privileged });
+	const body = f.calls.at(0)?.body;
+	if (privileged === true) expect(body).toHaveProperty("HostConfig.Privileged", true);
+	else expect(body).not.toHaveProperty("HostConfig.Privileged");
+});
+
 test("maps devices with default and explicit permissions and numeric supplementary groups", async () => {
 	const f = fixture(201, { Id: "c" });
 	await f.client.createContainer({

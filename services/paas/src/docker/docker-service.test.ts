@@ -169,7 +169,7 @@ test.each(["metrics", "other-service"])("resolves %s volumes before ownership an
 	expect(volumes.map(({ hostPath }) => hostPath)).toEqual([undefined, undefined, undefined, "/var/run/docker.sock"]);
 });
 
-test("preserves descriptor mounts and resource limits for the Docker adapter", async () => {
+test("preserves workload settings for the Docker adapter", async () => {
 	const f = fixture();
 	const volumes = [{ hostPath: "/mnt/external drive", mountPath: "/data", readOnly: true }];
 	const devices = [{ hostPath: "/dev/dri", mountPath: "/dev/dri" }];
@@ -183,6 +183,7 @@ test("preserves descriptor mounts and resource limits for the Docker adapter", a
 		spec: "spec",
 		imageId: "image",
 		volumes,
+		privileged: true,
 		selinuxLabeling: false,
 		devices,
 		supplementaryGroups,
@@ -190,7 +191,15 @@ test("preserves descriptor mounts and resource limits for the Docker adapter", a
 		limits,
 	});
 	expect(f.calls.find(({ operation }) => operation === "createContainer")?.args).toEqual([
-		expect.objectContaining({ volumes, limits, hostPorts, devices, supplementaryGroups, selinuxLabeling: false }),
+		expect.objectContaining({
+			volumes,
+			limits,
+			hostPorts,
+			devices,
+			supplementaryGroups,
+			privileged: true,
+			selinuxLabeling: false,
+		}),
 	]);
 });
 const identity = {

@@ -15,6 +15,7 @@ export interface CreateContainerOptions {
 	volumes?: DockerVolume[];
 	devices?: ResourceDevice[];
 	supplementaryGroups?: number[];
+	privileged?: boolean;
 	selinuxLabeling?: boolean;
 	hostPorts?: ResourceHostPort[];
 	limits?: ResourceLimits;
@@ -221,6 +222,7 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 					? Object.fromEntries(Object.keys(portBindings).map((key) => [key, {}]))
 					: undefined,
 				HostConfig: {
+					...(options.privileged === true ? { Privileged: true } : {}),
 					SecurityOpt: options.selinuxLabeling === false ? ["label=disable"] : undefined,
 					Devices: options.devices?.map(({ hostPath, mountPath, permissions }) => ({
 						PathOnHost: hostPath,

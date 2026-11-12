@@ -20,6 +20,7 @@ export interface CreateResourceContainerOptions {
 	volumes?: ResourceVolume[];
 	devices?: ResourceDevice[];
 	supplementaryGroups?: number[];
+	privileged?: boolean;
 	selinuxLabeling?: boolean;
 	hostPorts?: ResourceHostPort[];
 	limits?: ResourceLimits;
@@ -295,6 +296,7 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 			volumes,
 			devices: options.devices,
 			supplementaryGroups: options.supplementaryGroups,
+			privileged: options.privileged,
 			selinuxLabeling: options.selinuxLabeling,
 			hostPorts: options.hostPorts,
 			limits: options.limits,

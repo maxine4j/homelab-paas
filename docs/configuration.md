@@ -12,7 +12,7 @@ The current runtime supports one or more workload resources per service: any num
 
 Managed databases/brokers, egress, web replicas beyond one, and removal of individual resources from descriptors are deferred. Removing a service from platform configuration triggers [orphaned workload cleanup](reconciliation-and-deployments.md#removal). Private ingress (including the default `public: false`) requires platform auth and TLS. Without them, ingress must explicitly set `public: true`. The remaining service examples include capabilities beyond the deployed runtime.
 
-Both workload types also support explicit [TCP and UDP host ports](#host-ports), restricted to one replica and recreate deployment.
+Both workload types also support explicit [TCP and UDP host ports](#host-ports), restricted to one replica and recreate deployment, and optional [privileged mode](#privileged-mode).
 
 At startup and on reload, supplied environment variables override the corresponding YAML fields before validation:
 
@@ -314,7 +314,13 @@ Optional `supplementaryGroups` adds unique numeric Linux GIDs (0 through 4294967
 
 The Engine API receives `HostConfig.Devices` and `HostConfig.GroupAdd`. Device mappings are separate from ordinary bind volumes and do not apply the volume SELinux `z` relabel option. The operator must provision compatible host drivers, application/image hardware acceleration support, device permissions and any required SELinux device-access policy. The control plane neither changes the host nor checks device existence through its own filesystem; Docker reports unavailable devices or denied access through normal deployment failures and retries.
 
-Device paths, permissions and supplementary group changes replace web and worker containers with the configured rollout strategy. Devices may be shared between replicas and surge revisions; use recreate and one replica where the device or application requires exclusive access. Omitted or empty device/group lists retain the existing workload specification identity. Privileged containers, NVIDIA runtimes/device requests and GPU scheduling are outside this contract.
+Device paths, permissions and supplementary group changes replace web and worker containers with the configured rollout strategy. Devices may be shared between replicas and surge revisions; use recreate and one replica where the device or application requires exclusive access. Omitted or empty device/group lists retain the existing workload specification identity. NVIDIA runtimes/device requests and GPU scheduling are outside this contract.
+
+## Privileged mode
+
+Web and worker resources accept an optional `privileged` boolean at resource level, for example `resources.app.privileged: true`. Docker receives `HostConfig.Privileged: true` for that workload container. Privileged mode grants all Linux capabilities and access to host devices. Enable it only for trusted workloads and descriptor sources.
+
+Omitting `privileged` or setting it to `false` uses Docker's unprivileged default and the same workload specification identity. Changing the effective value replaces containers through the configured rollout strategy. Static and managed resources reject the field.
 
 ## Example platform configuration
 

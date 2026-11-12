@@ -59,6 +59,7 @@ export class ResourceSpecification implements IResourceSpecification {
 		).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 		return {
 			image: resource.image,
+			...(resource.privileged === true ? { privileged: true } : {}),
 			...(resource.selinuxLabeling === false ? { selinuxLabeling: false } : {}),
 			...(resource.devices?.length
 				? {

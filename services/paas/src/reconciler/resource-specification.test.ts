@@ -57,6 +57,7 @@ test.each([web, worker])("normalizes explicit defaults for $type", (resource) =>
 	expect(
 		specification.get("app", {
 			...resource,
+			privileged: false,
 			selinuxLabeling: true,
 			env: [],
 			volumes: [],
@@ -70,6 +71,10 @@ test.each([web, worker])("normalizes explicit defaults for $type", (resource) =>
 			termination: { timeoutSeconds: 30 },
 		}),
 	).toBe(specification.get("app", resource));
+});
+
+test.each([web, worker])("privileged mode changes the $type workload specification", (resource) => {
+	expect(specification.get("app", { ...resource, privileged: true })).not.toBe(specification.get("app", resource));
 });
 
 test.each([web, worker])("normalizes equivalent settings for $type", (resource) => {

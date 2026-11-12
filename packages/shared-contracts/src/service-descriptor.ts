@@ -104,6 +104,7 @@ const base = {
 };
 const workload = {
 	...base,
+	privileged: z.boolean().optional(),
 	selinuxLabeling: z.boolean().optional(),
 	devices: z
 		.array(device)

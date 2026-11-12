@@ -52,6 +52,27 @@ test.each(["web", "worker"])("SELinux labeling is an explicit boolean for %s", (
 	).toThrow();
 });
 
+test.each(["web", "worker"])("privileged mode is an optional boolean for %s", (type) => {
+	const app = type === "web" ? descriptor.resources.app : { type, image: "jobs:1", healthcheckPort: 8080 };
+	const parseApp = (resource: unknown) =>
+		parseDescriptor({ ...descriptor, resources: { app: resource } }, "test-service").resources["app"];
+	expect(parseApp(app)).not.toHaveProperty("privileged");
+	for (const privileged of [true, false]) {
+		expect(parseApp({ ...app, privileged })).toHaveProperty("privileged", privileged);
+	}
+	expect(() => parseApp({ ...app, privileged: "true" })).toThrow("Invalid service descriptor");
+});
+
+test.each([
+	{ type: "static", path: "dist" },
+	{ type: "postgres", image: "postgres:1" },
+	{ type: "rabbitmq", image: "rabbitmq:1" },
+])("$type rejects privileged mode", (resource) => {
+	const parseApp = (app: unknown) => parseDescriptor({ ...descriptor, resources: { app } }, "test-service");
+	expect(() => parseApp(resource)).not.toThrow();
+	expect(() => parseApp({ ...resource, privileged: true })).toThrow("Invalid service descriptor");
+});
+
 test.each(["postgres", "rabbitmq"])("managed %s rejects SELinux overrides", (type) => {
 	expect(() =>
 		parseDescriptor(
