@@ -1,16 +1,18 @@
 import type { HealthStatus, SyncStatus } from "@homelab-paas/shared-contracts";
-import { Heart, RefreshCw } from "lucide-react";
+import { Heart, Pause, RefreshCw } from "lucide-react";
 
 type BadgeProps = { kind: "Health"; status: HealthStatus } | { kind: "Sync"; status: SyncStatus };
 
 export const StatusBadge = ({ kind, status }: BadgeProps) => {
+	const Icon = kind === "Sync" ? RefreshCw : status === "Paused" ? Pause : Heart;
+
 	return (
 		<span
 			className={`badge badge-${status.toLowerCase()}`}
 			aria-label={`${kind}: ${status}`}
 			title={`${kind}: ${status}`}
 		>
-			{kind === "Health" ? <Heart aria-hidden='true' /> : <RefreshCw aria-hidden='true' />} {status}
+			<Icon aria-hidden='true' /> {status}
 		</span>
 	);
 };
