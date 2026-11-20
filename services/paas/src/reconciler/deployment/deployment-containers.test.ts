@@ -79,6 +79,8 @@ test("starts a resolved candidate with all workload options and returns its fres
 		privileged: true,
 		selinuxLabeling: false,
 		hostPorts: candidate.resource.hostPorts,
+		metrics: undefined,
+		metricsScraper: undefined,
 		limits: candidate.resource.limits,
 	});
 	expect(f.docker.startServiceContainer).toHaveBeenCalledWith("demo", "new");
@@ -103,9 +105,19 @@ test("worker readiness uses its private port", async () => {
 	const f = fixture();
 	await f.containers.startReady({
 		...candidate,
-		resource: { type: "worker", image: "worker", healthcheckPort: 9090, healthcheckUrl: "/private" },
+		resource: {
+			type: "worker",
+			image: "worker",
+			healthcheckPort: 9090,
+			healthcheckUrl: "/private",
+			metrics: { port: 9091, path: "/stats" },
+			metricsScraper: true,
+		},
 	});
 	expect(f.probe).toHaveBeenCalledWith("10.0.0.2", 9090, "/private");
+	expect(f.docker.createResourceContainer).toHaveBeenCalledWith(
+		expect.objectContaining({ metrics: { port: 9091, path: "/stats" }, metricsScraper: true }),
+	);
 });
 
 test("creation failure propagates without retiring any container", async () => {

@@ -50,6 +50,7 @@ export class DriftAudit implements IDriftAudit {
 		private readonly generateTaskId: () => string,
 		private readonly staticStore?: { inspect: IStaticStore["inspect"] },
 		private readonly orphanCleanup?: { run: IOrphanCleanup["run"] },
+		private readonly scraperNetworking?: { reconcile(): Promise<void> },
 	) {}
 
 	run(serviceId?: string): Promise<void> {
@@ -97,6 +98,7 @@ export class DriftAudit implements IDriftAudit {
 						}
 					}
 					if (!this.stopped) {
+						void this.scraperNetworking?.reconcile();
 						try {
 							await this.orphanCleanup?.run();
 						} catch (err) {

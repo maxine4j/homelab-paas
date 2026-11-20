@@ -43,6 +43,7 @@ export class DockerEventWatcher implements IDockerEventWatcher {
 		private readonly audit: PeriodicTask,
 		private readonly sleep: ISleep,
 		private readonly generateTaskId: () => string,
+		private readonly scraperNetworking?: { reconcile(): Promise<void> },
 	) {}
 
 	start(): Promise<void> {
@@ -164,6 +165,7 @@ export class DockerEventWatcher implements IDockerEventWatcher {
 	}
 
 	private invalidate(serviceId: string, action: string): void {
+		if (!action.startsWith("health_status:")) void this.scraperNetworking?.reconcile();
 		this.health.invalidateService(serviceId);
 		if (!action.startsWith("health_status:")) this.scheduler.invalidate(serviceId);
 		this.refreshes.add(serviceId);

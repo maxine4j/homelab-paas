@@ -3,6 +3,56 @@ import { expect, test } from "vitest";
 import { DockerClient, DockerClientError } from "./docker-client.ts";
 import type { IDockerTransport } from "./docker-transport.ts";
 
+test("network inventory validates Engine identities without assuming endpoint membership is present", async () => {
+	const client = new DockerClient({
+		async request(method, path) {
+			expect([method, path]).toEqual(["GET", "/networks"]);
+			return {
+				status: 200,
+				body: JSON.stringify([
+					{
+						Id: "network",
+						Name: "paas-local-demo",
+						Driver: "bridge",
+						Labels: { "homelab-paas.cluster": "local" },
+					},
+				]),
+			};
+		},
+	});
+	expect(await client.listNetworks()).toEqual([
+		{
+			id: "network",
+			name: "paas-local-demo",
+			driver: "bridge",
+			labels: { "homelab-paas.cluster": "local" },
+			containerIds: [],
+		},
+	]);
+});
+
+test("exposes metrics TCP port without publishing it, preserving explicit host bindings", async () => {
+	const bodies: unknown[] = [];
+	const client = new DockerClient({
+		async request(_method, _path, body) {
+			bodies.push(body);
+			return { status: 201, body: '{"Id":"created"}' };
+		},
+	});
+	await client.createContainer({ name: "metrics", image: "image", exposedPorts: ["9091/tcp"] });
+	expect(bodies.at(0)).toMatchObject({ ExposedPorts: { "9091/tcp": {} }, HostConfig: { PortBindings: undefined } });
+	await client.createContainer({
+		name: "metrics",
+		image: "image",
+		exposedPorts: ["9091/tcp"],
+		hostPorts: [{ protocol: "udp", containerPort: 53, hostPort: 1053, bindAddress: "127.0.0.1" }],
+	});
+	expect(bodies.at(1)).toMatchObject({
+		ExposedPorts: { "9091/tcp": {}, "53/udp": {} },
+		HostConfig: { PortBindings: { "53/udp": [{ HostIp: "127.0.0.1", HostPort: "1053" }] } },
+	});
+});
+
 test("removes an image by immutable ID including multiple repository tags", async () => {
 	const calls: string[] = [];
 	const client = new DockerClient({

@@ -65,7 +65,7 @@ The management UI embeds `BUILD_SHA` during the Vite build and displays it in it
 
 For a local image with revision metadata, run `docker build --build-arg BUILD_SHA="$(git rev-parse HEAD)" -f services/paas/Dockerfile -t homelab-paas/paas:dev .`. For a local UI build or dev server, prefix its pnpm command with `BUILD_SHA="$(git rev-parse HEAD)"`. Omitted or empty metadata displays `Build unknown`.
 
-The control-plane Docker image retains `BUILD_SHA` for telemetry identity. Custom VictoriaMetrics images also consume the build argument for scrape labels. See the [metrics contract](../services/metrics/README.md#built-in-dashboards-and-application-metrics) for revision semantics and built-in dashboards.
+The control-plane Docker image retains `BUILD_SHA` for telemetry identity. VictoriaMetrics discovers workload revisions from Docker labels. See the [metrics contract](../services/metrics/README.md#built-in-dashboards-and-application-metrics) for revision semantics and built-in dashboards.
 
 ## Backend infrastructure boundaries
 

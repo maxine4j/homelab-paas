@@ -7,6 +7,15 @@ import { ResourceRoutingPolicy } from "./networking/resource-routing-policy.ts";
 import type { Endpoint } from "./networking/types.ts";
 import { ResourceSpecification } from "./resource-specification.ts";
 
+test("startup and later safety audits repair scraper attachments even when desired inputs fail", async () => {
+	const f = fixture();
+	await f.audit.run();
+	expect(f.scraperNetworking.reconcile).toHaveBeenCalledTimes(1);
+	f.inputs.read.mockRejectedValueOnce(new Error("descriptor unavailable"));
+	await expect(f.audit.run()).rejects.toThrow("Safety audit failed");
+	expect(f.scraperNetworking.reconcile).toHaveBeenCalledTimes(2);
+});
+
 test.each([
 	{ address: "10.0.0.9" },
 	{ port: 9090 },
@@ -144,6 +153,7 @@ const fixture = () => {
 	const state = { refresh: vi.fn(async () => {}) };
 	const remember = vi.fn();
 	const cleanup = { run: vi.fn(async () => {}) };
+	const scraperNetworking = { reconcile: vi.fn(async () => {}) };
 	const config = testConfig({ services: { demo: { remote: "repo", descriptorPath: "sd.yaml" } } });
 	const audit = new DriftAudit(
 		new ResourceRoutingPolicy(),
@@ -161,11 +171,13 @@ const fixture = () => {
 		() => "audit-id",
 		undefined,
 		cleanup,
+		scraperNetworking,
 	);
 	return {
 		audit,
 		config,
 		cleanup,
+		scraperNetworking,
 		docker,
 		current,
 		details,

@@ -18,6 +18,7 @@ export interface CreateContainerOptions {
 	privileged?: boolean;
 	selinuxLabeling?: boolean;
 	hostPorts?: ResourceHostPort[];
+	exposedPorts?: string[];
 	limits?: ResourceLimits;
 	labels?: Labels;
 	network?: string;
@@ -68,6 +69,17 @@ export interface IDockerPruneClient {
 /** Docker Engine adapter; naming, ownership and deployment policy belong to callers. */
 export class DockerClient implements IDockerClient, IDockerPruneClient {
 	constructor(private readonly transport: IDockerTransport) {}
+
+	async listNetworks(): Promise<DockerNetwork[]> {
+		const response = await this.request("GET", "/networks", undefined, [200]);
+		return decode(z.array(network), response.body).map((data) => ({
+			id: data.Id,
+			name: data.Name,
+			driver: data.Driver,
+			labels: data.Labels,
+			containerIds: Object.keys(data.Containers ?? {}),
+		}));
+	}
 
 	private async request(
 		method: string,
@@ -218,9 +230,12 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 				Cmd: options.command,
 				Env: options.env ? Object.entries(options.env).map(([key, value]) => `${key}=${value}`) : undefined,
 				Labels: options.labels,
-				ExposedPorts: options.hostPorts?.length
-					? Object.fromEntries(Object.keys(portBindings).map((key) => [key, {}]))
-					: undefined,
+				ExposedPorts:
+					options.hostPorts?.length || options.exposedPorts?.length
+						? Object.fromEntries(
+								[...Object.keys(portBindings), ...(options.exposedPorts ?? [])].map((key) => [key, {}]),
+							)
+						: undefined,
 				HostConfig: {
 					...(options.privileged === true ? { Privileged: true } : {}),
 					SecurityOpt: options.selinuxLabeling === false ? ["label=disable"] : undefined,

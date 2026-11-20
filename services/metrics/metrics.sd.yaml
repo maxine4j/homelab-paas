@@ -8,6 +8,8 @@ resources:
         image: ghcr.io/maxine4j/homelab-paas/metrics-grafana:${COMMIT_ID:40}
         rolloutStrategy: recreate
         healthcheckUrl: /api/health
+        metrics:
+            port: 3000
         ingress:
             public: false
             port: 3000
@@ -18,14 +20,23 @@ resources:
                   gid: 0
     victoriametrics:
         type: worker
+        metricsScraper: true
+        selinuxLabeling: false
+        metrics:
+            port: 8428
         image: ghcr.io/maxine4j/homelab-paas/metrics-victoriametrics:${COMMIT_ID:40}
         rolloutStrategy: recreate
         healthcheckPort: 8428
         healthcheckUrl: /health
         volumes:
             - mountPath: /storage
+            - hostPath: /var/run/docker.sock
+              mountPath: /var/run/docker.sock
+              readOnly: true
     victorialogs:
         type: worker
+        metrics:
+            port: 9428
         image: victoriametrics/victoria-logs:v1.53.0
         rolloutStrategy: recreate
         healthcheckPort: 9428

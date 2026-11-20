@@ -1,24 +1,61 @@
 global:
     scrape_interval: 30s
 scrape_configs:
-    - job_name: grafana
-      static_configs:
-          - targets: [grafana:3000]
-            labels:
-                serviceId: metrics
-                revision: __BUILD_REVISION__
-    - job_name: victoriametrics
-      static_configs:
-          - targets: [victoriametrics:8428]
-            labels:
-                serviceId: metrics
-                revision: __BUILD_REVISION__
-    - job_name: victorialogs
-      static_configs:
-          - targets: [victorialogs:9428]
-            labels:
-                serviceId: metrics
-                revision: __BUILD_REVISION__
+    - job_name: workloads
+      docker_sd_configs:
+          - host: unix:///var/run/docker.sock
+            match_first_network: false
+            filters:
+                - name: status
+                  values: [running]
+                - name: label
+                  values: ["homelab-paas.metrics.scrape=true", "homelab-paas.cluster=%{PAAS_CLUSTER_ID}"]
+      relabel_configs:
+          - source_labels:
+                [
+                    __meta_docker_container_label_homelab_paas_service,
+                    __meta_docker_container_label_homelab_paas_resource,
+                    __meta_docker_container_label_homelab_paas_revision,
+                    __meta_docker_container_label_homelab_paas_spec,
+                ]
+            regex: ".+;.+;.+;.+"
+            action: keep
+          - source_labels: [__meta_docker_container_label_homelab_paas_role]
+            regex: ".+"
+            action: drop
+          - source_labels:
+                [__meta_docker_container_label_homelab_paas_cluster, __meta_docker_container_label_homelab_paas_service]
+            replacement: paas-$1-$2
+            regex: "(.+);(.+)"
+            target_label: __tmp_home_network
+          - source_labels: [__tmp_home_network, __meta_docker_network_name]
+            action: keep_if_equal
+          - source_labels: [__meta_docker_container_label_homelab_paas_metrics_port, __meta_docker_port_private]
+            action: keep_if_equal
+          - source_labels: [__meta_docker_network_ip, __meta_docker_container_label_homelab_paas_metrics_port]
+            replacement: $1:$2
+            regex: "(.+);(.+)"
+            target_label: __address__
+          - source_labels: [__meta_docker_container_label_homelab_paas_metrics_path]
+            target_label: __metrics_path__
+          - source_labels: [__meta_docker_container_label_homelab_paas_cluster]
+            target_label: cluster
+          - source_labels: [__meta_docker_container_label_homelab_paas_service]
+            target_label: serviceId
+          - source_labels: [__meta_docker_container_label_homelab_paas_resource]
+            target_label: resourceId
+          - source_labels: [__meta_docker_container_label_homelab_paas_revision]
+            regex: "([a-fA-F0-9]{7}).*"
+            target_label: revision
+          - source_labels: [revision]
+            regex: ""
+            replacement: unknown
+            target_label: revision
+          - source_labels: [revision]
+            action: lowercase
+            target_label: revision
+          - source_labels: [__meta_docker_container_id]
+            target_label: containerId
     - job_name: paas
       honor_labels: true
       static_configs:

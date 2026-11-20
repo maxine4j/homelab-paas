@@ -8,7 +8,7 @@ All platform and descriptor YAML is parsed through the canonical backend YAML ut
 
 Static frontend bundles are also supported, including services containing only static resources. Their minimal configuration and repository confinement rules are defined in [static resources](#static-resources). Static ingress uses the same auth/TLS requirements as web ingress.
 
-The current runtime supports one or more workload resources per service: any number of `web` resources with one replica each, and any number of `worker` resources with positive integer replica counts. Worker-only services are supported without auth/TLS. Both workload types support `recreate` or `surge` deployment. Descriptors use the schema below with only `version`, `metadata`, and `resources` at the top level. Runtime-supported web fields are `type`, `image`, `ingress`, `primary`, optional `replicas: 1`, `rolloutStrategy` (`recreate` or `surge`), `healthcheckUrl`, `command`, literal or secret-reference `env` values, `volumes`, `hostPorts`, `devices`, `supplementaryGroups`, `limits`, and `termination.timeoutSeconds` (default 30, maximum 300). Workers support the same application settings, with `healthcheckPort` instead of `ingress` and multiple replicas. Unknown fields fail descriptor validation; unsupported runtime features fail a separate capability check before changing workloads. The public TypeScript types, Zod schema, and `parseDescriptor` validator in `@homelab-paas/shared-contracts` describe the complete service descriptor contract below. Platform configuration, runtime capability checks, and deployment state stay in the backend.
+The current runtime supports one or more workload resources per service: any number of `web` resources with one replica each, and any number of `worker` resources with positive integer replica counts. Worker-only services are supported without auth/TLS. Both workload types support `recreate` or `surge` deployment. Descriptors use the schema below with only `version`, `metadata`, and `resources` at the top level. Runtime-supported web fields are `type`, `image`, `ingress`, `primary`, optional `replicas: 1`, `rolloutStrategy` (`recreate` or `surge`), `healthcheckUrl`, `command`, literal or secret-reference `env` values, `volumes`, `metrics`, `hostPorts`, `devices`, `supplementaryGroups`, `limits`, and `termination.timeoutSeconds` (default 30, maximum 300). Workers support the same application settings, with `healthcheckPort` instead of `ingress`, multiple replicas, and optional `metricsScraper`. Unknown fields fail descriptor validation; unsupported runtime features fail a separate capability check before changing workloads. The public TypeScript types, Zod schema, and `parseDescriptor` validator in `@homelab-paas/shared-contracts` describe the complete service descriptor contract below. Platform configuration, runtime capability checks, and deployment state stay in the backend.
 
 Managed databases/brokers, egress, web replicas beyond one, and removal of individual resources from descriptors are deferred. Removing a service from platform configuration triggers [orphaned workload cleanup](reconciliation-and-deployments.md#removal). Private ingress (including the default `public: false`) requires platform auth and TLS. Without them, ingress must explicitly set `public: true`. The remaining service examples include capabilities beyond the deployed runtime.
 
@@ -177,6 +177,22 @@ Literal `env[].value` strings on web and worker resources support these template
 Values are hostnames without a scheme, port or trailing slash. For example, `value: https://${SERVICE_DOMAIN}/` on service `git` with base domain `apps.example.com` becomes `https://git.apps.example.com/`. Include a nonstandard external port explicitly when needed. The resource domain is computed for workers too, but does not create an ingress route or DNS record.
 
 Templates can appear multiple times alongside literal text. Unknown or malformed `${...}` expressions fail descriptor validation before workloads change. Image commit variables are not supported in environment values. Secret-file contents, commands, volumes and other descriptor fields are never interpolated. Deployment, health/status comparisons and management inspection use the same expansion and configured domain; changing the base domain requires a control-plane restart under the configuration reload contract.
+
+## Metrics endpoints and scraper workers
+
+Web and worker resources optionally declare one unauthenticated HTTP metrics endpoint:
+
+```yaml
+metrics:
+    port: 9091
+    path: /metrics
+```
+
+`port` is a required integer from 1–65535. `path` defaults to `/metrics` and must be an absolute HTTP path starting with one slash; URLs, query strings, fragments, whitespace and control characters are rejected. Omitting `metrics` disables endpoint scraping. The platform adds reserved `homelab-paas.metrics.scrape=true`, `homelab-paas.metrics.port` and `homelab-paas.metrics.path` container labels and exposes that TCP port in Docker without publishing it on the host. Explicit [host ports](#host-ports) remain independent.
+
+Workers alone may set `metricsScraper: true`. This selects trusted code with access to configured service networks in its cluster, adds the separate reserved `homelab-paas.metrics-scraper=true` label and injects reserved `PAAS_CLUSTER_ID`. It retains normal service/resource workload ownership. Omitted or false scraper settings disable this role. Changes to metrics or scraper settings trigger normal workload replacement; omitted and explicit `/metrics` paths produce equivalent specifications. These settings do not opt containers into stdout/stderr collection.
+
+See [scraper connectivity](networking-and-auth.md#metrics-scraper-connectivity) for attachment recovery and the [observability collection contract](../services/metrics/README.md#container-collection-and-resource-budget) for endpoint discovery and host-wide logs.
 
 ## Host ports
 

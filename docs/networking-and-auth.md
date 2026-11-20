@@ -57,6 +57,14 @@ The hostname resolves to Envoy’s internal listener. Envoy routes the request t
 
 Generated environment-variable names must be unambiguous. Normalization collisions are rejected.
 
+## Metrics scraper connectivity
+
+The [worker scraper role](configuration.md#metrics-endpoints-and-scraper-workers) grants trusted workers direct access to existing, verified bridge service networks in their cluster. Complete workload identity plus the separate scraper label is required; infrastructure roles, incomplete identities and foreign clusters are excluded. Resource DNS aliases remain confined to the scraper's home network; other attachments receive no resource alias. Metrics ports need no host publication or Envoy route.
+
+An injected, serialized component reconciles attachments after service-network preparation and scraper startup/replacement. The existing Docker event watcher also requests repairs; startup, reconnect and periodic safety audits recover missed events. No additional event stream is opened. Missing scrapers are valid. Failed inventories or attachments log diagnostics and retry on later events/audits, without failing unrelated deployments or preventing attempts on other networks and scrapers.
+
+Reconciliation restores missing attachments, removes resource aliases accidentally present on other service networks, and removes owned attachments whose services are no longer configured. The home network is always preserved and foreign networks are ignored. Existing service networks are verified by canonical name, bridge driver and cluster/service labels before mutation. Discovery and collection behavior belong to the [metrics README](../services/metrics/README.md#container-collection-and-resource-budget).
+
 ## External ingress and authentication
 
 Every web or static resource, including a sole implicit primary, has this external URL:

@@ -57,6 +57,8 @@ export class DeploymentContainers implements IDeploymentContainers {
 			privileged: resource.privileged,
 			selinuxLabeling: resource.selinuxLabeling,
 			hostPorts: resource.hostPorts,
+			metrics: resource.metrics,
+			metricsScraper: resource.type === "worker" ? resource.metricsScraper : undefined,
 			limits: resource.limits,
 		});
 		const worker = resource.type === "worker";

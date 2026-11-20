@@ -10,6 +10,35 @@ const descriptor = {
 
 const binding = { protocol: "tcp", containerPort: 8080, hostPort: 18080, bindAddress: "127.0.0.1" };
 
+test.each(["web", "worker"])("metrics defaults and opt-out for %s", (type) => {
+	const app = type === "web" ? descriptor.resources.app : { type, image: "jobs:1", healthcheckPort: 8080 };
+	const parse = (settings: object) =>
+		parseDescriptor({ ...descriptor, resources: { app: { ...app, ...settings } } }, "test-service").resources[
+			"app"
+		];
+	expect(parse({})).not.toHaveProperty("metrics");
+	expect(parse({ metrics: { port: 9091 } })).toMatchObject({ metrics: { port: 9091, path: "/metrics" } });
+	expect(parse({ metrics: { port: 65535, path: "/custom/stats" } })).toMatchObject({
+		metrics: { port: 65535, path: "/custom/stats" },
+	});
+	for (const port of [0, 65536, 1.5, "9091", undefined]) expect(() => parse({ metrics: { port } })).toThrow();
+	for (const path of [
+		"",
+		"metrics",
+		"//host/path",
+		"http://host/path",
+		"/metrics?a=1",
+		"/metrics#x",
+		"/space here",
+		"/line\n",
+		"/\0",
+		"/\u007f",
+	])
+		expect(() => parse({ metrics: { port: 9091, path } })).toThrow();
+	if (type === "web") expect(() => parse({ metricsScraper: true })).toThrow();
+	else expect(parse({ metricsScraper: true })).toMatchObject({ metricsScraper: true });
+});
+
 test("static resources need only a path and default to private ingress", () => {
 	expect(
 		parseDescriptor({ ...descriptor, resources: { site: { type: "static", path: "../dist" } } }, "test-service")

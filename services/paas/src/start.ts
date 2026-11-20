@@ -19,6 +19,7 @@ import { DockerLogClient } from "./docker/docker-log-client.ts";
 import { DockerLogService } from "./docker/docker-log-service.ts";
 import { DockerService } from "./docker/docker-service.ts";
 import { NodeDockerTransport } from "./docker/docker-transport.ts";
+import { ScraperNetworking } from "./docker/scraper-networking.ts";
 import { EnvoyClient } from "./envoy/envoy-client.ts";
 import { EnvoyService } from "./envoy/envoy-service.ts";
 import { NodeEnvoyTransport } from "./envoy/envoy-transport.ts";
@@ -129,7 +130,9 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		sleep,
 	);
 	const dockerClient = new DockerClient(dockerTransport);
-	const docker = new DockerService(dockerClient, config);
+	const scraperNetworking = new ScraperNetworking(dockerClient, config);
+	lifecycle.registerShutdownHandler(() => scraperNetworking.stop());
+	const docker = new DockerService(dockerClient, config, scraperNetworking);
 	const dockerLogs = new DockerLogService(docker, new DockerLogClient(dockerTransport), config);
 	const envoy = new EnvoyService(
 		new EnvoyClient(
@@ -304,6 +307,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		nanoid,
 		staticStore,
 		orphanCleanup,
+		scraperNetworking,
 	);
 	const watcher = new DockerEventWatcher(
 		new DockerEventClient(dockerTransport),
@@ -315,6 +319,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		audit,
 		sleep,
 		nanoid,
+		scraperNetworking,
 	);
 	lifecycle.registerShutdownHandler(() => audit.stop());
 	lifecycle.registerShutdownHandler(() => watcher.stop());

@@ -104,6 +104,16 @@ const base = {
 };
 const workload = {
 	...base,
+	metrics: z
+		.strictObject({
+			port: positive.max(65535),
+			path: z
+				.string()
+				.regex(/^\/(?!\/)[^\s?#]*$/)
+				.refine((path) => !/\p{Cc}/u.test(path))
+				.default("/metrics"),
+		})
+		.optional(),
 	privileged: z.boolean().optional(),
 	selinuxLabeling: z.boolean().optional(),
 	devices: z
@@ -153,6 +163,7 @@ const web = z.strictObject({
 const worker = z.strictObject({
 	...workload,
 	type: z.literal("worker"),
+	metricsScraper: z.boolean().optional(),
 	healthcheckPort: positive.max(65535),
 	healthcheckUrl: web.shape.healthcheckUrl,
 });

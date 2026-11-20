@@ -4,6 +4,21 @@ import type { DeploymentWebResource, DeploymentWorkerResource } from "./deployme
 import { ResourceSpecification } from "./resource-specification.ts";
 
 const specification = new ResourceSpecification();
+
+test("metrics opt-in, endpoint and scraper role replace workloads; default paths are equivalent", () => {
+	const resource = { type: "worker" as const, image: "app:1", healthcheckPort: 8080 };
+	const hash = (settings: object) => specification.get("app", { ...resource, ...settings });
+	expect(hash({ metrics: { port: 9091 } })).toBe(hash({ metrics: { port: 9091, path: "/metrics" } }));
+	expect(hash({ metricsScraper: false })).toBe(hash({}));
+	const hashes = [
+		{},
+		{ metrics: { port: 9091 } },
+		{ metrics: { port: 9092 } },
+		{ metrics: { port: 9091, path: "/stats" } },
+		{ metricsScraper: true },
+	].map(hash);
+	expect(new Set(hashes).size).toBe(hashes.length);
+});
 const web: DeploymentWebResource = { type: "web", image: "app:1", ingress: { public: true, port: 8080 } };
 const worker: DeploymentWorkerResource = { type: "worker", image: "app:1", healthcheckPort: 9090 };
 

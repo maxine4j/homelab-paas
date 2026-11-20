@@ -24,6 +24,7 @@ const fixture = () => {
 	const invalidateHealth = vi.fn();
 	const refresh = vi.fn(async () => {});
 	const audit = vi.fn(async () => {});
+	const reconcileScrapers = vi.fn(async () => {});
 	const waits: { finish: () => void; ms: number }[] = [];
 	const inspectNetwork = vi.fn(async (_id: string) => null);
 	const watcher = new DockerEventWatcher(
@@ -46,9 +47,11 @@ const fixture = () => {
 				abort?.addEventListener("abort", () => resolve(), { once: true });
 			}),
 		() => "task-id",
+		{ reconcile: reconcileScrapers },
 	);
 	return {
 		watcher,
+		reconcileScrapers,
 		subscribe,
 		invalidate,
 		invalidateHealth,
@@ -77,6 +80,26 @@ const hint = (attributes: Record<string, string>, action = "die"): DockerEvent =
 	action,
 	id: "id",
 	attributes,
+});
+
+test("the existing lifecycle stream requests scraper repair without blocking consumption", async () => {
+	const f = fixture();
+	let release = () => {};
+	f.reconcileScrapers.mockImplementationOnce(
+		() =>
+			new Promise<void>((resolve) => {
+				release = resolve;
+			}),
+	);
+	await f.watcher.start();
+	await f.emit(hint({ "homelab-paas.cluster": "test", "homelab-paas.service": "demo" }, "start"));
+	await f.emit(hint({ "homelab-paas.cluster": "test", "homelab-paas.service": "other" }, "disconnect"));
+	expect(f.reconcileScrapers).toHaveBeenCalledTimes(2);
+	await f.emit(hint({ "homelab-paas.cluster": "foreign", "homelab-paas.service": "demo" }));
+	await f.emit(hint({ "homelab-paas.cluster": "test", "homelab-paas.service": "demo" }, "health_status: healthy"));
+	expect(f.reconcileScrapers).toHaveBeenCalledTimes(2);
+	release();
+	await f.watcher.stop();
 });
 
 test("consumes lifecycle hints while refresh/audit is blocked; filters foreign labels and health-only hints", async () => {

@@ -8,6 +8,63 @@ import type { DockerContainer, DockerContainerDetails, DockerNetwork } from "./t
 
 const ownership = { "homelab-paas.cluster": "local", "homelab-paas.service": "demo" };
 
+test("metrics labels, exposure and reserved scraper environment preserve workload identity", async () => {
+	let created: unknown;
+	const f = fixture({
+		async createContainer(options) {
+			created = options;
+			return "new";
+		},
+	});
+	await f.service.createResourceContainer({
+		serviceId: "demo",
+		resourceId: "scraper",
+		revision: "abcdef0",
+		spec: "spec",
+		imageId: "image",
+		metrics: { port: 9091 },
+		metricsScraper: true,
+		env: { PAAS_CLUSTER_ID: "forged", OTHER: "kept" },
+	});
+	expect(created).toMatchObject({
+		exposedPorts: ["9091/tcp"],
+		hostPorts: undefined,
+		env: { PAAS_CLUSTER_ID: "local", OTHER: "kept" },
+		labels: {
+			...ownership,
+			"homelab-paas.resource": "scraper",
+			"homelab-paas.revision": "abcdef0",
+			"homelab-paas.spec": "spec",
+			"homelab-paas.metrics.scrape": "true",
+			"homelab-paas.metrics.port": "9091",
+			"homelab-paas.metrics.path": "/metrics",
+			"homelab-paas.metrics-scraper": "true",
+		},
+	});
+});
+
+test.each([true, false])("scraper startup requests networking without waiting for attachments: %s", async (scraper) => {
+	let repairs = 0;
+	const f = fixture(
+		{
+			async inspectContainer() {
+				return {
+					...details,
+					labels: { ...details.labels, ...(scraper ? { "homelab-paas.metrics-scraper": "true" } : {}) },
+				};
+			},
+		},
+		{
+			reconcile() {
+				repairs++;
+				return new Promise<void>(() => {});
+			},
+		},
+	);
+	await f.service.startServiceContainer("demo", "c");
+	expect(repairs).toBe(scraper ? 1 : 0);
+});
+
 test("inventories running and stopped cluster workloads while excluding infrastructure, foreign and incomplete identities", async () => {
 	const f = fixture({
 		listContainers: async (query) => {
@@ -230,7 +287,7 @@ const network: DockerNetwork = {
 	containerIds: [],
 };
 
-function fixture(overrides: Partial<IDockerClient> = {}) {
+function fixture(overrides: Partial<IDockerClient> = {}, scraperNetworking?: { reconcile(): Promise<void> }) {
 	const calls: { operation: string; args: unknown[] }[] = [];
 	function record(operation: string, ...args: unknown[]) {
 		calls.push({ operation, args });
@@ -292,7 +349,10 @@ function fixture(overrides: Partial<IDockerClient> = {}) {
 		},
 		...overrides,
 	};
-	return { service: new DockerService(client, testConfig({ metadata: { clusterId: "local" } })), calls };
+	return {
+		service: new DockerService(client, testConfig({ metadata: { clusterId: "local" } }), scraperNetworking),
+		calls,
+	};
 }
 
 test("queries all containers by cluster and service, optionally narrowing to a resource", async () => {
@@ -375,22 +435,31 @@ test("inspects service networks by convention and verifies ownership labels", as
 });
 
 test("prepares a missing service network and attaches the cluster's infrastructure containers", async () => {
-	const f = fixture({
-		async inspectNetwork() {
-			return null;
+	let repairs = 0;
+	const f = fixture(
+		{
+			async inspectNetwork() {
+				return null;
+			},
+			async listContainers(options) {
+				const role = options?.labels?.["homelab-paas.role"];
+				return [
+					{
+						...container,
+						id: `${role}-id`,
+						labels: { "homelab-paas.cluster": "local", "homelab-paas.role": role ?? "" },
+					},
+				];
+			},
 		},
-		async listContainers(options) {
-			const role = options?.labels?.["homelab-paas.role"];
-			return [
-				{
-					...container,
-					id: `${role}-id`,
-					labels: { "homelab-paas.cluster": "local", "homelab-paas.role": role ?? "" },
-				},
-			];
+		{
+			async reconcile() {
+				repairs++;
+			},
 		},
-	});
+	);
 	await f.service.prepareServiceNetwork("demo");
+	expect(repairs).toBe(1);
 	expect(f.calls).toContainEqual({
 		operation: "createNetwork",
 		args: [{ name: "paas-local-demo", driver: "bridge", labels: ownership }],

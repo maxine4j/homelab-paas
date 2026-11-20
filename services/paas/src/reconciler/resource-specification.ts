@@ -59,6 +59,10 @@ export class ResourceSpecification implements IResourceSpecification {
 		).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 		return {
 			image: resource.image,
+			...(resource.metrics
+				? { metrics: { port: resource.metrics.port, path: resource.metrics.path ?? "/metrics" } }
+				: {}),
+			...(resource.type === "worker" && resource.metricsScraper === true ? { metricsScraper: true } : {}),
 			...(resource.privileged === true ? { privileged: true } : {}),
 			...(resource.selinuxLabeling === false ? { selinuxLabeling: false } : {}),
 			...(resource.devices?.length

@@ -23,6 +23,8 @@ export interface CreateResourceContainerOptions {
 	privileged?: boolean;
 	selinuxLabeling?: boolean;
 	hostPorts?: ResourceHostPort[];
+	metrics?: { port: number; path?: string };
+	metricsScraper?: boolean;
 	limits?: ResourceLimits;
 }
 
@@ -72,6 +74,7 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 	constructor(
 		private readonly client: IDockerClient,
 		private readonly config: IPaasConfig,
+		private readonly scraperNetworking?: { reconcile(): Promise<void> },
 	) {}
 
 	async listClusterWorkloads(): Promise<ClusterWorkload[]> {
@@ -196,6 +199,7 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 				await this.client.connectNetwork(networkId, peer.id, ["control-plane.paas.internal"]);
 			} else if (!attached) await this.client.connectNetwork(networkId, peer.id);
 		}
+		void this.scraperNetworking?.reconcile();
 	}
 
 	async inspectServiceInfrastructure(serviceId: string): Promise<boolean> {
@@ -292,7 +296,8 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 			name: `paas-${this.config.getClusterId()}-${options.serviceId}-${options.resourceId}-${options.spec.slice(0, 12)}${options.instanceId ? `-${options.instanceId}` : ""}`,
 			image: options.imageId,
 			command: options.command,
-			env: options.env,
+			env: options.metricsScraper ? { ...options.env, PAAS_CLUSTER_ID: this.config.getClusterId() } : options.env,
+			exposedPorts: options.metrics ? [`${options.metrics.port}/tcp`] : undefined,
 			volumes,
 			devices: options.devices,
 			supplementaryGroups: options.supplementaryGroups,
@@ -305,6 +310,14 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 				"homelab-paas.resource": options.resourceId,
 				"homelab-paas.revision": options.revision,
 				"homelab-paas.spec": options.spec,
+				...(options.metrics
+					? {
+							"homelab-paas.metrics.scrape": "true",
+							"homelab-paas.metrics.port": String(options.metrics.port),
+							"homelab-paas.metrics.path": options.metrics.path ?? "/metrics",
+						}
+					: {}),
+				...(options.metricsScraper ? { "homelab-paas.metrics-scraper": "true" } : {}),
 			},
 			network: this.networkName(options.serviceId),
 			aliases: [options.resourceId],
@@ -316,6 +329,7 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 		const container = await this.inspectServiceContainer(serviceId, containerId);
 		if (!container) throw new DockerServiceError("not-found");
 		await this.client.startContainer(container.id);
+		if (container.labels["homelab-paas.metrics-scraper"] === "true") void this.scraperNetworking?.reconcile();
 	}
 
 	async stopServiceContainer(serviceId: string, containerId: string, timeoutSeconds: number): Promise<void> {
