@@ -4,6 +4,45 @@ import { testConfig } from "../util/test/config.ts";
 import { EnvoyService } from "./envoy-service.ts";
 import { EnvoyClientError, type EnvoyConfiguration } from "./types.ts";
 
+interface RouteAction {
+	cluster?: string;
+	timeout?: string;
+	idle_timeout?: string;
+	upgrade_configs?: { upgrade_type: string; enabled: boolean }[];
+}
+
+interface TestRoute {
+	match: unknown;
+	route?: RouteAction;
+	redirect?: unknown;
+	direct_response?: { status: number };
+}
+
+interface TestVirtualHost {
+	name: string;
+	domains: string[];
+	routes: TestRoute[];
+}
+
+const configuredHosts = (configuration: EnvoyConfiguration | undefined): TestVirtualHost[] => {
+	const listeners = JSON.parse(JSON.stringify(configuration?.listeners)) as {
+		filter_chains: {
+			filters: { typed_config: { route_config?: { virtual_hosts: TestVirtualHost[] } } }[];
+		}[];
+	}[];
+	return listeners.flatMap((listener) =>
+		listener.filter_chains
+			.flatMap((chain) => chain.filters.map((filter) => filter.typed_config.route_config?.virtual_hosts ?? []))
+			.flat(),
+	);
+};
+
+/** Ordinary routes are proxied routes without long-lived stream or upgrade overrides. */
+const ordinaryRoutes = (hosts: TestVirtualHost[]): TestRoute[] =>
+	hosts
+		.flatMap((host) => host.routes)
+		.filter((route) => route.route && !route.route.idle_timeout && !route.route.upgrade_configs);
+
 test.each([undefined, 443])(
 	"management pause/resume can outlast graceful container shutdown (TLS %s)",
 	async (httpsPort) => {
@@ -151,7 +190,9 @@ test.each([undefined, 443])(
 			'"domains":["site.demo.example.test","site.demo.example.test:*","demo.example.test","demo.example.test:*"]',
 		);
 		// Static hosts have one ordinary route, with the listener's normal authorization filter.
-		expect(text).toContain('"routes":[{"match":{"prefix":"/"},"route":{"cluster":"service-site.demo"}}]');
+		expect(text).toContain(
+			'"routes":[{"match":{"prefix":"/"},"route":{"cluster":"service-site.demo","timeout":"60s"}}]',
+		);
 		if (httpsPort) expect(text).toContain('"failure_mode_allow":false');
 	},
 );
@@ -201,7 +242,7 @@ test.each([undefined, 443])(
 							upgrade_configs: [{ upgrade_type: "websocket", enabled: true }],
 						},
 					},
-					{ match: { prefix: "/" }, route: { cluster: "service-app.demo" } },
+					{ match: { prefix: "/" }, route: { cluster: "service-app.demo", timeout: "60s" } },
 				],
 			}),
 		);
@@ -364,6 +405,109 @@ test("secures external traffic with SDS, fail-closed authorization and isolated 
 	expect(text).toContain('"path_prefix":"/auth/check"');
 	expect(text).toContain('"allowed_upstream_headers":{"patterns":[{"exact":"cookie"},{"exact":"location"},');
 	expect(text).toContain('"name":"management","domains":["apps.example.com","apps.example.com:*"]');
-	expect(text).toContain('"match":{"prefix":"/"},"route":{"cluster":"paas"}');
+	expect(text).toContain('"match":{"prefix":"/"},"route":{"cluster":"paas","timeout":"60s"}');
 	expect(text).toContain('"match":{"prefix":"/auth/"},"direct_response":{"status":404}');
+});
+
+test.each([undefined, 443])(
+	"gives every ordinary ingress route a 60-second request timeout (TLS %s)",
+	async (httpsPort) => {
+		let configuration: EnvoyConfiguration | undefined;
+		await new EnvoyService(
+			{
+				bootstrap: async () => {},
+				apply: async (value) => {
+					configuration = value;
+				},
+			},
+			testConfig({ ingress: { baseDomain: "example.test", httpPort: 80, httpsPort } }),
+		).configureRoutes({
+			"site.demo": { address: "127.0.0.1", port: 8081, static: true, public: true, primary: true },
+			"app.demo": { address: "10.0.0.2", port: 3000, healthcheckPath: "/health", public: true, primary: false },
+		});
+		const ordinary = ordinaryRoutes(configuredHosts(configuration));
+		// Management catch-all, static host, workload host and, over HTTPS, both OAuth login routes.
+		expect(ordinary).toHaveLength(httpsPort === undefined ? 3 : 6);
+		for (const route of ordinary) expect(route.route).toMatchObject({ timeout: "60s" });
+	},
+);
+
+test.each([undefined, 443])(
+	"retains long-lived stream timeouts and management route order (TLS %s)",
+	async (httpsPort) => {
+		let configuration: EnvoyConfiguration | undefined;
+		await new EnvoyService(
+			{
+				bootstrap: async () => {},
+				apply: async (value) => {
+					configuration = value;
+				},
+			},
+			testConfig({ ingress: { baseDomain: "example.test", httpPort: 80, httpsPort } }),
+		).configureRoutes({
+			"app.demo": { address: "10.0.0.2", port: 3000, healthcheckPath: "/health", public: true, primary: true },
+		});
+		const hosts = configuredHosts(configuration);
+		const management = hosts.find((host) => host.domains.includes("example.test"))!;
+		expect(management.routes.map((route) => route.match)).toEqual([
+			{ path: "/api/ui/live" },
+			{
+				safe_regex: { google_re2: {}, regex: "/api/ui/services/[^/]+/(pause|resume)" },
+				headers: [{ name: ":method", string_match: { exact: "POST" } }],
+			},
+			...(httpsPort === undefined ? [] : [{ prefix: "/api/ui/" }]),
+			...(httpsPort === undefined ? [] : ["/api/", "/auth/", "/oauth/", "/health"].map((prefix) => ({ prefix }))),
+			{ prefix: "/" },
+		]);
+		expect(management.routes.map((route) => route.route)).toEqual([
+			{
+				cluster: "paas",
+				timeout: "0s",
+				idle_timeout: "0s",
+				upgrade_configs: [{ upgrade_type: "websocket", enabled: true }],
+			},
+			{ cluster: "paas", timeout: "0s", idle_timeout: "0s" },
+			...(httpsPort === undefined ? [] : [{ cluster: "paas", timeout: "60s" }]),
+			...(httpsPort === undefined ? [] : new Array(4).fill(undefined)),
+			{ cluster: "paas", timeout: "60s" },
+		]);
+		const workload = hosts.find((host) => host.domains.includes("app.demo.example.test"))!;
+		expect(workload.routes.map((route) => route.route)).toEqual([
+			{
+				cluster: "service-app.demo",
+				timeout: "0s",
+				idle_timeout: "300s",
+				upgrade_configs: [{ upgrade_type: "websocket", enabled: true }],
+			},
+			{ cluster: "service-app.demo", timeout: "60s" },
+		]);
+	},
+);
+
+test("leaves HTTPS redirects, direct responses and the authorization timeout unchanged", async () => {
+	let configuration: EnvoyConfiguration | undefined;
+	await new EnvoyService(
+		{
+			bootstrap: async () => {},
+			apply: async (value) => {
+				configuration = value;
+			},
+		},
+		testConfig({ ingress: { baseDomain: "example.test", httpPort: 80, httpsPort: 443 } }),
+	).configureRoutes({ "app.demo": { address: "10.0.0.2", port: 3000, public: false, primary: true } });
+	const hosts = configuredHosts(configuration);
+	const redirect = hosts.find((host) => host.name === "redirect")!;
+	const [redirectRoute] = redirect.routes;
+	expect(redirect.routes).toHaveLength(1);
+	expect(redirectRoute).not.toHaveProperty("route");
+	expect(JSON.stringify(redirectRoute?.redirect)).toContain("https_redirect");
+	for (const route of ordinaryRoutes(hosts)) expect(route.route).toMatchObject({ timeout: "60s" });
+	const text = JSON.stringify(configuration?.listeners);
+	expect(text.match(/"direct_response":\{"status":404\}/g)).toHaveLength(4);
+	expect(text).toContain('"server_uri":{"uri":"http://paas:8080","cluster":"paas","timeout":"2s"}');
+	const auth = hosts.find((host) => host.name === "auth")!;
+	for (const route of auth.routes) {
+		expect(route.route).toMatchObject({ cluster: "paas", timeout: "60s" });
+		expect(route).toHaveProperty("typed_per_filter_config");
+	}
 });

@@ -102,7 +102,10 @@ export class EnvoyService implements IEnvoyService {
 														routes: [
 															this.liveRoute(),
 															this.lifecycleRoute(),
-															{ match: { prefix: "/" }, route: { cluster: "paas" } },
+															{
+																match: { prefix: "/" },
+																route: { cluster: "paas", timeout: requestTimeout },
+															},
 														],
 													},
 													...entries.map(([id, endpoint]) => this.resourceHost(id, endpoint)),
@@ -247,7 +250,7 @@ export class EnvoyService implements IEnvoyService {
 			domains: [`auth.${ingress.baseDomain}`, `auth.${ingress.baseDomain}:*`],
 			routes: ["/oauth/github/login", "/auth/callback"].map((path) => ({
 				match: { path },
-				route: { cluster: "paas" },
+				route: { cluster: "paas", timeout: requestTimeout },
 				typed_per_filter_config: disabled,
 			})),
 		};
@@ -358,12 +361,18 @@ export class EnvoyService implements IEnvoyService {
 										routes: [
 											this.liveRoute(),
 											this.lifecycleRoute(),
-											{ match: { prefix: "/api/ui/" }, route: { cluster: "paas" } },
+											{
+												match: { prefix: "/api/ui/" },
+												route: { cluster: "paas", timeout: requestTimeout },
+											},
 											...["/api/", "/auth/", "/oauth/", "/health"].map((prefix) => ({
 												match: { prefix },
 												direct_response: { status: 404 },
 											})),
-											{ match: { prefix: "/" }, route: { cluster: "paas" } },
+											{
+												match: { prefix: "/" },
+												route: { cluster: "paas", timeout: requestTimeout },
+											},
 										],
 									},
 									...entries.map(([id, endpoint]) => this.resourceHost(id, endpoint)),
@@ -378,6 +387,8 @@ export class EnvoyService implements IEnvoyService {
 	}
 }
 
+/** Ordinary proxied ingress requests get 60 seconds for a complete upstream response. */
+const requestTimeout = "60s";
 const socket = (address: string, port: number) => ({ socket_address: { address, port_value: port } });
 const assignment = (name: string, address: string, port: number) => ({
 	cluster_name: name,
@@ -386,5 +397,5 @@ const assignment = (name: string, address: string, port: number) => ({
 const virtualHost = (name: string, domain: string, cluster: string) => ({
 	name,
 	domains: [domain, `${domain}:*`],
-	routes: [{ match: { prefix: "/" }, route: { cluster } }],
+	routes: [{ match: { prefix: "/" }, route: { cluster, timeout: requestTimeout } }],
 });
