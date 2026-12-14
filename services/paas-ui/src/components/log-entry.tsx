@@ -22,13 +22,29 @@ export const LogEntry = ({ entry }: { entry: NonNullable<ReturnType<typeof prese
 	return (
 		<details className={`log-entry log-entry-${entry.level}`}>
 			<summary>
-				<span className='log-level'>{entry.level}</span>
-				<span className='log-message'>{entry.message}</span>
-				{entry.time && (
-					<time dateTime={entry.time.toISOString()}>
-						{entry.time.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true })}
-					</time>
-				)}
+				<span
+					className={entry.httpRequest ? "log-summary-fields log-summary-fields-http" : "log-summary-fields"}
+				>
+					<span className='log-level'>{entry.level}</span>
+					{entry.httpRequest ? (
+						<>
+							<span className='log-status'>{entry.httpRequest.status}</span>
+							<span className='log-method'>{entry.httpRequest.method}</span>
+							<span className='log-path'>{entry.httpRequest.path}</span>
+						</>
+					) : (
+						<span className='log-message'>{entry.message}</span>
+					)}
+					{entry.time && (
+						<time dateTime={entry.time.toISOString()}>
+							{entry.time.toLocaleTimeString("en-US", {
+								hour: "2-digit",
+								minute: "2-digit",
+								hour12: true,
+							})}
+						</time>
+					)}
+				</span>
 			</summary>
 			<div className='log-details event-diagnostics'>
 				<div className='log-detail-heading'>

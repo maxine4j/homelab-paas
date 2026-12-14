@@ -45,10 +45,22 @@ export const parseHttpAccessLog = (line: string): Record<string, unknown> | unde
 	};
 };
 
-export const summarizeHttpAccess = (data: Record<string, unknown>): string | undefined => {
+export interface HttpRequestFields {
+	method: string;
+	path: string;
+	status: number;
+}
+
+export const readHttpRequestFields = (data: Record<string, unknown>): HttpRequestFields | undefined => {
 	const { method, path, status } = data;
 	if (typeof method !== "string" || typeof path !== "string" || typeof status !== "number") return undefined;
-	if (!/^[A-Z][A-Z0-9-]*$/.test(method) || !path || !Number.isInteger(status) || status < 100 || status > 599)
+	if (!/^[A-Z][A-Z0-9-]*$/.test(method) || !path.trim() || !Number.isInteger(status) || status < 100 || status > 599)
 		return undefined;
-	return method + " " + path + " → " + status;
+	return { method, path, status };
+};
+
+export const summarizeHttpAccess = (data: Record<string, unknown>): string | undefined => {
+	const fields = readHttpRequestFields(data);
+	if (!fields) return undefined;
+	return fields.method + " " + fields.path + " → " + fields.status;
 };

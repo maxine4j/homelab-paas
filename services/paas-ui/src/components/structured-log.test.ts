@@ -174,3 +174,70 @@ test("retains nonstandard cause objects and related errors without stacks", () =
 	expect(entry?.stack).toContain('Caused by:\n{\n  "code": "ECONNREFUSED"\n}');
 	expect(entry?.stack).toContain("Related failure");
 });
+
+test("exposes HTTP metadata for Request completed JSON records while preserving the parsed record", () => {
+	const request = {
+		level: 30,
+		time: "2026-11-05T05:00:40.361Z",
+		msg: "Request completed",
+		method: "GET",
+		path: "/api/agents",
+		status: 200,
+		durationMs: 3,
+	};
+	expect(presentLog(JSON.stringify(request))?.httpRequest).toEqual({
+		method: "GET",
+		path: "/api/agents",
+		status: 200,
+	});
+	expect(presentLog(wrapped(JSON.stringify(request)))).toMatchObject({
+		message: "Request completed",
+		level: "info",
+		httpRequest: { method: "GET", path: "/api/agents", status: 200 },
+		data: request,
+		time: new Date(dockerTime),
+	});
+	const entry = presentLog(JSON.stringify(request))!;
+	expect(entry.data).toEqual(request);
+	expect(entry.context).toEqual({ method: "GET", path: "/api/agents", status: 200, durationMs: 3 });
+});
+
+test("matches Request completed HTTP metadata across severities and logger components", () => {
+	for (const level of [40, "warn", 50, "error"]) {
+		expect(
+			presentLog(
+				JSON.stringify({ level, msg: "Request completed", method: "POST", path: "/api/agents", status: 500 }),
+			)?.httpRequest,
+		).toEqual({ method: "POST", path: "/api/agents", status: 500 });
+	}
+	expect(
+		presentLog(
+			JSON.stringify({ component: "custom", msg: "Request completed", method: "GET", path: "/", status: 204 }),
+		)?.httpRequest,
+	).toEqual({ method: "GET", path: "/", status: 204 });
+	expect(
+		presentLog(
+			JSON.stringify({ severity: "fatal", message: "Request completed", method: "GET", path: "/x", status: 503 }),
+		)?.httpRequest,
+	).toEqual({ method: "GET", path: "/x", status: 503 });
+});
+
+test("falls back to the message summary for missing or malformed HTTP fields and non-JSON records", () => {
+	for (const request of [
+		{ msg: "Request completed", status: 200 },
+		{ msg: "Request completed", method: "GET", status: 200 },
+		{ msg: "Request completed", method: "GET", path: "/api/agents", status: "200" },
+		{ msg: "Request completed", method: "get", path: "/api/agents", status: 200 },
+		{ msg: "Request completed", method: "GET", path: "/api/agents", status: 700 },
+		{ msg: "Request completed", method: "GET", path: "/api/agents", status: 200.5 },
+		{ msg: "Request completed", method: "GET", path: "  ", status: 200 },
+		{ msg: "Request completed", method: "GET", path: "", status: 200 },
+	])
+		expect(presentLog(JSON.stringify(request))?.httpRequest).toBeUndefined();
+	expect(
+		presentLog('level=info msg="Request completed" method="GET" path="/api" status="200"')?.httpRequest,
+	).toBeUndefined();
+	expect(
+		presentLog(JSON.stringify({ msg: "Ready", method: "GET", path: "/api/agents", status: 200 }))?.httpRequest,
+	).toBeUndefined();
+});

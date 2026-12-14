@@ -1332,6 +1332,27 @@ dd {
 .log-message {
 	white-space: pre-wrap;
 }
+.log-summary-fields-http {
+	display: flex;
+	align-items: baseline;
+	gap: 12px;
+}
+.log-summary-fields-http > * {
+	margin: 0;
+}
+.log-summary-fields-http .log-level,
+.log-summary-fields-http .log-status,
+.log-summary-fields-http .log-method,
+.log-summary-fields-http time {
+	flex: none;
+	white-space: nowrap;
+}
+.log-path {
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
 .log-entry time {
 	color: #a9b5c6;
 	font-size: 0.8rem;

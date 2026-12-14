@@ -1,4 +1,4 @@
-import { parseHttpAccessLog, summarizeHttpAccess } from "./log-parsers/http-access.ts";
+import { parseHttpAccessLog, readHttpRequestFields, summarizeHttpAccess } from "./log-parsers/http-access.ts";
 import { isLogRecord, parseJsonLog } from "./log-parsers/json.ts";
 import { parseKeyValueLog } from "./log-parsers/key-value.ts";
 import { parseLevelMarkedText } from "./log-parsers/level-marked-text.ts";
@@ -76,6 +76,7 @@ export const presentLog = (raw: string) => {
 	const timeKey = eventTime
 		? undefined
 		: (json ? ["time", "timestamp"] : ["time", "timestamp", "t"]).find((key) => parseTimestamp(data[key], !json));
+	const httpRequest = json && message === "Request completed" ? readHttpRequestFields(data) : undefined;
 
 	return {
 		raw,
@@ -83,6 +84,7 @@ export const presentLog = (raw: string) => {
 		message,
 		level: severity(data["level"] ?? data["severity"]),
 		time: eventTime ?? (timeKey ? parseTimestamp(data[timeKey], !json) : undefined),
+		httpRequest,
 		context: Object.fromEntries(
 			Object.entries(data).filter(
 				([key]) => key !== messageKey && key !== timeKey && key !== "level" && key !== "severity",
