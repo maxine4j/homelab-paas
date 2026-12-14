@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 
-for (const uid of ["paas-docker", "paas-control-plane"]) {
+import { dashboardUid } from "./dist/reconciler/resources/dashboard/dashboard-reconciler.js";
+
+const identities = [
+	["docker-overview", "services/metrics/dashboards/docker-overview.json"],
+	["paas-control-plane", "services/metrics/dashboards/paas-control-plane.json"],
+];
+for (const [resourceId, path] of identities) {
+	const uid = dashboardUid("metrics", resourceId, path);
 	const response = await fetch(`http://grafana:3000/api/dashboards/uid/${uid}`);
 	assert.equal(response.status, 200);
 	const { dashboard } = await response.json();

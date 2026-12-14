@@ -6,7 +6,7 @@ VictoriaMetrics discovers opted-in application endpoints, including Grafana and 
 
 ## Fresh-host deployment
 
-Register the service on a configured PaaS host. No configuration files, credentials, plugins, or data directories need manual preparation. The custom Grafana, VictoriaMetrics, and Telegraf images include their configuration; Grafana includes the pinned VictoriaLogs datasource plugin outside its persistent data mount. Docker/PaaS creates persistent data directories automatically.
+Register the service on a configured PaaS host. No configuration files, credentials, plugins, or data directories need manual preparation. The custom Grafana, VictoriaMetrics, and Telegraf images include their configuration; Grafana includes the pinned VictoriaLogs datasource plugin outside its persistent data mount and discovers dashboards published by the PaaS control plane through a read-only bind. Docker/PaaS creates persistent data directories automatically.
 
 Grafana runs as UID 472. Its data mount declares `ownership: { uid: 472, gid: 0 }`; PaaS prepares ownership before starting Grafana. Telegraf's state directory retains root ownership; other writable data directories use default ownership. See [volume semantics](../../docs/configuration.md#volumes-and-resource-limits), including SELinux relabeling. All resources use recreate deployment to avoid concurrent access to persistent data.
 
@@ -41,7 +41,7 @@ Persistent data paths refer to the Docker host, independently of bootstrap mount
 
 ## Built-in dashboards and application metrics
 
-Grafana provisions **Docker overview** (`paas-docker`) and **PaaS control plane** (`paas-control-plane`) in the **Homelab PaaS** folder. JSON sources live in `dashboards/` and are baked into `/etc/grafana/dashboards`, outside the persistent data mount. Provisioning replaces these dashboards on image upgrades; edit the source JSON to retain changes. Datasource UID `victoriametrics` is stable.
+The descriptor declares the built-in dashboards as dashboard resources: **Docker overview** (`services/metrics/dashboards/docker-overview.json`) and **PaaS control plane** (`services/metrics/dashboards/paas-control-plane.json`). The control plane publishes them to `/etc/homelab-paas/grafana`; Grafana's `grafana` resource mounts that reserved control-plane directory read-only and discovers the files through provisioning in the **Homelab PaaS** folder. The Grafana image contains no dashboard JSON. UIDs are platform-generated from `[serviceId, resourceId, path]`; the built-ins adopt generated UIDs, so links using their former `paas-docker` and `paas-control-plane` UIDs change. Edit the committed source JSON and redeploy to change dashboards; provisioning replaces them on publication. Datasource UID `victoriametrics` is stable. See [configuration](../../docs/configuration.md#dashboard-resources) and [dashboard publication](../../docs/reconciliation-and-deployments.md#dashboard-publication).
 
 Docker overview covers running/stopped container counts, per-container CPU, memory and limits, network throughput, block I/O, and Engine capacity. CPU 100% means one fully used core; memory usage includes cache. Engine capacity describes the Docker host (the Linux VM on Docker Desktop), not a multi-host cluster. Engine totals ignore service/revision filters; per-container panels include only running containers.
 

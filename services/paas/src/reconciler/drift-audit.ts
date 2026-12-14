@@ -9,6 +9,7 @@ import type { IResourceRoutingPolicy } from "./networking/resource-routing-polic
 import type { Endpoint } from "./networking/types.ts";
 import type { IOrphanCleanup } from "./orphan-cleanup.ts";
 import type { IResourceSpecification } from "./resource-specification.ts";
+import type { IDashboardInspector } from "./resources/dashboard/types.ts";
 
 export interface IAuditDocker {
 	listServiceContainers(serviceId: string): Promise<ServiceContainer[]>;
@@ -51,6 +52,7 @@ export class DriftAudit implements IDriftAudit {
 		private readonly staticStore?: { inspect: IStaticStore["inspect"] },
 		private readonly orphanCleanup?: { run: IOrphanCleanup["run"] },
 		private readonly scraperNetworking?: { reconcile(): Promise<void> },
+		private readonly dashboards?: IDashboardInspector,
 	) {}
 
 	run(serviceId?: string): Promise<void> {
@@ -124,13 +126,27 @@ export class DriftAudit implements IDriftAudit {
 
 	private async inspect(serviceId: string): Promise<void> {
 		const desired = await this.inputs.read(serviceId);
-		const workloads = desired.resources.some(([, resource]) => resource.type !== "static");
+		const workloads = desired.resources.some(
+			([, resource]) => resource.type !== "static" && resource.type !== "dashboard",
+		);
 		const containers = workloads ? await this.docker.listServiceContainers(serviceId) : [];
 		const network = workloads ? await this.docker.inspectServiceNetwork(serviceId) : null;
 		if (network) this.rememberNetwork(network.id, serviceId);
 		let drift = workloads && !(await this.infrastructure.inspectServiceInfrastructure(serviceId));
 		const routes = await this.endpoints.getAll();
 		for (const [resourceId, resource] of desired.resources) {
+			if (resource.type === "dashboard") {
+				if (
+					(await this.dashboards?.inspect({
+						serviceId,
+						resourceId,
+						path: resource.path,
+						revision: desired.revision,
+					})) !== "current"
+				)
+					drift = true;
+				continue;
+			}
 			if (resource.type === "static") {
 				const actual = routes[`${resourceId}.${serviceId}`];
 				if (

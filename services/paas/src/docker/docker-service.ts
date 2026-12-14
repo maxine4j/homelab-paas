@@ -5,7 +5,11 @@ import type { ResourceDevice, ResourceHostPort, ResourceLimits, ResourceVolume }
 import type { IPaasConfig } from "../config/paas-config.ts";
 import { DockerClientError } from "./docker-client.ts";
 import type { IDockerClient } from "./docker-client.ts";
+import type { IHostPathResolver } from "./docker-host-path-resolver.ts";
 import type { ClusterWorkload, DockerContainerDetails, DockerNetwork, Labels, ServiceContainer } from "./types.ts";
+
+/** Reserved control-plane configuration directory holding published Grafana dashboard JSON; descriptors reference it as the volume hostPath. */
+export const DASHBOARD_DIRECTORY = "/etc/homelab-paas/grafana";
 
 export interface CreateResourceContainerOptions {
 	serviceId: string;
@@ -75,6 +79,7 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 		private readonly client: IDockerClient,
 		private readonly config: IPaasConfig,
 		private readonly scraperNetworking?: { reconcile(): Promise<void> },
+		private readonly hostPaths?: IHostPathResolver,
 	) {}
 
 	async listClusterWorkloads(): Promise<ClusterWorkload[]> {
@@ -250,17 +255,19 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 	}
 
 	async createResourceContainer(options: CreateResourceContainerOptions): Promise<string> {
-		const volumes = options.volumes?.map(({ name, ...volume }) => ({
-			...volume,
-			hostPath:
-				volume.hostPath
-				?? posix.join(
-					"/var/homelab-paas",
-					options.serviceId,
-					"volumes",
-					...(name === undefined ? [options.resourceId, volume.mountPath.slice(1)] : [`_${name}`]),
-				),
-		}));
+		const dashboardSource = await this.resolveDashboardSource(options.volumes);
+		const volumes = options.volumes?.map(({ name, ...volume }) => {
+			const generated = posix.join(
+				"/var/homelab-paas",
+				options.serviceId,
+				"volumes",
+				...(name === undefined ? [options.resourceId, volume.mountPath.slice(1)] : [`_${name}`]),
+			);
+			return {
+				...volume,
+				hostPath: volume.hostPath === DASHBOARD_DIRECTORY ? dashboardSource! : (volume.hostPath ?? generated),
+			};
+		});
 		const ownershipGroups = new Map<string, Set<string>>();
 		for (const { hostPath, readOnly, ownership } of volumes ?? []) {
 			if (readOnly || ownership === false) continue;
@@ -323,6 +330,16 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 			aliases: [options.resourceId],
 			restartPolicy: "unless-stopped",
 		});
+	}
+
+	/** Reserved dashboard sources must be read-only and resolve through the control-plane bind; failure rejects with an infrastructure error. */
+	private async resolveDashboardSource(volumes: ResourceVolume[] | undefined): Promise<string | undefined> {
+		if (!volumes?.some((volume) => volume.hostPath === DASHBOARD_DIRECTORY)) return undefined;
+		const writable = volumes.some((volume) => volume.hostPath === DASHBOARD_DIRECTORY && volume.readOnly !== true);
+		if (writable) throw new DockerServiceError("infrastructure");
+		const resolved = await this.hostPaths?.resolve(DASHBOARD_DIRECTORY);
+		if (resolved === undefined) throw new DockerServiceError("infrastructure");
+		return resolved;
 	}
 
 	async startServiceContainer(serviceId: string, containerId: string): Promise<void> {

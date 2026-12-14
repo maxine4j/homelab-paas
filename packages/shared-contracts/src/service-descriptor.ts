@@ -178,7 +178,21 @@ const staticResource = z.strictObject({
 	primary: z.boolean().optional(),
 	ingress: z.strictObject({ public: z.boolean().default(false) }).default({ public: false }),
 });
-const resource = z.discriminatedUnion("type", [web, worker, postgres, rabbitmq, staticResource]);
+const dashboard = z.strictObject({
+	type: z.literal("dashboard"),
+	title: z.string().refine((title) => title.trim().length > 0),
+	path: z
+		.string()
+		.refine(
+			(path) =>
+				!path.startsWith("/")
+				&& !path.includes("\\")
+				&& !/\p{Cc}/u.test(path)
+				&& path.endsWith(".json")
+				&& path.split("/").every((part) => part !== "" && part !== "." && part !== ".." && part !== ".git"),
+		),
+});
+const resource = z.discriminatedUnion("type", [web, worker, postgres, rabbitmq, staticResource, dashboard]);
 export const serviceDescriptorSchema = z
 	.strictObject({
 		version: z.literal(1),
@@ -232,6 +246,7 @@ export type StaticResource = z.input<typeof staticResource>;
 export type WorkerResource = z.input<typeof worker>;
 export type PostgresResource = z.input<typeof postgres>;
 export type RabbitMqResource = z.input<typeof rabbitmq>;
+export type DashboardResource = z.input<typeof dashboard>;
 export type EnvironmentVariable = z.input<typeof environmentVariable>;
 export type ResourceVolume = z.input<typeof volume>;
 export type ResourceDevice = z.input<typeof device>;

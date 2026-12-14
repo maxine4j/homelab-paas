@@ -623,3 +623,58 @@ test.each([
 		),
 	).toThrow("Invalid service descriptor: check service identity and resource configuration");
 });
+
+test("dashboard resources require a nonblank title and keep their declared values", () => {
+	const charts = { type: "dashboard", title: " Grafana overview ", path: "dashboards/overview.json" };
+	expect(parseDescriptor({ ...descriptor, resources: { charts } }, "test-service").resources["charts"]).toEqual(
+		charts,
+	);
+	expect(
+		parseDescriptor({ version: 1, metadata: { serviceId: "test-service" }, resources: { charts } }, "test-service")
+			.resources["charts"],
+	).toMatchObject({ type: "dashboard" });
+	expect(
+		parseDescriptor({ ...descriptor, resources: { app: descriptor.resources.app, charts } }, "test-service")
+			.resources["charts"],
+	).toEqual(charts);
+	expect(() =>
+		parseDescriptor({ ...descriptor, resources: { charts: { ...charts, image: "app:1" } } }, "test-service"),
+	).toThrow("Invalid service descriptor");
+});
+
+test.each([
+	{ type: "dashboard", title: "", path: "a.json" },
+	{ type: "dashboard", title: "   \t", path: "a.json" },
+	{ type: "dashboard", path: "a.json" },
+	{ type: "dashboard", title: 1, path: "a.json" },
+])("rejects dashboard field %j", (resource) => {
+	expect(() => parseDescriptor({ ...descriptor, resources: { charts: resource } }, "test-service")).toThrow(
+		"Invalid service descriptor",
+	);
+});
+
+test.each([
+	"/dashboards/a.json",
+	"",
+	"a//b.json",
+	"./a.json",
+	"../a.json",
+	"a/../b.json",
+	".git/config.json",
+	"dashboards/.git/a.json",
+	"a\\b.json",
+	"a\0.json",
+	"a\u0001.json",
+	"a.json.txt",
+	"a.json/",
+	"a.jsonx",
+	"dashboards.JSON",
+	"dashboard.json/..",
+])("rejects dashboard path %j", (path) => {
+	expect(() =>
+		parseDescriptor(
+			{ ...descriptor, resources: { charts: { type: "dashboard", title: "T", path } } },
+			"test-service",
+		),
+	).toThrow("Invalid service descriptor");
+});

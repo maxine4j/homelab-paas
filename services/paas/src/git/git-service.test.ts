@@ -34,6 +34,7 @@ const fixture = () => {
 			refs.set(`${directory}:${ref}`, revision);
 		}),
 		readFile: vi.fn<IGitClient["readFile"]>().mockResolvedValue(file.content),
+		readArtifact: vi.fn<IGitClient["readArtifact"]>().mockResolvedValue(new Uint8Array()),
 		readCommit: vi
 			.fn<IGitClient["readCommit"]>()
 			.mockResolvedValue({ authorName: "Alex", authoredAt: "2026-10-26T00:00:00Z", message: "Deploy" }),
@@ -41,6 +42,42 @@ const fixture = () => {
 	} satisfies IGitClient;
 	return { client, refs, service: new GitService(client, "/state/git") };
 };
+
+test("artifact reads resolve the repository directory and pass the exact revision through", async () => {
+	const { client, service } = fixture();
+	client.readArtifact.mockResolvedValue(new Uint8Array([1, 2]));
+	expect(await service.readArtifact("demo", source, file.revision, "dashboards/overview.json")).toEqual(
+		new Uint8Array([1, 2]),
+	);
+	expect(client.readArtifact).toHaveBeenLastCalledWith(
+		expect.stringMatching(/repo\.git$/),
+		file.revision,
+		"dashboards/overview.json",
+	);
+	expect(
+		await service.readArtifact(
+			"demo",
+			{ ...source, remote: "local", descriptorPath: "/repo/nested/file.yaml" },
+			file.revision,
+			"dashboards/overview.json",
+		),
+	).toEqual(new Uint8Array([1, 2]));
+	expect(client.readArtifact).toHaveBeenLastCalledWith("/repo", file.revision, "dashboards/overview.json");
+});
+
+test("artifact reads reject invalid sources and paths before Git I/O", async () => {
+	const { client, service } = fixture();
+	await expect(
+		service.readArtifact(
+			"demo",
+			{ ...source, remote: "local", descriptorPath: "relative/path" },
+			file.revision,
+			"a.json",
+		),
+	).rejects.toThrow();
+	await expect(service.readArtifact("", source, file.revision, "a.json")).rejects.toThrow();
+	expect(client.readArtifact).not.toHaveBeenCalled();
+});
 
 test("directory exports resolve remote paths inside the repository, including normalized descriptor paths", async () => {
 	const { service, client } = fixture();

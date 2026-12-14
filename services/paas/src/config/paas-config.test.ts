@@ -1,5 +1,8 @@
+import { fileURLToPath } from "node:url";
+
 import { expect, test } from "vitest";
 
+import { readFile } from "../util/file.ts";
 import { TestPaasConfig as PaasConfig } from "../util/test/config.ts";
 import { captureLogs } from "../util/test/logs.ts";
 import { decodeDescriptorYaml, parseConfig } from "./paas-config.ts";
@@ -118,18 +121,23 @@ test("repository credentials are optional and must match the remote protocol", (
 test("resolves only resource image tags using the descriptor commit", () => {
 	const value = {
 		...descriptor,
-		resources: Object.fromEntries(
-			["web", "worker", "postgres", "rabbitmq"].map((type) => [
-				type,
-				{
+		resources: {
+			...Object.fromEntries(
+				["web", "worker", "postgres", "rabbitmq"].map((type) => [
 					type,
-					image: "app:${COMMIT_ID:7}",
-					...(type === "web" ? { ingress: { public: true, port: 8080 } } : {}),
-					...(type === "worker" ? { healthcheckPort: 8080 } : {}),
-					...(type === "web" || type === "worker" ? { env: [{ name: "LITERAL", value: "$COMMIT_ID" }] } : {}),
-				},
-			]),
-		),
+					{
+						type,
+						image: "app:${COMMIT_ID:7}",
+						...(type === "web" ? { ingress: { public: true, port: 8080 } } : {}),
+						...(type === "worker" ? { healthcheckPort: 8080 } : {}),
+						...(type === "web" || type === "worker"
+							? { env: [{ name: "LITERAL", value: "$COMMIT_ID" }] }
+							: {}),
+					},
+				]),
+			),
+			charts: { type: "dashboard", title: "Charts ${COMMIT_ID:7}", path: "d/charts.json" },
+		},
 	};
 	const parsed = decodeDescriptorYaml(
 		JSON.stringify(value),
@@ -137,10 +145,38 @@ test("resolves only resource image tags using the descriptor commit", () => {
 		"abcdef0123456789abcdef0123456789abcdef01",
 	);
 	expect(
-		Object.values(parsed.resources).map((resource) => (resource.type === "static" ? undefined : resource.image)),
-	).toEqual(Array(4).fill("app:abcdef0"));
+		Object.values(parsed.resources).map((resource) => ("image" in resource ? resource.image : undefined)),
+	).toEqual([...Array(4).fill("app:abcdef0"), undefined]);
+	expect(parsed.resources["charts"]).toEqual({
+		type: "dashboard",
+		title: "Charts ${COMMIT_ID:7}",
+		path: "d/charts.json",
+	});
 	expect(parsed.resources["web"]).toMatchObject({ env: [{ name: "LITERAL", value: "$COMMIT_ID" }] });
 	expect(() => decodeDescriptorYaml(JSON.stringify(value), "test-service")).toThrow("Invalid service descriptor");
+});
+
+test("validates the committed metrics descriptor and its built-in dashboard resources", async () => {
+	const content = await readFile(fileURLToPath(new URL("../../../metrics/metrics.sd.yaml", import.meta.url)));
+	expect(content).toBeDefined();
+	const parsed = decodeDescriptorYaml(content!, "metrics", "abcdef0123456789abcdef0123456789abcdef01");
+	expect(parsed.resources["docker-overview"]).toEqual({
+		type: "dashboard",
+		title: "Docker overview",
+		path: "services/metrics/dashboards/docker-overview.json",
+	});
+	expect(parsed.resources["paas-control-plane"]).toEqual({
+		type: "dashboard",
+		title: "PaaS control plane",
+		path: "services/metrics/dashboards/paas-control-plane.json",
+	});
+	expect(parsed.resources["grafana"]).toMatchObject({
+		type: "web",
+		volumes: [
+			{ mountPath: "/var/lib/grafana", ownership: { uid: 472, gid: 0 } },
+			{ hostPath: "/etc/homelab-paas/grafana", mountPath: "/etc/homelab-paas/grafana", readOnly: true },
+		],
+	});
 });
 
 test("loads the fixed configuration file and sanitizes YAML and filesystem failures", async () => {

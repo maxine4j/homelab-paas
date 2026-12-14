@@ -1,10 +1,14 @@
+import { createHash } from "node:crypto";
+
 import { expect, test } from "vitest";
 
+import { dashboardUid } from "../../src/reconciler/resources/dashboard/dashboard-reconciler.ts";
 import { StaticService } from "../../src/static/static-service.ts";
 import { StaticStore } from "../../src/static/static-store.ts";
-import { readFile } from "../../src/util/file.ts";
+import { readFile, readFileBytes } from "../../src/util/file.ts";
 import * as files from "../../src/util/file.ts";
 import { testConfig } from "../../src/util/test/config.ts";
+import { parseYaml } from "../../src/util/yaml.ts";
 import { MockDocker } from "../mocks/docker.ts";
 import { MockEnvoy } from "../mocks/envoy.ts";
 import { artifactDirectory, TestGit } from "../util/git.ts";
@@ -369,5 +373,204 @@ test("real Git, Docker socket and xDS transports preserve serving state through 
 		});
 	} finally {
 		await Promise.all([docker.server.close(), envoy.server.close(), health.close()]);
+	}
+});
+
+const readPublished = async (path: string): Promise<string> => {
+	const text = await readFile(path);
+	if (text === undefined) throw new Error(`Missing publication: ${path}`);
+	return text;
+};
+test("dashboard-only lifecycle publishes generated UIDs, retains identity across title and content edits, replaces identity on key/path changes, preserves publications on invalid input and survives pause/resume", async () => {
+	const directory = await artifactDirectory("integration-dashboards");
+	const git = new TestGit(directory);
+	await git.init();
+	const docker = new MockDocker("integration", []);
+	const envoy = new MockEnvoy(`${directory}/state`, []);
+	await docker.server.listen(`${directory}/docker.sock`);
+	await envoy.server.listen();
+	let now = 100_000;
+	try {
+		const config = testConfig({
+			metadata: { clusterId: "integration" },
+			auth: undefined,
+			tls: undefined,
+			services: { demo: { remote: git.remote, branch: "main", descriptorPath: "demo.sd.yaml" } },
+		});
+		const descriptor = (resources: Record<string, unknown>) =>
+			JSON.stringify({ version: 1, metadata: { serviceId: "demo" }, resources });
+		let overview = { type: "dashboard", title: "Demo Overview", path: "dashboards/overview.json" };
+		const root = `${directory}/state/grafana/demo`;
+		const uidOverview = dashboardUid("demo", "overview", "dashboards/overview.json");
+		const first = await git.commit({
+			"demo.sd.yaml": descriptor({ overview }),
+			"dashboards/overview.json": JSON.stringify({ title: "Source Title", id: 42, schemaVersion: 39 }),
+		});
+		const paas = await inProcessPaas(
+			config,
+			`${directory}/state`,
+			`${directory}/docker.sock`,
+			envoy.server.url,
+			() => now,
+			async () => {},
+		);
+		await paas.reconciler.reconcile();
+		expect(await paas.checkpoints.read("demo")).toMatchObject({ phase: "ready", activeRevision: first });
+		expect(
+			[...docker.containers.values()].filter((c) => c.Config.Labels["homelab-paas.service"] === "demo"),
+		).toHaveLength(0);
+		expect(await paas.endpoints.getAll()).toEqual({});
+		expect((await files.readdir(root)).sort()).toEqual([`${uidOverview}.json`, `${uidOverview}.meta`].sort());
+		expect(JSON.parse(await readPublished(`${root}/${uidOverview}.json`))).toEqual({
+			title: "Demo Overview",
+			schemaVersion: 39,
+			uid: uidOverview,
+		});
+		expect((await files.lstat(`${root}/${uidOverview}.json`)).mode & 0o777).toBe(0o644);
+		expect((await files.lstat(root)).mode & 0o777).toBe(0o755);
+		const sidecar = parseYaml(await readPublished(`${root}/${uidOverview}.meta`), "sidecar") as {
+			revision: string;
+			digest: string;
+		};
+		expect(sidecar.revision).toBe(first);
+		expect(
+			createHash("sha256")
+				.update(await readFileBytes(`${root}/${uidOverview}.json`))
+				.digest("hex"),
+		).toBe(sidecar.digest);
+
+		const renamed = await git.commit({
+			"demo.sd.yaml": descriptor({ overview: { ...overview, title: "Renamed" } }),
+		});
+		await paas.refresh.refreshAll();
+		expect((await files.readdir(root)).sort()).toEqual([`${uidOverview}.json`, `${uidOverview}.meta`].sort());
+		expect(JSON.parse(await readPublished(`${root}/${uidOverview}.json`)).title).toBe("Renamed");
+		expect(await paas.checkpoints.read("demo")).toMatchObject({ phase: "ready", activeRevision: renamed });
+
+		const enriched = await git.commit({
+			"demo.sd.yaml": descriptor({ overview }),
+			"dashboards/overview.json": JSON.stringify({
+				title: "Source Title",
+				id: 42,
+				schemaVersion: 39,
+				panels: [],
+			}),
+		});
+		await paas.refresh.refreshAll();
+		expect((await files.readdir(root)).sort()).toEqual([`${uidOverview}.json`, `${uidOverview}.meta`].sort());
+		expect(await paas.checkpoints.read("demo")).toMatchObject({ phase: "ready", activeRevision: enriched });
+		expect(JSON.parse(await readPublished(`${root}/${uidOverview}.json`)).panels).toEqual([]);
+
+		overview = { ...overview, path: "dashboards/alt.json" };
+		const moved = await git.commit({
+			"demo.sd.yaml": descriptor({ overview }),
+			"dashboards/alt.json": JSON.stringify({ title: "Moved", id: 7 }),
+		});
+		await paas.refresh.refreshAll();
+		const uidMoved = dashboardUid("demo", "overview", "dashboards/alt.json");
+		expect((await files.readdir(root)).sort()).toEqual([`${uidMoved}.json`, `${uidMoved}.meta`].sort());
+		expect(await paas.checkpoints.read("demo")).toMatchObject({ phase: "ready", activeRevision: moved });
+
+		const keyed = await git.commit({
+			"demo.sd.yaml": descriptor({ chart: { ...overview, title: "Keyed" } }),
+		});
+		await paas.refresh.refreshAll();
+		const uidKeyed = dashboardUid("demo", "chart", "dashboards/alt.json");
+		expect((await files.readdir(root)).sort()).toEqual([`${uidKeyed}.json`, `${uidKeyed}.meta`].sort());
+		expect(await paas.checkpoints.read("demo")).toMatchObject({ phase: "ready", activeRevision: keyed });
+
+		await git.commit({
+			"demo.sd.yaml": descriptor({ chart: { ...overview, title: "Keyed" } }),
+			"dashboards/alt.json": "{not json",
+		});
+		await paas.refresh.refreshAll();
+		expect(await paas.checkpoints.read("demo")).toMatchObject({
+			phase: "failed",
+			failures: 1,
+			activeRevision: keyed,
+		});
+		expect((await files.readdir(root)).sort()).toEqual([`${uidKeyed}.json`, `${uidKeyed}.meta`].sort());
+		expect(JSON.parse(await readPublished(`${root}/${uidKeyed}.json`)).title).toBe("Keyed");
+		now += config.getReconciliationConfig().maxRetryBackoffSeconds * 1000;
+		const repaired = await git.commit({
+			"demo.sd.yaml": descriptor({ chart: { ...overview, title: "Keyed" } }),
+			"dashboards/alt.json": JSON.stringify({ title: "Repaired", id: 9 }),
+		});
+		await paas.refresh.refreshAll();
+		expect(await paas.checkpoints.read("demo")).toMatchObject({ phase: "ready", activeRevision: repaired });
+		expect(JSON.parse(await readPublished(`${root}/${uidKeyed}.json`))).toEqual({
+			title: "Keyed",
+			uid: uidKeyed,
+		});
+
+		await paas.scheduler.pause("demo");
+		const paused = await git.commit({
+			"demo.sd.yaml": descriptor({ chart: { ...overview, title: "Paused Edit" } }),
+		});
+		await paas.refresh.refreshAll();
+		expect((await paas.checkpoints.read("demo"))?.paused).toBe(true);
+		expect(JSON.parse(await readPublished(`${root}/${uidKeyed}.json`)).title).toBe("Keyed");
+		await paas.scheduler.resume("demo");
+		await paas.scheduler.settle();
+		expect(await paas.checkpoints.read("demo")).toMatchObject({ phase: "ready", activeRevision: paused });
+		expect(JSON.parse(await readPublished(`${root}/${uidKeyed}.json`)).title).toBe("Paused Edit");
+		expect((await files.readdir(root)).sort()).toEqual([`${uidKeyed}.json`, `${uidKeyed}.meta`].sort());
+	} finally {
+		await Promise.all([docker.server.close(), envoy.server.close()]);
+	}
+});
+
+test("removed-service cleanup is isolated to the removed service and preserves non-service entries", async () => {
+	const directory = await artifactDirectory("integration-cleanup");
+	const git = new TestGit(directory);
+	await git.init();
+	const docker = new MockDocker("integration", []);
+	const envoy = new MockEnvoy(`${directory}/state`, []);
+	await docker.server.listen(`${directory}/docker.sock`);
+	await envoy.server.listen();
+	try {
+		const config = testConfig({
+			metadata: { clusterId: "integration" },
+			auth: undefined,
+			tls: undefined,
+			services: {
+				demo: { remote: git.remote, branch: "main", descriptorPath: "demo.sd.yaml" },
+				other: { remote: git.remote, branch: "main", descriptorPath: "other.sd.yaml" },
+			},
+		});
+		const descriptor = (serviceId: string, path: string) =>
+			JSON.stringify({
+				version: 1,
+				metadata: { serviceId },
+				resources: { overview: { type: "dashboard", title: "Overview", path } },
+			});
+		const first = await git.commit({
+			"demo.sd.yaml": descriptor("demo", "dashboards/demo.json"),
+			"other.sd.yaml": descriptor("other", "dashboards/other.json"),
+			"dashboards/demo.json": JSON.stringify({ title: "Demo" }),
+			"dashboards/other.json": JSON.stringify({ title: "Other" }),
+		});
+		const paas = await inProcessPaas(
+			config,
+			`${directory}/state`,
+			`${directory}/docker.sock`,
+			envoy.server.url,
+			() => 100_000,
+			async () => {},
+		);
+		await paas.reconciler.reconcile();
+		expect(await paas.checkpoints.read("demo")).toMatchObject({ phase: "ready", activeRevision: first });
+		expect(await paas.checkpoints.read("other")).toMatchObject({ phase: "ready", activeRevision: first });
+		const root = `${directory}/state/grafana`;
+		const demoUid = dashboardUid("demo", "overview", "dashboards/demo.json");
+		expect((await files.readdir(`${root}/demo`)).sort()).toEqual([`${demoUid}.json`, `${demoUid}.meta`].sort());
+		expect(await files.readdir(`${root}/other`)).toHaveLength(2);
+		await files.writeFile(`${root}/notes.txt`, "not a service directory", { mode: 0o644 });
+		await paas.dashboards.pruneRemoved((serviceId) => serviceId === "demo");
+		expect((await files.readdir(root)).sort()).toEqual(["demo", "notes.txt"].sort());
+		expect(JSON.parse(await readPublished(`${root}/demo/${demoUid}.json`)).uid).toBe(demoUid);
+		expect(await files.readdir(`${root}/demo`)).toHaveLength(2);
+	} finally {
+		await Promise.all([docker.server.close(), envoy.server.close()]);
 	}
 });

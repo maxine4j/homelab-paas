@@ -8,6 +8,8 @@ import type { GitCommit, GitCredentials, GitDirectoryFile } from "./types.ts";
 export interface IGitClient {
 	/** Reads regular committed files only; rejects symlinks, submodules and unsafe paths. */
 	readDirectory(directory: string, revision: string, path: string): Promise<GitDirectoryFile[]>;
+	/** Reads one committed regular file as raw bytes at a full commit SHA; rejects missing paths, directories, symlinks and submodules. */
+	readArtifact(directory: string, revision: string, path: string): Promise<Uint8Array>;
 	initRepo(directory: string): Promise<void>;
 	fetch(directory: string, remote: string, branch: string, credentials?: GitCredentials): Promise<void>;
 	locateFile(path: string): Promise<{ directory: string; path: string }>;
@@ -89,6 +91,21 @@ export class GitClient implements IGitClient {
 		return this.operation(() => {
 			if (!commitId.test(revision)) throw new GitClientError();
 			return this.transport.execute(directory, ["show", `${revision}:${path}`]);
+		});
+	}
+	readArtifact(directory: string, revision: string, path: string): Promise<Uint8Array> {
+		return this.operation(async () => {
+			if (!commitId.test(revision) || !this.safeTreePath(path)) throw new GitClientError();
+			const listing = await this.transport.execute(directory, ["ls-tree", "-z", revision, "--", path], {
+				GIT_LITERAL_PATHSPECS: "1",
+			});
+			const entries = listing.split("\0").filter(Boolean);
+			const entry =
+				entries.length === 1 && entries[0] !== undefined
+					? /^(?:100644|100755) blob ([a-f0-9]{40}|[a-f0-9]{64})\t[\s\S]*$/.exec(entries[0])
+					: undefined;
+			if (!entry) throw new GitClientError();
+			return new Uint8Array(await this.transport.executeBytes(directory, ["cat-file", "blob", entry[1]!]));
 		});
 	}
 

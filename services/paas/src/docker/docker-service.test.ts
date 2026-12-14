@@ -3,7 +3,9 @@ import { expect, test } from "vitest";
 import { testConfig } from "../util/test/config.ts";
 import { DockerClientError } from "./docker-client.ts";
 import type { IDockerClient } from "./docker-client.ts";
-import { DockerService, DockerServiceError } from "./docker-service.ts";
+import { DockerHostPathResolver } from "./docker-host-path-resolver.ts";
+import type { IHostPathResolver } from "./docker-host-path-resolver.ts";
+import { DASHBOARD_DIRECTORY, DockerService, DockerServiceError } from "./docker-service.ts";
 import type { DockerContainer, DockerContainerDetails, DockerNetwork } from "./types.ts";
 
 const ownership = { "homelab-paas.cluster": "local", "homelab-paas.service": "demo" };
@@ -226,6 +228,75 @@ test.each(["metrics", "other-service"])("resolves %s volumes before ownership an
 	expect(volumes.map(({ hostPath }) => hostPath)).toEqual([undefined, undefined, undefined, "/var/run/docker.sock"]);
 });
 
+test("binds the reserved dashboard source read-only through the control-plane backing directory", async () => {
+	const labels = { "homelab-paas.cluster": "local", "homelab-paas.role": "control-plane" };
+	const hostPaths = new DockerHostPathResolver(
+		{
+			async listContainers() {
+				return [{ id: "controller", names: [], imageId: "sha256:a", state: "running", labels }];
+			},
+			async inspectContainer() {
+				return {
+					id: "controller",
+					imageId: "sha256:a",
+					running: true,
+					labels,
+					networks: {},
+					mounts: [{ type: "bind", source: "/repo/local/etc", destination: "/etc/homelab-paas" }],
+				};
+			},
+		},
+		"local",
+	);
+	const f = fixture({}, undefined, hostPaths);
+	await f.service.createResourceContainer({
+		serviceId: "metrics",
+		resourceId: "grafana",
+		revision: "rev",
+		spec: "spec",
+		imageId: "image",
+		volumes: [
+			{ hostPath: DASHBOARD_DIRECTORY, mountPath: "/etc/homelab-paas/grafana", readOnly: true },
+			{ hostPath: "/var/run/docker.sock", mountPath: "/var/run/docker.sock", readOnly: true },
+		],
+	});
+	expect(f.calls.find(({ operation }) => operation === "createContainer")?.args).toEqual([
+		expect.objectContaining({
+			volumes: [
+				{ hostPath: "/repo/local/etc/grafana", mountPath: "/etc/homelab-paas/grafana", readOnly: true },
+				{ hostPath: "/var/run/docker.sock", mountPath: "/var/run/docker.sock", readOnly: true },
+			],
+		}),
+	]);
+	expect(f.calls.some(({ operation }) => operation === "prepareVolumeOwnership")).toBe(false);
+});
+
+test("rejects writable or unresolved reserved dashboard sources without creating containers", async () => {
+	const base = { serviceId: "metrics", resourceId: "grafana", revision: "rev", spec: "spec", imageId: "image" };
+	const volume = { hostPath: DASHBOARD_DIRECTORY, mountPath: "/etc/homelab-paas/grafana" };
+	const writable = fixture();
+	await expect(
+		writable.service.createResourceContainer({ ...base, volumes: [{ ...volume, readOnly: false }] }),
+	).rejects.toMatchObject({ kind: "infrastructure" });
+	const resolved: string[] = [];
+	const unresolved = fixture({}, undefined, {
+		async resolve(containerPath) {
+			resolved.push(containerPath);
+			return undefined;
+		},
+	});
+	await expect(
+		unresolved.service.createResourceContainer({ ...base, volumes: [{ ...volume, readOnly: true }] }),
+	).rejects.toMatchObject({ kind: "infrastructure" });
+	await expect(fixture().service.createResourceContainer({ ...base, volumes: [volume] })).rejects.toMatchObject({
+		kind: "infrastructure",
+	});
+	expect(resolved).toEqual([DASHBOARD_DIRECTORY]);
+	for (const f of [writable, unresolved]) {
+		expect(f.calls.some(({ operation }) => operation === "createContainer")).toBe(false);
+	}
+});
+
 test("preserves workload settings for the Docker adapter", async () => {
 	const f = fixture();
 	const volumes = [{ hostPath: "/mnt/external drive", mountPath: "/data", readOnly: true }];
@@ -287,7 +358,11 @@ const network: DockerNetwork = {
 	containerIds: [],
 };
 
-function fixture(overrides: Partial<IDockerClient> = {}, scraperNetworking?: { reconcile(): Promise<void> }) {
+function fixture(
+	overrides: Partial<IDockerClient> = {},
+	scraperNetworking?: { reconcile(): Promise<void> },
+	hostPaths?: IHostPathResolver,
+) {
 	const calls: { operation: string; args: unknown[] }[] = [];
 	function record(operation: string, ...args: unknown[]) {
 		calls.push({ operation, args });
@@ -350,7 +425,12 @@ function fixture(overrides: Partial<IDockerClient> = {}, scraperNetworking?: { r
 		...overrides,
 	};
 	return {
-		service: new DockerService(client, testConfig({ metadata: { clusterId: "local" } }), scraperNetworking),
+		service: new DockerService(
+			client,
+			testConfig({ metadata: { clusterId: "local" } }),
+			scraperNetworking,
+			hostPaths,
+		),
 		calls,
 	};
 }

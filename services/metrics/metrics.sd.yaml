@@ -18,6 +18,9 @@ resources:
               ownership:
                   uid: 472
                   gid: 0
+            - hostPath: /etc/homelab-paas/grafana
+              mountPath: /etc/homelab-paas/grafana
+              readOnly: true
     victoriametrics:
         type: worker
         metricsScraper: true
@@ -61,3 +64,11 @@ resources:
               readOnly: true
             - mountPath: /var/lib/telegraf
               ownership: false
+    docker-overview:
+        type: dashboard
+        title: Docker overview
+        path: services/metrics/dashboards/docker-overview.json
+    paas-control-plane:
+        type: dashboard
+        title: PaaS control plane
+        path: services/metrics/dashboards/paas-control-plane.json

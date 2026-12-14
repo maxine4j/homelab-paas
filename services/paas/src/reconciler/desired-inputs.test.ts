@@ -106,7 +106,7 @@ test("reuses validated resolved inputs and detects secret-only external refreshe
 		env: [{ name: "TOKEN", value: "secret-two" }],
 	});
 	const resource = first.resources[0]![1];
-	if (resource.type === "static") throw new Error("Expected workload");
+	if (resource.type === "static" || resource.type === "dashboard") throw new Error("Expected workload");
 	resource.image = "mutated";
 	expect((await f.inputs.read("demo")).resources[0]?.[1]).toMatchObject({ image: "app:1" });
 });
@@ -150,4 +150,38 @@ test("invalidation overlapping resolution cannot publish stale desired inputs", 
 	f.resolve.mockResolvedValue([{ name: "TOKEN", value: "new" }]);
 	release();
 	expect((await read).resources[0]?.[1]).toMatchObject({ env: [{ name: "TOKEN", value: "new" }] });
+});
+
+test("passes dashboards through without secret resolution and supports dashboard-only descriptors", async () => {
+	const f = fixture();
+	const overview = { type: "dashboard" as const, title: "Overview", path: "dashboards/overview.json" };
+	f.fetchFile.mockResolvedValue({
+		revision: "rev",
+		content: JSON.stringify({
+			version: 1,
+			metadata: { serviceId: "demo" },
+			resources: { overview },
+		}),
+	});
+	expect((await f.inputs.read("demo")).resources).toEqual([["overview", overview]]);
+	f.fetchFile.mockResolvedValue({
+		revision: "rev",
+		content: JSON.stringify({
+			version: 1,
+			metadata: { serviceId: "demo" },
+			resources: {
+				overview,
+				app: {
+					type: "web",
+					image: "app:1",
+					ingress: { public: true, port: 80 },
+					env: [{ name: "TOKEN", secret: true }],
+				},
+			},
+		}),
+	});
+	expect(await f.inputs.refresh("demo")).toBe(true);
+	const resources = (await f.inputs.read("demo")).resources;
+	expect(resources[0]).toEqual(["overview", overview]);
+	expect(resources[1]?.[1]).toMatchObject({ env: [{ name: "TOKEN", value: "secret-one" }] });
 });

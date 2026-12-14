@@ -201,7 +201,7 @@ export class PaasUiService implements IPaasUiService, IPaasUiLogService {
 				}),
 			);
 			const health =
-				resource.type === "static" || resource.health === "Paused"
+				resource.type === "static" || resource.type === "dashboard" || resource.health === "Paused"
 					? resource.health
 					: this.health.refineStatus(resource.health, containers);
 			const sync =

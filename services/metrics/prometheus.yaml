@@ -6,11 +6,12 @@ scrape_configs:
           - host: unix:///var/run/docker.sock
             match_first_network: false
             filters:
-                - name: status
-                  values: [running]
                 - name: label
-                  values: ["homelab-paas.metrics.scrape=true", "homelab-paas.cluster=%{PAAS_CLUSTER_ID}"]
+                  values: ["homelab-paas.cluster=%{PAAS_CLUSTER_ID}"]
       relabel_configs:
+          - source_labels: [__meta_docker_container_label_homelab_paas_metrics_scrape]
+            regex: "true"
+            action: keep
           - source_labels:
                 [
                     __meta_docker_container_label_homelab_paas_service,

@@ -32,6 +32,9 @@ if [ "${1:-}" != --inner ]; then
     docker cp scripts/fixtures/metrics-server.mjs "$runner:/metrics-server.mjs"
     docker cp scripts/fixtures/metrics-discovery.mjs "$runner:/metrics-discovery.mjs"
     docker cp scripts/fixtures/validate-dashboards.mjs "$runner:/validate-dashboards.mjs"
+    docker cp scripts/fixtures/publish-dashboards.mjs "$runner:/publish-dashboards.mjs"
+    docker cp services/metrics/metrics.sd.yaml "$runner:/metrics-sd.yaml"
+    docker cp services/metrics/dashboards "$runner:/metrics-dashboards"
     docker exec "$runner" sh /test-metrics.sh --inner
     exit
 fi
@@ -45,17 +48,32 @@ diagnostics() {
     docker exec paas-control-plane node -e 'fetch("http://victoriametrics:8428/api/v1/targets").then(r=>r.text()).then(console.log)' 2>&1 || true
 }
 trap diagnostics EXIT
-docker network create --internal --label homelab-paas.cluster=fixture --label homelab-paas.service=metrics paas-fixture-metrics >/dev/null
+# The Engine omits container ports from its list API on internal networks, so
+# the fixture networks that host metrics-scraped workloads stay non-internal.
+docker network create --label homelab-paas.cluster=fixture --label homelab-paas.service=metrics paas-fixture-metrics >/dev/null
 docker network create --internal unrelated >/dev/null
 # Exercise the compiled control-plane exporter with deterministic observations.
 docker create --name paas-control-plane --network paas-fixture-metrics --network-alias control-plane.paas.internal \
-    -v /var/run/docker.sock:/var/run/docker.sock:ro \
+    -v /var/run/docker.sock:/var/run/docker.sock:ro -v dashboard-publication:/etc/homelab-paas/grafana \
     --label homelab-paas.role=control-plane --label homelab-paas.cluster=fixture homelab-paas/paas:metrics-ci \
     node metrics-server.mjs >/dev/null
 docker cp /metrics-server.mjs paas-control-plane:/app/services/paas/metrics-server.mjs
 docker cp /metrics-discovery.mjs paas-control-plane:/app/services/paas/metrics-discovery.mjs
 docker cp /validate-dashboards.mjs paas-control-plane:/app/services/paas/validate-dashboards.mjs
+docker cp /publish-dashboards.mjs paas-control-plane:/app/services/paas/publish-dashboards.mjs
 docker start paas-control-plane >/dev/null
+docker exec paas-control-plane mkdir -p /fixture-src/services/metrics
+docker cp /metrics-sd.yaml paas-control-plane:/fixture-src/services/metrics/metrics.sd.yaml
+docker cp /metrics-dashboards paas-control-plane:/fixture-src/services/metrics/dashboards
+# Publish the real metrics descriptor through the compiled fixture pipeline;
+# Grafana must discover its dashboards from the shared publication directory.
+publish_dashboards() { docker exec paas-control-plane node publish-dashboards.mjs "$@"; }
+uid_of() { printf '%s\n' "$1" | awk -v resource="$2" '$1 == "uid" && $2 == resource {print $3}'; }
+publishes=$(publish_dashboards publish)
+docker_uid=$(uid_of "$publishes" docker-overview)
+cp_uid=$(uid_of "$publishes" paas-control-plane)
+[ "$(printf '%s\n%s\n' "$docker_uid" "$cp_uid" | grep -Ec '^[0-9a-f]{40}$')" = 2 ]
+[ "$docker_uid" != "$cp_uid" ]
 docker run -d --name victoriametrics --network paas-fixture-metrics -e PAAS_CLUSTER_ID=fixture \
     -v /var/run/docker.sock:/var/run/docker.sock:ro -v metrics-data:/storage \
     --label homelab-paas.cluster=fixture --label homelab-paas.service=metrics \
@@ -69,8 +87,13 @@ docker run -d --name victorialogs --network paas-fixture-metrics -v logs-data:/s
     --label homelab-paas.spec=fixture --label homelab-paas.metrics.scrape=true \
     --label homelab-paas.metrics.port=9428 --label homelab-paas.metrics.path=/metrics \
     victoriametrics/victoria-logs:v1.53.0 -storageDataPath=/storage >/dev/null
+# The image must not bake dashboard JSON; only the published directory feeds Grafana.
+docker run --rm --entrypoint sh homelab-paas/metrics-grafana:ci -c \
+    'test ! -e /etc/homelab-paas && test ! -e /etc/grafana/dashboards &&
+     test -z "$(find /etc /usr/share/grafana /opt \( -name docker-overview.json -o -name paas-control-plane.json \) 2>/dev/null)"'
 # Empty persistent data must not hide the baked plugin.
 docker run -d --name grafana --network paas-fixture-metrics -v grafana-data:/var/lib/grafana \
+    -v dashboard-publication:/etc/homelab-paas/grafana:ro \
     --label homelab-paas.cluster=fixture --label homelab-paas.service=metrics \
     --label homelab-paas.resource=grafana --label homelab-paas.revision=abcdef0123456789 \
     --label homelab-paas.spec=fixture --label homelab-paas.metrics.scrape=true \
@@ -88,11 +111,20 @@ await_contains() {
     echo "Expected response containing: $expected" >&2
     return 1
 }
+await_gone() {
+    for attempt in $(seq 1 90); do
+        if ! request "$@" >/dev/null 2>&1; then return; fi
+        sleep 1
+    done
+    echo "Expected HTTP failure for: $*" >&2
+    return 1
+}
 await_contains 'VictoriaMetrics' http://localhost:3000/api/datasources
 await_contains 'VictoriaLogs' http://localhost:3000/api/datasources
 await_contains 'victoriametrics-logs-datasource' http://localhost:3000/api/plugins/victoriametrics-logs-datasource/settings
-await_contains 'Docker overview' http://localhost:3000/api/dashboards/uid/paas-docker
-await_contains 'PaaS control plane' http://localhost:3000/api/dashboards/uid/paas-control-plane
+await_contains 'Docker overview' http://localhost:3000/api/dashboards/uid/"$docker_uid"
+await_contains 'PaaS control plane' http://localhost:3000/api/dashboards/uid/"$cp_uid"
+docker exec paas-control-plane node validate-dashboards.mjs
 await_contains 'abcdef0' -G http://victoriametrics:8428/api/v1/query \
     --data-urlencode 'query=paas_service_health{serviceId="demo",revision="abcdef0",health="Healthy"}'
 await_contains 'abcdef0' -G http://victoriametrics:8428/api/v1/query \
@@ -139,12 +171,12 @@ await_contains 'metrics-discovery-marker' -G http://victorialogs:9428/select/log
 # Exercise real deployment adapters against images with zero and multiple image EXPOSE entries.
 vm_started=$(docker inspect victoriametrics --format '{{.State.StartedAt}}')
 vl_started=$(docker inspect victorialogs --format '{{.State.StartedAt}}')
-docker network create --internal --label homelab-paas.cluster=fixture --label homelab-paas.service=late paas-fixture-late >/dev/null
+docker network create --label homelab-paas.cluster=fixture --label homelab-paas.service=late paas-fixture-late >/dev/null
 first=$(discovery create app late 9091 /custom node:24-alpine)
 second=$(discovery create app late 9091 /custom node:24-alpine true two)
 discovery reconcile
 discovery targets 2
-docker network create --internal --label homelab-paas.cluster=fixture --label homelab-paas.service=other paas-fixture-other >/dev/null
+docker network create --label homelab-paas.cluster=fixture --label homelab-paas.service=other paas-fixture-other >/dev/null
 third=$(discovery create app other 9192 /different homelab-paas/paas:metrics-ci)
 optout=$(discovery create disabled other 9193 /disabled node:24-alpine false)
 discovery reconcile
@@ -209,5 +241,14 @@ await_contains '37' -G http://victoriametrics:8428/api/v1/query \
     --data-urlencode 'query=task37_endpoint{resourceId="resumed"}'
 docker stats --no-stream telegraf
 [ "$(docker inspect telegraf --format '{{.State.OOMKilled}}')" = false ]
-docker exec paas-control-plane node validate-dashboards.mjs
+# Title-only edits keep the derived UID; removing a resource deletes its file while Grafana runs.
+grafana_started=$(docker inspect grafana --format '{{.State.StartedAt}}')
+publishes=$(publish_dashboards update-title)
+[ "$(uid_of "$publishes" docker-overview)" = "$docker_uid" ]
+await_contains 'Docker overview updated' http://localhost:3000/api/dashboards/uid/"$docker_uid"
+publishes=$(publish_dashboards remove-resource)
+[ "$(uid_of "$publishes" paas-control-plane)" = "$cp_uid" ]
+await_gone http://localhost:3000/api/dashboards/uid/"$docker_uid"
+await_contains 'PaaS control plane' http://localhost:3000/api/dashboards/uid/"$cp_uid"
+[ "$grafana_started" = "$(docker inspect grafana --format '{{.State.StartedAt}}')" ]
 echo 'Metrics image smoke checks passed'

@@ -101,6 +101,57 @@ test("static resources dispatch independently, checkpoint success and retry fail
 	expect(f.states.get("demo")).toMatchObject({ failures: 1, retryAt: 1000 });
 });
 
+test("publishes dashboards before workload reconciliation and completes dashboard-only services without workloads", async () => {
+	const f = fixture();
+	const order: string[] = [];
+	f.reconcileDashboards.mockImplementation(async () => {
+		order.push("dashboards");
+	});
+	f.reconcile.mockImplementation(async () => {
+		order.push("web");
+	});
+	f.fetchFile.mockResolvedValue({
+		revision: "mixed",
+		content: JSON.stringify({
+			...descriptor,
+			resources: {
+				app: { type: "web", image: "app:1", ingress: { public: true, port: 8080 } },
+				overview: { type: "dashboard", title: "Overview", path: "dashboards/overview.json" },
+			},
+		}),
+	});
+	await f.service.reconcile();
+	expect(order).toEqual(["dashboards", "web"]);
+	expect(f.reconcileDashboards).toHaveBeenCalledWith(
+		expect.objectContaining({
+			serviceId: "demo",
+			revision: "mixed",
+			source: f.deps.services.demo,
+			dashboards: [["overview", { type: "dashboard", title: "Overview", path: "dashboards/overview.json" }]],
+		}),
+	);
+	expect(f.states.get("demo")).toMatchObject({ phase: "ready", activeRevision: "mixed" });
+
+	order.length = 0;
+	f.reconcile.mockClear();
+	f.fetchFile.mockResolvedValue({
+		revision: "charts-only",
+		content: JSON.stringify({
+			...descriptor,
+			resources: { overview: { type: "dashboard", title: "Overview", path: "dashboards/overview.json" } },
+		}),
+	});
+	await f.service.reconcile();
+	expect(f.reconcile).not.toHaveBeenCalled();
+	expect(f.reconcileWorker).not.toHaveBeenCalled();
+	expect(f.reconcileStatic).not.toHaveBeenCalled();
+	expect(f.states.get("demo")).toMatchObject({ phase: "ready", activeRevision: "charts-only" });
+
+	f.reconcileDashboards.mockRejectedValueOnce(new Error("disk failure"));
+	await expect(f.service.redeploy("demo")).rejects.toThrow();
+	expect(f.states.get("demo")).toMatchObject({ failures: 1 });
+});
+
 test("targeted observation reconciles only the selected service and reuses desired inputs", async () => {
 	const f = fixture();
 	const service = f.createService({ ...f.deps.services, other: f.deps.services.demo });
@@ -243,6 +294,7 @@ function fixture() {
 	const reconcile = vi.fn(async () => {});
 	const reconcileWorker = vi.fn(async () => {});
 	const reconcileStatic = vi.fn(async () => {});
+	const reconcileDashboards = vi.fn(async () => {});
 	const enforcePause = vi.fn(async (_id: string) => {});
 	const readSecrets = vi.fn(async (): Promise<string | undefined> => undefined);
 	const appendEvent = vi.fn(async (_serviceId: string, _event: UiServiceEvent) => {});
@@ -290,6 +342,7 @@ function fixture() {
 			{ reconciliation },
 			{ reconcile: reconcileStatic },
 			{ enforce: enforcePause },
+			{ reconcile: reconcileDashboards },
 		);
 	};
 	return {
@@ -301,6 +354,7 @@ function fixture() {
 		reconcile,
 		reconcileWorker,
 		reconcileStatic,
+		reconcileDashboards,
 		enforcePause,
 		readSecrets,
 		appendEvent,

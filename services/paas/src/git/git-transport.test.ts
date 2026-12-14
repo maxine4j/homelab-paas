@@ -58,6 +58,34 @@ test("rejects committed symlinks and missing directories", async () => {
 	await expect(service.readDirectory("demo", source, revision, "missing")).rejects.toThrow();
 });
 
+test("artifact reads return committed regular files at the exact revision and reject every other entry kind", async () => {
+	const { repo, git, service } = await fixture();
+	const source = { remote: "local", descriptorPath: join(repo, "nested/file.yaml") };
+	await mkdir(join(repo, "dashboards"));
+	await writeFile(join(repo, "dashboards/overview.json"), '{"title":"Overview"}\n');
+	await symlink("../../dashboards/overview.json", join(repo, "dashboards/link.json"));
+	await git("add", ".");
+	await git("commit", "-m", "dashboards");
+	const first = await git("rev-parse", "HEAD");
+	expect(
+		new TextDecoder().decode(await service.readArtifact("demo", source, first, "dashboards/overview.json")),
+	).toBe('{"title":"Overview"}\n');
+	await writeFile(join(repo, "dashboards/overview.json"), '{"title":"Changed"}\n');
+	await git("commit", "-am", "changed");
+	expect(
+		new TextDecoder().decode(await service.readArtifact("demo", source, first, "dashboards/overview.json")),
+	).toBe('{"title":"Overview"}\n');
+	await expect(service.readArtifact("demo", source, first, "dashboards/missing.json")).rejects.toThrow();
+	await expect(service.readArtifact("demo", source, first, "dashboards")).rejects.toThrow();
+	await expect(service.readArtifact("demo", source, first, "dashboards/link.json")).rejects.toThrow();
+	await git("update-index", "--add", "--cacheinfo", `160000,${first},dashboards/module`);
+	await git("commit", "-m", "gitlink");
+	await expect(
+		service.readArtifact("demo", source, await git("rev-parse", "HEAD"), "dashboards/module"),
+	).rejects.toThrow();
+	await expect(service.readArtifact("demo", source, "HEAD", "dashboards/overview.json")).rejects.toThrow();
+});
+
 test("repository-root bundles include only tracked files and reject submodules", async () => {
 	const { repo, git, service } = await fixture();
 	const source = { remote: "local", descriptorPath: join(repo, "nested/file.yaml") };

@@ -356,7 +356,7 @@ export function decodeDescriptorYaml(
 	try {
 		const descriptor = parseDescriptor(parseYaml(content, `${serviceId}.sd.yaml`), serviceId);
 		for (const [resourceId, resource] of Object.entries(descriptor.resources)) {
-			if (resource.type !== "static") resource.image = resolveImageTag(resource.image, revision);
+			if ("image" in resource) resource.image = resolveImageTag(resource.image, revision);
 			if (resource.type === "web" || resource.type === "worker") {
 				resource.env = resource.env?.map((entry) =>
 					"value" in entry

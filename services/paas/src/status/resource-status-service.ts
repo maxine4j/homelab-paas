@@ -2,6 +2,7 @@ import type { HealthStatus, SyncStatus } from "@homelab-paas/shared-contracts";
 
 import type { IEnvironmentResolver } from "../reconciler/environment-resolver.ts";
 import type { IResourceSpecification } from "../reconciler/resource-specification.ts";
+import type { IDashboardInspector } from "../reconciler/resources/dashboard/types.ts";
 import type { IStaticStore } from "../static/static-store.ts";
 import { createLogger } from "../util/logger.ts";
 import type { ResourceStatus, ResourceStatusRequest } from "./types.ts";
@@ -19,6 +20,7 @@ export class ResourceStatusService implements IResourceStatusService {
 		private readonly specification: IResourceSpecification,
 		private readonly environment: IEnvironmentResolver,
 		private readonly staticStore?: { inspect: IStaticStore["inspect"] },
+		private readonly dashboards?: { inspect: IDashboardInspector["inspect"] },
 	) {}
 
 	async getSync(request: ResourceStatusRequest): Promise<SyncStatus> {
@@ -29,6 +31,17 @@ export class ResourceStatusService implements IResourceStatusService {
 			if (resource.type === "static") {
 				if (!this.staticStore || !request.revision) return "Unknown";
 				return (await this.staticStore.inspect({
+					serviceId,
+					resourceId,
+					revision: request.revision,
+					path: resource.path,
+				})) === "current"
+					? "Synced"
+					: "OutOfSync";
+			}
+			if (resource.type === "dashboard") {
+				if (!this.dashboards || !request.revision) return "Unknown";
+				return (await this.dashboards.inspect({
 					serviceId,
 					resourceId,
 					revision: request.revision,

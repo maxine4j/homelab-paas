@@ -28,8 +28,10 @@ export class TestGit {
 		await this.run(["remote", "add", "origin", this.remote]);
 	}
 	async commit(files: Record<string, string>): Promise<string> {
-		for (const [name, content] of Object.entries(files))
+		for (const [name, content] of Object.entries(files)) {
+			await mkdir(resolve(this.work, name, ".."), { recursive: true });
 			await writeFile(join(this.work, name), content, { mode: 0o600 });
+		}
 		await this.run(["add", "."]);
 		await this.run(["commit", "--allow-empty", "-m", "Test descriptor update"]);
 		await this.run(["push", "origin", "main"]);

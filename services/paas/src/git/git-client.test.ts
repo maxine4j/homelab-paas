@@ -180,6 +180,58 @@ test.each(["", "relative/repo"])("rejects invalid repository roots returned by G
 	await expect(client.locateFile("/repo/file.yaml")).rejects.toEqual(new GitClientError());
 });
 
+test("artifact reads resolve a literal committed path and return regular blob bytes", async () => {
+	const { client, transport } = fixture();
+	const blob = "b".repeat(40);
+	transport.execute.mockResolvedValue(`100644 blob ${blob}\tdashboards/overview.json\0`);
+	transport.executeBytes.mockResolvedValue(new Uint8Array([0, 255, 128, 10]));
+	expect(await client.readArtifact("/repo", revision, "dashboards/overview.json")).toEqual(
+		new Uint8Array([0, 255, 128, 10]),
+	);
+	expect(transport.execute).toHaveBeenCalledWith(
+		"/repo",
+		["ls-tree", "-z", revision, "--", "dashboards/overview.json"],
+		{ GIT_LITERAL_PATHSPECS: "1" },
+	);
+	expect(transport.executeBytes).toHaveBeenCalledWith("/repo", ["cat-file", "blob", blob]);
+});
+
+test("artifact reads accept executable committed files", async () => {
+	const { client, transport } = fixture();
+	transport.execute.mockResolvedValue(`100755 blob ${"c".repeat(40)}\tscript.json\0`);
+	transport.executeBytes.mockResolvedValue(new Uint8Array([1]));
+	expect(await client.readArtifact("/repo", revision, "script.json")).toEqual(new Uint8Array([1]));
+});
+
+test.each([
+	["a missing path", ""],
+	["a directory", `040000 tree ${"d".repeat(40)}\tdashboards\0`],
+	["a symlink", `120000 blob ${"e".repeat(40)}\tlink.json\0`],
+	["a submodule", `160000 commit ${"f".repeat(40)}\tmodule\0`],
+])("artifact reads reject %s without reading blobs", async (_label, listing) => {
+	const { client, transport } = fixture();
+	transport.execute.mockResolvedValue(listing);
+	await expect(client.readArtifact("/repo", revision, "dashboards/overview.json")).rejects.toEqual(
+		new GitClientError(),
+	);
+	expect(transport.executeBytes).not.toHaveBeenCalled();
+});
+
+test.each(["HEAD", "--output=/tmp/escape"])("artifact reads reject unresolved revision %s before I/O", async (ref) => {
+	const { client, transport } = fixture();
+	await expect(client.readArtifact("/repo", ref, "dashboards/overview.json")).rejects.toEqual(new GitClientError());
+	expect(transport.execute).not.toHaveBeenCalled();
+});
+
+test.each(["", "a//b.json", "./a.json", "../a.json", ".git/a.json", "a\\.git/b.json", "a\\b.json", "a\0.json"])(
+	"artifact reads reject unsafe path %j before I/O",
+	async (path) => {
+		const { client, transport } = fixture();
+		await expect(client.readArtifact("/repo", revision, path)).rejects.toEqual(new GitClientError());
+		expect(transport.execute).not.toHaveBeenCalled();
+	},
+);
+
 test("rejects files whose canonical parent escapes the discovered repository", async () => {
 	const { client, transport } = fixture();
 	transport.execute.mockResolvedValue("/repo\n");

@@ -1,4 +1,10 @@
-import type { StaticResource, WebResource, WorkerResource, UiServiceEvent } from "@homelab-paas/shared-contracts";
+import type {
+	DashboardResource,
+	StaticResource,
+	WebResource,
+	WorkerResource,
+	UiServiceEvent,
+} from "@homelab-paas/shared-contracts";
 
 import type { IPaasConfig } from "../config/paas-config.ts";
 import type { IChangeBus } from "../events/change-bus.ts";
@@ -8,6 +14,7 @@ import { createLogger } from "../util/logger.ts";
 import { DesiredInputError, type IDesiredInputs } from "./desired-inputs.ts";
 import { EnvironmentResolutionError } from "./environment-resolver.ts";
 import type { IEventDiagnostics } from "./event-diagnostics.ts";
+import type { IDashboardResourceReconciler } from "./resources/dashboard/types.ts";
 import type { IStaticResourceReconciler } from "./resources/static/static-reconciler.ts";
 import type { IWebResourceReconciler } from "./resources/web/web-reconciler.ts";
 import type { IWorkerResourceReconciler } from "./resources/worker/worker-reconciler.ts";
@@ -81,6 +88,7 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 		private readonly metrics?: IReconciliationMetrics,
 		private readonly staticResource?: IStaticResourceReconciler,
 		private readonly suspension?: IServicePauseService,
+		private readonly dashboards?: IDashboardResourceReconciler,
 	) {}
 
 	reconcile(): Promise<void> {
@@ -221,7 +229,7 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 		let message: string = serviceEventMessages.fetch;
 		let resourceId: string | undefined;
 		let image: string | undefined;
-		let resourceContext: WebResource | WorkerResource | StaticResource | undefined;
+		let resourceContext: DashboardResource | WebResource | WorkerResource | StaticResource | undefined;
 		const secrets: string[] = [];
 		try {
 			const desired = await this.inputs.read(serviceId);
@@ -259,7 +267,21 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 					message: serviceEventMessages.started,
 					revision: desiredRevision,
 				});
+			const charts: [string, DashboardResource][] = resources.flatMap(([id, resource]) =>
+				resource.type === "dashboard" ? [[id, resource] as [string, DashboardResource]] : [],
+			);
+			if (this.dashboards) {
+				message = serviceEventMessages.dashboard;
+				await this.dashboards.reconcile({
+					serviceId,
+					revision: desiredRevision,
+					source,
+					dashboards: charts,
+				});
+				message = serviceEventMessages.state;
+			} else if (charts.length) throw new Error("Dashboard reconciler is unavailable");
 			for (const [id, resource] of resources) {
+				if (resource.type === "dashboard") continue;
 				resourceId = id;
 				image = resource.type === "static" ? undefined : resource.image;
 				resourceContext = resource;

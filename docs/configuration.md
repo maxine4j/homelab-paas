@@ -134,7 +134,7 @@ resources:
         ingress: { port: 8080, public: false }
 ```
 
-Resources are a discriminated union of `web`, `static`, `worker`, `postgres`, and `rabbitmq`. Resources other than static require a nonempty `image` and may set `limits` and `termination.timeoutSeconds` (positive integer seconds, maximum 300). Web and worker resources additionally accept `command`, `env`, `volumes`, [devices and supplementary groups](#devices-and-supplementary-groups) (`devices`, `supplementaryGroups`), `hostPorts`, `egress`, positive integer `replicas` (default 1), and `rolloutStrategy` (`recreate` by default, or `surge`). Web resources require an ingress port (1–65535) and default `ingress.public` to `false`. Workers require `healthcheckPort` (integer 1–65535) and reject `ingress`. Both accept optional `healthcheckUrl`, a relative HTTP path beginning with a single `/`. Omitted, undefined or null values disable HTTP health checks; there is no default URL. See [health checks](reconciliation-and-deployments.md#health-checks-and-termination) for readiness and polling behavior. When enabled, PaaS probes worker health endpoints on the container's service-network address; no host port, public route, or Envoy health check is created automatically. Workers with HTTP checks must listen on that container interface, rather than only loopback. Managed PostgreSQL and RabbitMQ resources accept no custom environment, credentials, volumes, devices, supplementary groups, replicas, or rollout strategy; see [managed resources](managed-resources.md).
+Resources are a discriminated union of `web`, `static`, `worker`, `postgres`, `rabbitmq`, and `dashboard`. Resources other than static and dashboard require a nonempty `image` and may set `limits` and `termination.timeoutSeconds` (positive integer seconds, maximum 300). Web and worker resources additionally accept `command`, `env`, `volumes`, [devices and supplementary groups](#devices-and-supplementary-groups) (`devices`, `supplementaryGroups`), `hostPorts`, `egress`, positive integer `replicas` (default 1), and `rolloutStrategy` (`recreate` by default, or `surge`). Web resources require an ingress port (1–65535) and default `ingress.public` to `false`. Workers require `healthcheckPort` (integer 1–65535) and reject `ingress`. Both accept optional `healthcheckUrl`, a relative HTTP path beginning with a single `/`. Omitted, undefined or null values disable HTTP health checks; there is no default URL. See [health checks](reconciliation-and-deployments.md#health-checks-and-termination) for readiness and polling behavior. When enabled, PaaS probes worker health endpoints on the container's service-network address; no host port, public route, or Envoy health check is created automatically. Workers with HTTP checks must listen on that container interface, rather than only loopback. Managed PostgreSQL and RabbitMQ resources accept no custom environment, credentials, volumes, devices, supplementary groups, replicas, or rollout strategy; see [managed resources](managed-resources.md).
 
 ### Static resources
 
@@ -151,6 +151,24 @@ Only `type`, `path`, optional `ingress: { public: boolean }`, and optional `prim
 `path` is a nonempty directory path in the configured Git repository, relative to the service descriptor's directory. A leading `/` anchors it at the repository root, rather than the host root. For `services/frontend/service.sd.yaml`, `../dist` selects `services/dist` and `/dist` selects `dist` at repo root. `.` and `..` components are supported only while remaining inside the repository; any step above root is rejected, even if later components would return inside. `/` selects the repository root. NUL bytes and backslashes are rejected.
 
 Bundles must already be built and committed. Only regular Git blobs from the descriptor's exact commit are published; uncommitted and untracked files are ignored. Symlinks and submodules within the selected bundle are rejected, including symlink paths used to select a bundle. Missing or non-directory paths fail reconciliation. No build command runs, and static resources have no image, container, replicas, environment, volumes or healthcheck configuration. See [static publication](reconciliation-and-deployments.md#static-publication) for replacement and recovery.
+
+### Dashboard resources
+
+```yaml
+resources:
+    charts:
+        type: dashboard
+        title: Docker overview
+        path: services/metrics/dashboards/docker-overview.json
+```
+
+Dashboard resources publish Grafana dashboard definitions, discovered by Grafana through file provisioning. Dashboard-only services are supported, and dashboard resources may combine with workload resources in one service.
+
+Only `type`, `title`, and `path` are accepted. The resource map key is the resource ID within the service. `title` is a nonblank display title shown by Grafana; it may differ from both the resource key and the source JSON's title. `path` is a required, normalized, repository-root-relative path ending in `.json`. Absolute paths, backslashes, control characters, empty segments, and `.` or `..` components are rejected.
+
+Only regular Git blobs at the descriptor's exact commit are read; uncommitted and untracked files are ignored. Missing files, directories, symlinks, and submodules fail reconciliation and retain the prior publication. Dashboard resources have no image, container, service network, replicas, environment, volumes, ingress, or healthcheck configuration.
+
+PaaS generates each dashboard's Grafana `uid`: the first 40 hexadecimal characters of SHA-256 over the UTF-8 JSON encoding of `[serviceId, resourceId, path]`. The platform overwrites the source JSON's `uid` and removes any database `id`; the descriptor `title` is authoritative. Title and content edits retain the UID, while changing the resource key or source path creates a new UID and removes the obsolete publication. The built-in metrics dashboards adopt generated UIDs, so links using their former `paas-docker` and `paas-control-plane` UIDs change. See [dashboard publication](reconciliation-and-deployments.md#dashboard-publication).
 
 ### Image tag variables
 
@@ -287,6 +305,8 @@ For service `metrics`, resource `grafana`, unnamed `mountPath: /var/lib/grafana`
 `name` identifies a service-scoped storage root independently of the mount destination. It follows resource-ID syntax: lowercase letters, digits and single separating hyphens, starting with a letter, at most 63 characters; underscores are rejected. Resources in the same service using the same name share storage even at different mount destinations. Different names select separate storage. The `_` prefix separates named storage from resource directories. Named mounts retain their storage when their mount destinations change. `hostPath` and `name` are mutually exclusive.
 
 `hostPath` must be an absolute normalized path on the **Docker host**; relative host paths are rejected. Both host and mount paths reject empty, `.` and `..` segments, repeated or trailing slashes, NUL bytes and colons (Docker's bind-string separator). `/` is accepted only as a host source. Absolute host sources may be outside `/var/homelab-paas/`; workloads and descriptor authors are trusted to choose host files or directories, including deliberate sharing. `readOnly` defaults to `false`. The old `source` and `target` fields are rejected.
+
+One `hostPath` is reserved: `/etc/homelab-paas/grafana`, the control plane's writable directory where it publishes Grafana dashboard files. As a descriptor source it names that control-plane directory rather than an author-chosen Docker host path, and the bind must set `readOnly: true`. The platform resolves the running control-plane container's Engine-reported bind mapping to mount the same backing host directory at `mountPath`, so the workload and control plane share the published files. A writable request or an unresolved mapping fails deployment through normal retry handling. No other control-plane path is reserved; every other `hostPath` is used on the Docker host unchanged.
 
 There is no migration or fallback for previous relative host paths. Existing host data is retained; operators must move it to the selected storage location or use an explicit absolute `hostPath` to continue mounting it.
 

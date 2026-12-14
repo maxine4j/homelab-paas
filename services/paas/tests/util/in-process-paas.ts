@@ -38,6 +38,10 @@ import { ReconcilerService } from "../../src/reconciler/reconciler-service.ts";
 import { ReconciliationScheduler } from "../../src/reconciler/reconciliation-scheduler.ts";
 import { ReconciliationStore } from "../../src/reconciler/reconciliation-store.ts";
 import { ResourceSpecification } from "../../src/reconciler/resource-specification.ts";
+import {
+	DashboardPublicationStore,
+	DashboardResourceReconciler,
+} from "../../src/reconciler/resources/dashboard/dashboard-reconciler.ts";
 import { StaticResourceReconciler } from "../../src/reconciler/resources/static/static-reconciler.ts";
 import { WebResourceReconciler } from "../../src/reconciler/resources/web/web-reconciler.ts";
 import { WorkerResourceReconciler } from "../../src/reconciler/resources/worker/worker-reconciler.ts";
@@ -118,6 +122,7 @@ export const inProcessPaas = async (
 	]);
 	const git = new GitService(new GitClient(new NodeGitTransport(config)), `${directory}/git`);
 	const staticStore = new StaticStore(directory, staticFiles);
+	const dashboards = new DashboardPublicationStore(`${directory}/grafana`, staticFiles);
 	const desiredInputs = new DesiredInputs(
 		routing,
 		config,
@@ -138,6 +143,7 @@ export const inProcessPaas = async (
 		undefined,
 		new StaticResourceReconciler(routing, git, staticStore, networking),
 		new ServicePauseService(docker, networking),
+		new DashboardResourceReconciler(git, dashboards),
 	);
 	const scheduler = new ReconciliationScheduler(
 		config,
@@ -199,6 +205,9 @@ export const inProcessPaas = async (
 		(id, serviceId) => watcher?.rememberNetwork(id, serviceId),
 		generateInstanceId,
 		staticStore,
+		undefined,
+		undefined,
+		dashboards,
 	);
 	const watcher = watchDocker
 		? new DockerEventWatcher(
@@ -237,5 +246,6 @@ export const inProcessPaas = async (
 		management,
 		writes,
 		changes,
+		dashboards,
 	};
 };

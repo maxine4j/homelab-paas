@@ -7,4 +7,3 @@ USER 472
 COPY services/metrics/grafana-datasources.yaml /etc/grafana/provisioning/datasources/metrics.yaml
 COPY services/metrics/grafana.ini /etc/grafana/grafana.ini
 COPY services/metrics/grafana-dashboards.yaml /etc/grafana/provisioning/dashboards/metrics.yaml
-COPY services/metrics/dashboards /etc/grafana/dashboards

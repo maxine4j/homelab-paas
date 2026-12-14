@@ -1,11 +1,11 @@
-import type { ServiceDescriptor, StaticResource } from "@homelab-paas/shared-contracts";
+import type { DashboardResource, ServiceDescriptor, StaticResource } from "@homelab-paas/shared-contracts";
 
 import type { DeploymentWebResource, DeploymentWorkerResource } from "./deployment/types.ts";
 
 /** Internal only: contains resolved secrets. Never persist or send to logs/status. */
 export interface DesiredService {
 	revision: string;
-	resources: [string, DeploymentWebResource | DeploymentWorkerResource | StaticResource][];
+	resources: [string, DeploymentWebResource | DeploymentWorkerResource | StaticResource | DashboardResource][];
 	secrets: string[];
 }
 
@@ -19,6 +19,7 @@ export const serviceEventMessages = {
 	web: "Cannot reconcile web resource; check Docker, image, readiness and Envoy access",
 	worker: "Cannot reconcile worker resource; check Docker, image and private health check",
 	static: "Cannot reconcile static resource; check committed bundle path, storage and Envoy access",
+	dashboard: "Cannot reconcile dashboard resource; check committed dashboard JSON path and content",
 	state: "Cannot persist reconciliation state; check platform state directory access",
 	ready: "Deployment completed successfully",
 	recovered: "Service recovered; clearing retry backoff",

@@ -8,6 +8,7 @@ export type {
 	WorkerResource,
 	PostgresResource,
 	RabbitMqResource,
+	DashboardResource,
 	EnvironmentVariable,
 	ResourceVolume,
 	ResourceDevice,

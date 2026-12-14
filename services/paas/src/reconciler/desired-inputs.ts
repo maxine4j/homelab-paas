@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 
-import type { ServiceDescriptor, StaticResource, WebResource, WorkerResource } from "@homelab-paas/shared-contracts";
+import type {
+	DashboardResource,
+	ServiceDescriptor,
+	StaticResource,
+	WebResource,
+	WorkerResource,
+} from "@homelab-paas/shared-contracts";
 
 import type { IPaasConfig } from "../config/paas-config.ts";
 import type { IGitService } from "../git/git-service.ts";
@@ -34,7 +40,7 @@ export class DesiredInputs implements IDesiredInputs {
 	private readonly cache = new Map<string, { namespace: string; identity: string; value: DesiredService }>();
 	private readonly descriptors = new Map<
 		string,
-		{ identity: string; resources: [string, WebResource | WorkerResource | StaticResource][] }
+		{ identity: string; resources: [string, DashboardResource | WebResource | WorkerResource | StaticResource][] }
 	>();
 	private readonly generations = new Map<string, number>();
 	private readonly pending = new Map<string, Promise<DesiredService>>();
@@ -114,7 +120,7 @@ export class DesiredInputs implements IDesiredInputs {
 			resourceId = desired.resources.length === 1 ? desired.resources.at(0)?.[0] : undefined;
 			const declared = new Map(
 				desired.resources.flatMap(([, resource]) =>
-					(resource.type === "static" ? [] : (resource.env ?? []))
+					(resource.type === "static" || resource.type === "dashboard" ? [] : (resource.env ?? []))
 						.filter((entry) => "secret" in entry)
 						.map((entry) => [entry.name, entry] as const),
 				),
@@ -129,7 +135,7 @@ export class DesiredInputs implements IDesiredInputs {
 				revision,
 				secrets: [...resolved.values()],
 				resources: desired.resources.map(([id, resource]) =>
-					resource.type === "static"
+					resource.type === "static" || resource.type === "dashboard"
 						? [id, resource]
 						: [
 								id,
@@ -152,11 +158,14 @@ export class DesiredInputs implements IDesiredInputs {
 		}
 	}
 
-	private resources(descriptor: ServiceDescriptor): [string, WebResource | WorkerResource | StaticResource][] {
+	private resources(
+		descriptor: ServiceDescriptor,
+	): [string, DashboardResource | WebResource | WorkerResource | StaticResource][] {
 		const entries = Object.entries(descriptor.resources);
 		const primary = this.routing.primaryResource(descriptor.resources);
 		if (!entries.length) throw new Error("Runtime requires at least one workload resource");
 		return entries.map(([id, resource]) => {
+			if (resource.type === "dashboard") return [id, resource];
 			if (resource.type === "static") {
 				if (!this.config.getAuthConfig() && resource.ingress?.public !== true)
 					throw new Error("Private ingress requires auth/TLS");

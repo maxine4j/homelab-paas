@@ -26,6 +26,51 @@ test("static sync compares the published commit and path without requiring conta
 	expect(await service.getSync(request)).toBe("Unknown");
 });
 
+test("dashboard sync compares publication inspection without containers or secrets", async () => {
+	const inspect = vi.fn(async () => "current" as "current" | "missing" | "different");
+	const resolve = vi.fn(async () => []);
+	const service = new ResourceStatusService(new ResourceSpecification(), { resolve }, undefined, { inspect });
+	const request = {
+		serviceId: "demo",
+		resourceId: "overview",
+		revision: "rev",
+		resource: { type: "dashboard" as const, title: "Overview", path: "dashboards/overview.json" },
+		descriptorAvailable: true,
+		containers: [],
+	};
+	expect(await service.getSync(request)).toBe("Synced");
+	expect(inspect).toHaveBeenCalledWith({
+		serviceId: "demo",
+		resourceId: "overview",
+		revision: "rev",
+		path: "dashboards/overview.json",
+	});
+	expect(resolve).not.toHaveBeenCalled();
+	inspect.mockResolvedValue("missing");
+	expect(await service.getSync(request)).toBe("OutOfSync");
+	inspect.mockResolvedValue("different");
+	expect(await service.getSync(request)).toBe("OutOfSync");
+	inspect.mockRejectedValue(new Error("disk failure"));
+	expect(await service.getSync(request)).toBe("Unknown");
+});
+
+test("dashboard sync without inspection or a revision reports Unknown", async () => {
+	const resolve = vi.fn(async () => []);
+	const inspect = vi.fn(async () => "current" as const);
+	const request = {
+		serviceId: "demo",
+		resourceId: "overview",
+		resource: { type: "dashboard" as const, title: "Overview", path: "dashboards/overview.json" },
+		descriptorAvailable: true,
+		containers: [],
+	};
+	const wired = new ResourceStatusService(new ResourceSpecification(), { resolve }, undefined, { inspect });
+	expect(await wired.getSync(request)).toBe("Unknown");
+	expect(await wired.getSync({ ...request, revision: "rev" })).toBe("Synced");
+	const bare = new ResourceStatusService(new ResourceSpecification(), { resolve });
+	expect(await bare.getSync({ ...request, revision: "rev" })).toBe("Unknown");
+});
+
 const fixture = () => {
 	const resource: WebResource = {
 		type: "web",

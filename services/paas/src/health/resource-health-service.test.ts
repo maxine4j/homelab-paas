@@ -42,6 +42,83 @@ test("static health observes snapshot integrity independently of Docker containe
 	expect(health.getStatus("demo", "site", [])).toBe("Degraded");
 });
 
+test("dashboard health observes publication inspection independently of Docker containers", async () => {
+	const inspect = vi.fn(async () => "current" as "current" | "missing" | "different");
+	const config = testConfig({ services: { demo: { remote: "repo", descriptorPath: "sd.yaml" } } });
+	const health = new ResourceHealthService(
+		config,
+		{
+			fetchFile: async () => ({
+				revision: "rev",
+				content: JSON.stringify({
+					version: 1,
+					metadata: { serviceId: "demo" },
+					resources: {
+						overview: { type: "dashboard", title: "Overview", path: "dashboards/overview.json" },
+					},
+				}),
+			}),
+		},
+		decodeDescriptorYaml,
+		{
+			listServiceContainers: async () => [],
+			inspectServiceNetwork: async () => null,
+			inspectServiceContainer: async () => null,
+		},
+		async () => false,
+		new ChangeBus(),
+		undefined,
+		undefined,
+		{ inspect },
+	);
+	await health.run();
+	expect(health.getStatus("demo", "overview", [])).toBe("Healthy");
+	expect(inspect).toHaveBeenCalledWith({
+		serviceId: "demo",
+		resourceId: "overview",
+		revision: "rev",
+		path: "dashboards/overview.json",
+	});
+	inspect.mockResolvedValue("missing");
+	await health.run();
+	expect(health.getStatus("demo", "overview", [])).toBe("Missing");
+	inspect.mockResolvedValue("different");
+	await health.run();
+	expect(health.getStatus("demo", "overview", [])).toBe("Degraded");
+	inspect.mockRejectedValue(new Error("disk failure"));
+	await health.run();
+	expect(health.getStatus("demo", "overview", [])).toBe("Unknown");
+});
+
+test("dashboard health reports Unknown without publication inspection", async () => {
+	const config = testConfig({ services: { demo: { remote: "repo", descriptorPath: "sd.yaml" } } });
+	const health = new ResourceHealthService(
+		config,
+		{
+			fetchFile: async () => ({
+				revision: "rev",
+				content: JSON.stringify({
+					version: 1,
+					metadata: { serviceId: "demo" },
+					resources: {
+						overview: { type: "dashboard", title: "Overview", path: "dashboards/overview.json" },
+					},
+				}),
+			}),
+		},
+		decodeDescriptorYaml,
+		{
+			listServiceContainers: async () => [],
+			inspectServiceNetwork: async () => null,
+			inspectServiceContainer: async () => null,
+		},
+		async () => false,
+		new ChangeBus(),
+	);
+	await health.run();
+	expect(health.getStatus("demo", "overview", [])).toBe("Unknown");
+});
+
 const fixture = (
 	type: "web" | "worker" = "web",
 	replicas = 1,

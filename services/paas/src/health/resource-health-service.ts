@@ -5,6 +5,7 @@ import type { ServiceContainer } from "../docker/types.ts";
 import type { IChangeBus } from "../events/change-bus.ts";
 import type { IGitService } from "../git/git-service.ts";
 import type { IObservationInvalidation } from "../observation/runtime-observations.ts";
+import type { IDashboardInspector } from "../reconciler/resources/dashboard/types.ts";
 import type { DescriptorDecoder } from "../reconciler/types.ts";
 import type { IStaticStore } from "../static/static-store.ts";
 import type { PeriodicTask } from "../task/periodic.ts";
@@ -50,6 +51,7 @@ export class ResourceHealthService implements IResourceHealthReader, IResourceHe
 		private readonly changes: IChangeBus,
 		private readonly runtime?: IObservationInvalidation,
 		private readonly staticStore?: { inspect: IStaticStore["inspect"] },
+		private readonly dashboards?: { inspect: IDashboardInspector["inspect"] },
 	) {}
 
 	getStatus(serviceId: string, resourceId: string, containers: readonly ServiceContainer[]): HealthStatus {
@@ -143,8 +145,10 @@ export class ResourceHealthService implements IResourceHealthReader, IResourceHe
 								let health: HealthStatus;
 								try {
 									const resource = resources[resourceId];
-									if (resource?.type === "static") {
-										const snapshot = await this.staticStore?.inspect({
+									if (resource?.type === "static" || resource?.type === "dashboard") {
+										const inspector =
+											resource.type === "static" ? this.staticStore : this.dashboards;
+										const snapshot = await inspector?.inspect({
 											serviceId,
 											resourceId,
 											revision: file.revision,

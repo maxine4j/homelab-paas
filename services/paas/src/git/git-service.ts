@@ -17,6 +17,11 @@ export interface IGitDirectoryService {
 	): Promise<GitDirectoryFile[]>;
 }
 
+export interface IGitArtifactService {
+	/** Reads one committed regular file at a full commit SHA, confined to its repository. Throws GitClientError or GitServiceError. */
+	readArtifact(serviceId: string, source: GitFileSource, revision: string, path: string): Promise<Uint8Array>;
+}
+
 const DEFAULT_GIT_BRANCH = "main";
 
 /** Reads cached committed files. Memory misses await disk and schedule remote refresh.
@@ -37,7 +42,7 @@ export interface IGitCacheService extends IGitRevisionService {
 }
 
 /** Committed-file workflows; all filesystem and Git effects go through the client. */
-export class GitService implements IGitCacheService, IGitDirectoryService {
+export class GitService implements IGitCacheService, IGitDirectoryService, IGitArtifactService {
 	private readonly files = new Map<string, GitFile>();
 	private readonly commits = new Map<string, GitCommit>();
 	private readonly pending = new Map<string, Promise<unknown>>();
@@ -79,6 +84,16 @@ export class GitService implements IGitCacheService, IGitDirectoryService {
 				} else parts.push(part);
 			}
 			return this.client.readDirectory(file.directory, revision, parts.join("/"));
+		});
+	}
+	async readArtifact(serviceId: string, source: GitFileSource, revision: string, path: string): Promise<Uint8Array> {
+		this.validateSource(serviceId, source);
+		return this.serialize(this.operationKey(serviceId, source), async () => {
+			const directory =
+				source.remote === "local"
+					? (await this.client.locateFile(source.descriptorPath)).directory
+					: this.repositoryDirectory(source);
+			return this.client.readArtifact(directory, revision, path);
 		});
 	}
 	async fetchFile(serviceId: string, source: GitFileSource): Promise<GitFile> {

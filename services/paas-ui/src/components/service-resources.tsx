@@ -73,6 +73,7 @@ export const ServiceResourcesView = ({
 							? ingress["public"]
 							: undefined;
 					const image = config?.["image"];
+					const title = config?.["title"];
 					const path = config?.["path"];
 					const url = resource.primaryUrl ?? resource.url;
 					return (
@@ -91,18 +92,31 @@ export const ServiceResourcesView = ({
 								</div>
 								<StatusBadges health={resource.health} sync={resource.sync} />
 							</div>
-							<div className='resource-card-image'>
-								<span className='muted'>{resource.type === "static" ? "Path" : "Image"}</span>
-								<code>
-									{resource.type === "static"
-										? typeof path === "string"
-											? path
-											: "Path unavailable"
-										: typeof image === "string"
-											? image
-											: "Image unavailable"}
-								</code>
-							</div>
+							{resource.type === "dashboard" ? (
+								<>
+									<div className='resource-card-image'>
+										<span className='muted'>Title</span>
+										<code>{typeof title === "string" ? title : "Title unavailable"}</code>
+									</div>
+									<div className='resource-card-image'>
+										<span className='muted'>Path</span>
+										<code>{typeof path === "string" ? path : "Path unavailable"}</code>
+									</div>
+								</>
+							) : (
+								<div className='resource-card-image'>
+									<span className='muted'>{resource.type === "static" ? "Path" : "Image"}</span>
+									<code>
+										{resource.type === "static"
+											? typeof path === "string"
+												? path
+												: "Path unavailable"
+											: typeof image === "string"
+												? image
+												: "Image unavailable"}
+									</code>
+								</div>
+							)}
 							{(resource.type === "web" || resource.type === "static") && (
 								<div className='resource-card-ingress'>
 									{typeof isPublic === "boolean" ? (

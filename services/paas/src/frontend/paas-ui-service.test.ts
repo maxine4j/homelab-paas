@@ -6,6 +6,7 @@ import type { DockerContainerDetails } from "../docker/types.ts";
 import type { IResourceHealthReader } from "../health/resource-health-service.ts";
 import { ResourceRoutingPolicy } from "../reconciler/networking/resource-routing-policy.ts";
 import { ResourceSpecification } from "../reconciler/resource-specification.ts";
+import type { IDashboardInspector } from "../reconciler/resources/dashboard/types.ts";
 import { ResourceStatusService } from "../status/resource-status-service.ts";
 import { testConfig } from "../util/test/config.ts";
 import { captureLogs } from "../util/test/logs.ts";
@@ -49,6 +50,61 @@ test("static and web resources share the primary URL and expose resource links",
 	await f.service.getResource("demo", "site", snapshot);
 	expect(f.refineStatus).not.toHaveBeenCalled();
 });
+
+test("dashboard resources expose publication inspection status without container or ingress fields", async () => {
+	const inspect = vi.fn(async () => "current" as "current" | "missing" | "different");
+	const f = fixture("Healthy", false, { inspect });
+	f.listServiceContainers.mockResolvedValue([]);
+	f.fetchFile.mockResolvedValue({
+		revision: "rev",
+		content: JSON.stringify({
+			...descriptor,
+			resources: {
+				overview: { type: "dashboard", title: "Overview", path: "dashboards/overview.json" },
+			},
+		}),
+	});
+	const snapshot = await f.service.getService("demo");
+	expect(snapshot.resources).toHaveLength(1);
+	expect(snapshot.resources[0]).toMatchObject({ resourceId: "overview", type: "dashboard", sync: "Synced" });
+	expect(snapshot.resources[0]!.containers).toEqual([]);
+	expect(snapshot.resources[0]!.url).toBeUndefined();
+	expect(snapshot.resources[0]!.primaryUrl).toBeUndefined();
+	expect(snapshot.primaryUrl).toBeUndefined();
+	expect(inspect).toHaveBeenCalledWith({
+		serviceId: "demo",
+		resourceId: "overview",
+		revision: "rev",
+		path: "dashboards/overview.json",
+	});
+	f.refineStatus.mockClear();
+	expect(await f.service.getResource("demo", "overview", snapshot)).toMatchObject({
+		resourceId: "overview",
+		type: "dashboard",
+		containers: [],
+	});
+	expect(f.refineStatus).not.toHaveBeenCalled();
+	inspect.mockResolvedValue("missing");
+	expect((await f.service.getService("demo")).resources[0]).toMatchObject({ sync: "OutOfSync" });
+});
+
+test("dashboard resources retain the paused health override", async () => {
+	const inspect = vi.fn(async () => "current" as const);
+	const f = fixture("Healthy", true, { inspect });
+	f.listServiceContainers.mockResolvedValue([]);
+	f.fetchFile.mockResolvedValue({
+		revision: "new",
+		content: JSON.stringify({
+			...descriptor,
+			resources: {
+				overview: { type: "dashboard", title: "Overview", path: "dashboards/overview.json" },
+			},
+		}),
+	});
+	const snapshot = await f.service.getService("demo");
+	expect(snapshot.resources).toHaveLength(1);
+	expect(snapshot.resources[0]).toMatchObject({ health: "Paused" });
+});
 test("paused service and resources retain Paused health while a newer commit is OutOfSync", async () => {
 	const f = fixture("Healthy", true);
 	const snapshot = await f.service.getService("demo");
@@ -64,7 +120,11 @@ test("paused service and resources retain Paused health while a newer commit is 
 	expect((await f.service.listServices())[0]).toMatchObject({ health: "Paused", sync: "OutOfSync" });
 });
 
-const fixture = (health: HealthStatus = "Degraded", paused = false) => {
+const fixture = (
+	health: HealthStatus = "Degraded",
+	paused = false,
+	dashboards?: { inspect: IDashboardInspector["inspect"] },
+) => {
 	const config = parseConfig({
 		version: 1,
 		metadata: { clusterId: "local" },
@@ -117,10 +177,15 @@ const fixture = (health: HealthStatus = "Degraded", paused = false) => {
 	const refineStatus = vi.fn<IResourceHealthReader["refineStatus"]>((status) => status);
 	const service = new PaasUiService(
 		new ResourceRoutingPolicy(),
-		new ResourceStatusService(new ResourceSpecification(), {
-			resolve: async (_serviceId, env) =>
-				env.map((entry) => ({ name: entry.name, value: "value" in entry ? entry.value : "test-secret" })),
-		}),
+		new ResourceStatusService(
+			new ResourceSpecification(),
+			{
+				resolve: async (_serviceId, env) =>
+					env.map((entry) => ({ name: entry.name, value: "value" in entry ? entry.value : "test-secret" })),
+			},
+			undefined,
+			dashboards,
+		),
 		testConfig(config),
 		{ fetchFile, readCommit },
 		decodeDescriptorYaml,

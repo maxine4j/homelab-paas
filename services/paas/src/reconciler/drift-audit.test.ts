@@ -193,6 +193,53 @@ const fixture = () => {
 	};
 };
 
+test("dashboard-only audits repair publication drift without requiring Docker infrastructure", async () => {
+	const inspect = vi.fn(async () => "current" as "current" | "missing" | "different");
+	const invalidate = vi.fn();
+	const docker = {
+		listServiceContainers: vi.fn(async () => []),
+		inspectServiceContainer: vi.fn(async () => null),
+		inspectServiceNetwork: vi.fn(async () => null),
+	};
+	const peers = { inspectServiceInfrastructure: vi.fn(async () => false) };
+	const audit = new DriftAudit(
+		new ResourceRoutingPolicy(),
+		testConfig({ services: { demo: { remote: "repo", descriptorPath: "sd.yaml" } } }),
+		{
+			read: async () => ({
+				revision: "rev",
+				secrets: [],
+				resources: [
+					["overview", { type: "dashboard" as const, title: "Overview", path: "dashboards/overview.json" }],
+				],
+			}),
+		},
+		docker,
+		peers,
+		new ResourceSpecification(),
+		{ invalidate, refreshInputs: async () => {} },
+		{ getAll: async () => ({}) },
+		{ verifyRoutes: async () => {} },
+		{ invalidateService: () => {} },
+		{ refresh: async () => {} },
+		() => {},
+		() => "audit",
+		undefined,
+		undefined,
+		undefined,
+		{ inspect },
+	);
+	await audit.run();
+	expect(invalidate).not.toHaveBeenCalled();
+	expect(peers.inspectServiceInfrastructure).not.toHaveBeenCalled();
+	inspect.mockResolvedValue("missing");
+	await audit.run();
+	expect(invalidate).toHaveBeenCalledWith("demo");
+	inspect.mockResolvedValue("different");
+	await audit.run();
+	expect(invalidate).toHaveBeenCalledWith("demo");
+});
+
 test("every audit checks orphan workloads even when desired-input observation fails", async () => {
 	const f = fixture();
 	await f.audit.run();

@@ -104,6 +104,30 @@ test("static cards show the bundle path and ingress link without an image placeh
 	expect(html).not.toContain("Image unavailable");
 });
 
+test("dashboard cards show the descriptor title and source path without image or ingress affordances", () => {
+	const html = renderResources([
+		{
+			resourceId: "overview",
+			type: "dashboard",
+			sync: "Synced",
+			health: "Healthy",
+			config: { type: "dashboard", title: "Docker overview", path: "services/metrics/dashboards/overview.json" },
+			containers: [],
+		},
+	]);
+	expect(html).toContain('href="#/services/metrics/resources/overview"');
+	expect(html).toContain("Docker overview");
+	expect(html).toContain("services/metrics/dashboards/overview.json");
+	expect(html).toContain("Title");
+	expect(html).toContain("Path");
+	expect(html).not.toContain("Image unavailable");
+	expect(html).not.toContain("Path unavailable");
+	expect(html).not.toContain("Private ingress");
+	expect(html).not.toContain("Public ingress");
+	expect(html).not.toContain("Ingress access unavailable");
+	expect(html).toContain('aria-label="overview health history"');
+});
+
 test.each([true, false])(
 	"web cards prefer the primary ingress link, %s access, health and the configured image",
 	(isPublic) => {

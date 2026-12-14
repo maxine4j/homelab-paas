@@ -27,7 +27,7 @@ One [Docker event watcher and serialized safety audit](reconciliation-and-deploy
 The platform supports:
 
 - Git-managed service descriptors.
-- Web, static, worker, PostgreSQL, and RabbitMQ resources.
+- Web, static, worker, PostgreSQL, RabbitMQ, and dashboard resources.
 - Authenticated or public HTTP ingress.
 - Inter-service HTTP communication through Envoy.
 - Recreate and surge deployments.
@@ -48,23 +48,24 @@ The platform reads its configuration from:
 
 Host paths:
 
-| Path                                                                   | Purpose                                              |
-| ---------------------------------------------------------------------- | ---------------------------------------------------- |
-| `/etc/homelab-paas/config.yaml`                                        | Platform configuration and credentials               |
-| `/etc/homelab-paas/env/{serviceId}.env`                                | User-managed service secrets                         |
-| `/var/homelab-paas/{serviceId}/resources/{resourceId}/`                | Platform-managed resource storage                    |
-| `/var/homelab-paas/{serviceId}/volumes/`                               | Named and resource-scoped application volume storage |
-| `/var/homelab-paas/{serviceId}/resources/{resourceId}/credentials.env` | Platform-generated resource credentials              |
-| `/var/homelab-paas/{serviceId}/{state,events,health,routes}.yaml`      | Service-owned control-plane state                    |
-| `/var/homelab-paas/_paas/git/{repositoryHash}/repo.git/`               | Shared bare Git repository                           |
-| `/var/homelab-paas/_paas/`                                             | Shared Git storage and ACME account material         |
-| `/var/homelab-paas/_paas/envoy/`                                       | Generated Envoy bootstrap, discovery and TLS files   |
-| `/var/homelab-paas/_paas/envoy/ingress.pem`                            | TLS certificate chain and private key                |
-| `/var/homelab-paas/{serviceId}/static/{resourceId}/`                   | Published static bundle files                        |
+| Path                                                                   | Purpose                                                     |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `/etc/homelab-paas/config.yaml`                                        | Platform configuration and credentials                      |
+| `/etc/homelab-paas/env/{serviceId}.env`                                | User-managed service secrets                                |
+| `/etc/homelab-paas/grafana/{serviceId}/`                               | Generated Grafana dashboard files and publication manifests |
+| `/var/homelab-paas/{serviceId}/resources/{resourceId}/`                | Platform-managed resource storage                           |
+| `/var/homelab-paas/{serviceId}/volumes/`                               | Named and resource-scoped application volume storage        |
+| `/var/homelab-paas/{serviceId}/resources/{resourceId}/credentials.env` | Platform-generated resource credentials                     |
+| `/var/homelab-paas/{serviceId}/{state,events,health,routes}.yaml`      | Service-owned control-plane state                           |
+| `/var/homelab-paas/_paas/git/{repositoryHash}/repo.git/`               | Shared bare Git repository                                  |
+| `/var/homelab-paas/_paas/`                                             | Shared Git storage and ACME account material                |
+| `/var/homelab-paas/_paas/envoy/`                                       | Generated Envoy bootstrap, discovery and TLS files          |
+| `/var/homelab-paas/_paas/envoy/ingress.pem`                            | TLS certificate chain and private key                       |
+| `/var/homelab-paas/{serviceId}/static/{resourceId}/`                   | Published static bundle files                               |
 
 The control-plane container mounts the Docker socket and the required configuration and state directories. Paths supplied to Docker for bind mounts refer to the **host filesystem**.
 
-Service-owned checkpoints, events, sampled health and desired routes live in `{serviceId}/{state,events,health,routes}.yaml`. Static publication manifests live beside their resource directories in `{serviceId}/static/`. `_paas` contains shared platform infrastructure only: Git repositories, Envoy output and ACME account material. Generated artifacts in both namespaces are subject to [six-hour cleanup](reconciliation-and-deployments.md#docker-disk-cleanup); application data and credentials are retained. Envoy mounts only `_paas/envoy/`, read-only. Its generated `envoy.yaml` bootstrap, `cds.yaml`, `lds.yaml`, `sds.yaml` and `ingress.pem` all live there; the ACME account key remains outside that mount at `_paas/acme-account.pem`. Startup generates the bootstrap before reporting the control plane healthy. There is no filesystem migration or legacy read fallback.
+Service-owned checkpoints, events, sampled health and desired routes live in `{serviceId}/{state,events,health,routes}.yaml`. Static publication manifests live beside their resource directories in `{serviceId}/static/`. Dashboard publication writes `/etc/homelab-paas/grafana/{serviceId}/{uid}.json` files with `{uid}.meta` sidecars; Grafana mounts only that subtree, read-only, and discovers the files through file provisioning. See [dashboard publication](reconciliation-and-deployments.md#dashboard-publication). `_paas` contains shared platform infrastructure only: Git repositories, Envoy output and ACME account material. Generated artifacts in both namespaces are subject to [six-hour cleanup](reconciliation-and-deployments.md#docker-disk-cleanup); application data and credentials are retained. Envoy mounts only `_paas/envoy/`, read-only. Its generated `envoy.yaml` bootstrap, `cds.yaml`, `lds.yaml`, `sds.yaml` and `ingress.pem` all live there; the ACME account key remains outside that mount at `_paas/acme-account.pem`. Startup generates the bootstrap before reporting the control plane healthy. There is no filesystem migration or legacy read fallback.
 
 Application volumes support generated resource-scoped storage, service-scoped named storage, and explicit absolute Docker host paths. See [configuration](configuration.md#volumes-and-resource-limits) for path resolution, mount semantics and operator responsibilities.
 

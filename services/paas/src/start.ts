@@ -17,7 +17,7 @@ import { DockerEventWatcher } from "./docker/docker-event-watcher.ts";
 import { DockerHostPathResolver } from "./docker/docker-host-path-resolver.ts";
 import { DockerLogClient } from "./docker/docker-log-client.ts";
 import { DockerLogService } from "./docker/docker-log-service.ts";
-import { DockerService } from "./docker/docker-service.ts";
+import { DASHBOARD_DIRECTORY, DockerService } from "./docker/docker-service.ts";
 import { NodeDockerTransport } from "./docker/docker-transport.ts";
 import { ScraperNetworking } from "./docker/scraper-networking.ts";
 import { EnvoyClient } from "./envoy/envoy-client.ts";
@@ -72,6 +72,10 @@ import { ReconcilerService } from "./reconciler/reconciler-service.ts";
 import { ReconciliationScheduler } from "./reconciler/reconciliation-scheduler.ts";
 import { ReconciliationStore } from "./reconciler/reconciliation-store.ts";
 import { ResourceSpecification } from "./reconciler/resource-specification.ts";
+import {
+	DashboardPublicationStore,
+	DashboardResourceReconciler,
+} from "./reconciler/resources/dashboard/dashboard-reconciler.ts";
 import { StaticResourceReconciler } from "./reconciler/resources/static/static-reconciler.ts";
 import { WebResourceReconciler } from "./reconciler/resources/web/web-reconciler.ts";
 import { WorkerResourceReconciler } from "./reconciler/resources/worker/worker-reconciler.ts";
@@ -106,6 +110,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		decodeDescriptorYaml(content, serviceId, revision, config.getIngressConfig().baseDomain);
 	const storage = new InternalStorage("/var/homelab-paas", staticFiles);
 	await storage.initialize();
+	await mkdir(DASHBOARD_DIRECTORY, { recursive: true, mode: 0o755 });
 	let serviceSnapshots: IPaasUiService["listServices"] = async () => [];
 	const metrics = new MetricsService(config.getClusterId(), config.getBuildRevision(), () => serviceSnapshots());
 	const secureWrite: FileWriter = async (path, content) => {
@@ -132,7 +137,8 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	const dockerClient = new DockerClient(dockerTransport);
 	const scraperNetworking = new ScraperNetworking(dockerClient, config);
 	lifecycle.registerShutdownHandler(() => scraperNetworking.stop());
-	const docker = new DockerService(dockerClient, config, scraperNetworking);
+	const hostPaths = new DockerHostPathResolver(dockerClient, config.getClusterId());
+	const docker = new DockerService(dockerClient, config, scraperNetworking, hostPaths);
 	const dockerLogs = new DockerLogService(docker, new DockerLogClient(dockerTransport), config);
 	const envoy = new EnvoyService(
 		new EnvoyClient(
@@ -155,6 +161,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	const routing = new ResourceRoutingPolicy();
 	const git = new GitService(new GitClient(new NodeGitTransport(config)), `${STATE_DIRECTORY}/git`, storage);
 	const staticStore = new StaticStore(SERVICE_DIRECTORY, staticFiles, storage);
+	const dashboards = new DashboardPublicationStore(DASHBOARD_DIRECTORY, staticFiles);
 	const internalCleanup = new InternalCleanup(config, git, decodeDescriptor, networking, storage, Date.now);
 	const observations = new RuntimeObservations(docker, Date.now);
 	const health = new ResourceHealthService(
@@ -166,6 +173,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		changes,
 		observations,
 		staticStore,
+		dashboards,
 	);
 	const progress = new DeploymentProgress(store, events, changes, Date.now, health, (serviceId) =>
 		managementState.refresh(serviceId),
@@ -188,11 +196,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		],
 		progress,
 	);
-	const environment = new EnvironmentResolver(
-		"/etc/homelab-paas/env",
-		readFile,
-		new DockerHostPathResolver(dockerClient, config.getClusterId()),
-	);
+	const environment = new EnvironmentResolver("/etc/homelab-paas/env", readFile, hostPaths);
 	const desiredInputs = new DesiredInputs(routing, config, git, decodeDescriptor, environment);
 	const reconciler = new ReconcilerService(
 		config,
@@ -207,6 +211,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		metrics,
 		new StaticResourceReconciler(routing, git, staticStore, networking),
 		new ServicePauseService(docker, networking),
+		new DashboardResourceReconciler(git, dashboards),
 	);
 	const scheduler = new ReconciliationScheduler(
 		config,
@@ -270,7 +275,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	}
 	const inspection = new PaasUiService(
 		routing,
-		new ResourceStatusService(new ResourceSpecification(), environment, staticStore),
+		new ResourceStatusService(new ResourceSpecification(), environment, staticStore, dashboards),
 		config,
 		git,
 		decodeDescriptor,
@@ -308,6 +313,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		staticStore,
 		orphanCleanup,
 		scraperNetworking,
+		dashboards,
 	);
 	const watcher = new DockerEventWatcher(
 		new DockerEventClient(dockerTransport),
@@ -439,6 +445,9 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 							.pruneUnused()
 							.then((reclaimedBytes) => logger.info({ reclaimedBytes }, "Docker cleanup completed")),
 						internalCleanup.run().then(() => logger.info("Internal platform cleanup completed")),
+						dashboards
+							.pruneRemoved((id) => Object.hasOwn(config.getServices(), id))
+							.then(() => logger.info("Dashboard publication cleanup completed")),
 					]);
 					const failures = results
 						.filter((result) => result.status === "rejected")
