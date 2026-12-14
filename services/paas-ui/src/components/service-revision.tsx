@@ -24,7 +24,7 @@ export const ServiceRevision = ({
 						target='_blank'
 						rel='noreferrer'
 						title={revision}
-						aria-label={`View ${label.toLowerCase()} ${revision} on GitHub`}
+						aria-label={`View ${label.toLowerCase()} ${revision}`}
 					>
 						{revision.slice(0, 7)}
 					</a>

@@ -313,7 +313,7 @@ test("service cards show identity and statuses above ingress and compact revisio
 	expect(html).not.toContain('eyebrow">Service</span>');
 });
 
-test("service revisions link their own GitHub commits in Overview and retain commit metadata", () => {
+test("service revisions link their own remote commits in Overview and retain commit metadata", () => {
 	const service = {
 		serviceId: "demo",
 		sync: "Synced" as const,
@@ -352,6 +352,88 @@ test("service revisions link their own GitHub commits in Overview and retain com
 	expect(renderToStaticMarkup(<ServicesPage services={[service]} />)).not.toContain("Update descriptor");
 });
 
+test("service heading exposes a Source repository link with and without primary ingress", () => {
+	const sourceLink = 'class="primary-web-link" href="https://github.com/owner/repo" target="_blank" rel="noreferrer"';
+	const service = {
+		serviceId: "demo",
+		sync: "Synced" as const,
+		health: "Healthy" as const,
+		source: { remote: "https://github.com/owner/repo.git" },
+		descriptorStatus: "available" as const,
+		resources: [],
+	};
+	for (const tab of ["overview", "resources", "descriptor"] as const) {
+		const html = renderToStaticMarkup(<ServicePage service={service} tab={tab} />);
+		expect(html).toContain(sourceLink);
+		expect(html).toContain("Source repository");
+		expect(html.indexOf(sourceLink)).toBeGreaterThan(html.indexOf("<h1>"));
+	}
+	const ingress = {
+		...service,
+		resources: [
+			{
+				resourceId: "web",
+				type: "web",
+				sync: "Synced" as const,
+				health: "Healthy" as const,
+				primaryUrl: "https://demo.example.test",
+				containers: [],
+			},
+		],
+	};
+	const html = renderToStaticMarkup(<ServicePage service={ingress} />);
+	expect(html).toContain(sourceLink);
+	expect(html).toContain('href="https://demo.example.test"');
+	expect(html.indexOf(sourceLink)).toBeLessThan(html.indexOf('href="https://demo.example.test"'));
+});
+
+test("unknown hosts expose the exact configured URL and plain revision hashes", () => {
+	const html = renderToStaticMarkup(
+		<ServicePage
+			service={{
+				serviceId: "demo",
+				sync: "Synced",
+				health: "Healthy",
+				source: { remote: "https://git.example.test/group/repo" },
+				descriptorStatus: "available",
+				resources: [],
+				activeRevision: "active123",
+				descriptorRevision: "descriptor456",
+			}}
+		/>,
+	);
+	expect(html).toContain(
+		'class="primary-web-link" href="https://git.example.test/group/repo" target="_blank" rel="noreferrer"',
+	);
+	expect(html).toContain(">active1</span>");
+	expect(html).toContain(">descrip</span>");
+	expect(html).not.toContain("revision-link");
+});
+
+test("active and desired revisions link different full commits without provider wording", () => {
+	const active = "a".repeat(40);
+	const descriptor = "b".repeat(40);
+	const html = renderToStaticMarkup(
+		<ServicePage
+			service={{
+				serviceId: "demo",
+				sync: "Synced",
+				health: "Healthy",
+				source: { remote: "git@github.com:owner/repo.git" },
+				descriptorStatus: "available",
+				resources: [],
+				activeRevision: active,
+				descriptorRevision: descriptor,
+			}}
+		/>,
+	);
+	expect(html).toContain(`href="https://github.com/owner/repo/commit/${active}"`);
+	expect(html).toContain(`href="https://github.com/owner/repo/commit/${descriptor}"`);
+	expect(html).toContain(`aria-label="View active revision ${active}"`);
+	expect(html).toContain(`aria-label="View desired revision ${descriptor}"`);
+	expect(html).not.toContain("GitHub");
+});
+
 test("service revision hashes stay visible when metadata is unavailable", () => {
 	const html = renderToStaticMarkup(
 		<ServicePage
@@ -372,6 +454,7 @@ test("service revision hashes stay visible when metadata is unavailable", () => 
 	expect(html).toContain(">active1</span>");
 	expect(html).toContain(">descrip</span>");
 	expect(html.match(/Commit details unavailable/g)).toHaveLength(2);
+	expect(html).not.toContain("Source repository");
 });
 
 test("service cards show commit details only for the active revision", () => {
@@ -632,7 +715,7 @@ test("service overview shows tabs and two recent events above compact resources 
 		/resource-link[^]*href="#\/services\/demo\/resources\/app"><div class="card-top"><h3 title="app">app<\/h3>[^]*badge-missing[^]*badge-outofsync[^]*<\/div><span class="eyebrow">web<\/span>/,
 	);
 	expect(html).toMatch(
-		/service-identity-block"><div class="service-identity"><h1>demo<\/h1>[^]*badge-healthy[^]*<\/div><\/div><a class="primary-web-link"/,
+		/service-identity-block"><div class="service-identity"><h1>demo<\/h1>[^]*badge-healthy[^]*<\/div><a class="primary-web-link" href="https:\/\/github\.com\/example\/demo" target="_blank" rel="noreferrer">Source repository[^]*<\/a><\/div><a class="primary-web-link" href="https:\/\/demo\.example\.test"/,
 	);
 	expect(html).toContain('href="https://demo.example.test" target="_blank" rel="noreferrer"');
 	expect(html).toMatch(/primary-web-link[^>]*>demo.example.test[^<]*<svg\b[^>]*aria-hidden="true"[^]*?<\/svg><\/a>/);

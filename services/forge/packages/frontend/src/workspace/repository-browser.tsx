@@ -598,7 +598,7 @@ export const RepositoryBrowser = ({
 	const selection = commitSelection(search);
 	const inspecting = selection.kind !== "browse";
 	const browseQuery = new URLSearchParams(search);
-	for (const key of ["view", "commit", "diff"]) browseQuery.delete(key);
+	for (const key of ["view", "commit", "sha", "diff"]) browseQuery.delete(key);
 	const filesHref = `/projects/${projectId}/code?${browseQuery}`;
 	browseQuery.set("view", "history");
 	const historyHref = `/projects/${projectId}/code?${browseQuery}`;

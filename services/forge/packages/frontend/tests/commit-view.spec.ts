@@ -135,6 +135,35 @@ test("deep links work without a contextual branch or branch list and restore mod
 	expect(new URL(page.url()).searchParams.has("commit")).toBe(false);
 });
 
+test("sha deep links select commits and Files/History links drop both selectors", async ({ page }) => {
+	await page.goto(`${code}?view=commit&sha=${head}`);
+	await expect(page.getByRole("heading", { name: "Commit aaaaaaa", exact: true })).toBeVisible();
+	await expect(page.getByRole("alert")).toHaveCount(0);
+	await page.getByRole("link", { name: "Files", exact: true }).click();
+	await expect(page.getByRole("table", { name: "Repository files" })).toBeVisible();
+	expect(new URL(page.url()).searchParams.has("sha")).toBe(false);
+	expect(new URL(page.url()).searchParams.has("commit")).toBe(false);
+	await page.getByRole("button", { name: "Commit history" }).click();
+	await expect(page.getByRole("region", { name: "Commit history" })).toBeVisible();
+	const link = page.getByRole("link", { name: "Commit aaaaaaa", exact: true });
+	await expect(link).toHaveAttribute("href", /view=commit&commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/);
+	await link.click();
+	await expect(page.getByRole("heading", { name: "Commit aaaaaaa", exact: true })).toBeVisible();
+	await page.getByRole("link", { name: "History", exact: true }).click();
+	await expect(page.getByRole("region", { name: "Commit history" })).toBeVisible();
+	expect(new URL(page.url()).searchParams.get("view")).toBe("history");
+	expect(new URL(page.url()).searchParams.has("sha")).toBe(false);
+	expect(new URL(page.url()).searchParams.has("commit")).toBe(false);
+	for (const search of [
+		`?view=commit&sha=${head}&sha=${parent}`,
+		`?view=commit&sha=${head}&commit=${head}`,
+		`?view=commit&sha=main`,
+	]) {
+		await page.goto(`${code}${search}`);
+		await expect(page.getByRole("alert")).toContainText("Invalid commit selection");
+	}
+});
+
 test("file navigation, collapse, split lines, clipboard feedback and mobile overflow are safe", async ({
 	page,
 	context,

@@ -234,10 +234,12 @@ Pagination rejects a changed branch head rather than mixing histories.
 ### Commit inspection in Code
 
 Code supports read-only commit details at
-`/projects/:projectId/code?view=commit&commit=<full-40-character-SHA>`.
+`/projects/:projectId/code?view=commit&commit=<full-40-character-SHA>` or the
+equivalent `/projects/:projectId/code?view=commit&sha=<full-40-character-SHA>`.
 Optional `branch`, `path` and `file` retain browsing context; the SHA alone
 identifies the commit. Reads remain independent of branch listing, movement or
-deletion. Invalid selections show an error. History subjects, short SHAs and
+deletion. Duplicate selectors or a URL carrying both `commit` and `sha` show an
+error. History subjects, short SHAs and
 directory last-commit subjects are ordinary links supporting new tabs.
 
 Details show subject/body, author/date, full SHA with copy feedback, all parent

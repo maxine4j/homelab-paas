@@ -3,6 +3,7 @@ import { ExternalLink } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { ServiceDetailTabs } from "./detail-tabs.tsx";
+import { gitRepositoryLink } from "./git-source-link.ts";
 import { StatusBadges } from "./status-badge.tsx";
 
 export const ServiceDetailShell = ({
@@ -21,6 +22,7 @@ export const ServiceDetailShell = ({
 	const primaryUrl = service?.resources.find(
 		(resource) => (resource.type === "web" || resource.type === "static") && resource.primaryUrl,
 	)?.primaryUrl;
+	const repositoryUrl = gitRepositoryLink(service?.source ?? null);
 	return (
 		<>
 			<div className='page-heading service-heading'>
@@ -31,6 +33,11 @@ export const ServiceDetailShell = ({
 								<h1>{serviceId}</h1>
 								{service && <StatusBadges health={service.health} sync={service.sync} />}
 							</div>
+							{repositoryUrl && (
+								<a className='primary-web-link' href={repositoryUrl} target='_blank' rel='noreferrer'>
+									Source repository <ExternalLink aria-hidden='true' />
+								</a>
+							)}
 							{actions}
 						</div>
 						{primaryUrl && (
