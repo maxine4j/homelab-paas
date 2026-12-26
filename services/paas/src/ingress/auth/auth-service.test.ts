@@ -14,8 +14,8 @@ test("retains identity only for authenticated private workloads", async () => {
 	const login = f.service.beginLogin("https://private.example.test/");
 	const result = await f.service.completeLogin("code", login.state, "random-nonce");
 	expect(f.service.verifyAuthCookie(result.session)).toEqual(user);
-	expect(await f.service.authorize("private", result.session)).toEqual(user);
-	expect(await f.service.authorize("public", result.session)).toBe("allowed");
+	expect(await f.service.authorize("private", result.session, "private;v1-private")).toEqual(user);
+	expect(await f.service.authorize("public", result.session, "public;v1-public")).toBe("allowed");
 });
 
 test("uses each resource's policy and the primary policy for the service alias", async () => {
@@ -24,9 +24,21 @@ test("uses each resource's policy and the primary policy for the service alias",
 		"app.demo": { address: "10.0.0.1", port: 80, healthcheckPath: "/", public: false, primary: true },
 		"admin.demo": { address: "10.0.0.2", port: 80, healthcheckPath: "/", public: true, primary: false },
 	});
-	expect(await f.service.authorize("demo", undefined)).toBe("login");
-	expect(await f.service.authorize("app.demo", undefined)).toBe("login");
-	expect(await f.service.authorize("admin.demo", undefined)).toBe("allowed");
+	expect(await f.service.authorize("demo", undefined, "app.demo;v1-private")).toBe("login");
+	expect(await f.service.authorize("app.demo", undefined, "app.demo;v1-private")).toBe("login");
+	expect(await f.service.authorize("admin.demo", undefined, "admin.demo;v1-public")).toBe("allowed");
+});
+
+test("denies an alias check from an old listener after desired primary policy changes", async () => {
+	const f = fixture();
+	f.getAll.mockResolvedValue({
+		"app.demo": { address: "10.0.0.1", port: 80, public: false },
+		"admin.demo": { address: "10.0.0.2", port: 80, public: true, primary: true },
+	});
+	expect(await f.service.authorize("demo", undefined, "app.demo;v1-private")).toBe("missing");
+	expect(await f.service.authorize("demo", undefined, "")).toBe("missing");
+	expect(await f.service.authorize("demo", undefined, "admin.demo;v1-private")).toBe("missing");
+	expect(await f.service.authorize("demo", undefined, "admin.demo;v1-public")).toBe("allowed");
 });
 const fixture = (httpsPort = 443, baseDomain = "example.test") => {
 	let now = 1_800_000_000_000;
@@ -127,13 +139,13 @@ test("denies users outside the allowlist and sanitizes provider failures", async
 
 test("authorizes public and private routed services locally, and denies unknown routes", async () => {
 	const f = fixture();
-	expect(await f.service.authorize("public", undefined)).toBe("allowed");
-	expect(await f.service.authorize("private", undefined)).toBe("login");
-	expect(await f.service.authorize("missing", undefined)).toBe("missing");
+	expect(await f.service.authorize("public", undefined, "public;v1-public")).toBe("allowed");
+	expect(await f.service.authorize("private", undefined, "private;v1-private")).toBe("login");
+	expect(await f.service.authorize("missing", undefined, "missing;v1-public")).toBe("missing");
 	const login = f.service.beginLogin("https://private.example.test/");
 	const { session } = await f.service.completeLogin("code", login.state, "random-nonce");
-	expect(await f.service.authorize("private", session)).toEqual({ userId: "alice" });
+	expect(await f.service.authorize("private", session, "private;v1-private")).toEqual({ userId: "alice" });
 	f.getAll.mockRejectedValue(new Error("unavailable"));
-	await expect(f.service.authorize("public", session)).rejects.toThrow();
+	await expect(f.service.authorize("public", session, "public;v1-public")).rejects.toThrow();
 	expect(f.provider.fetchUserDetails).toHaveBeenCalledTimes(1);
 });

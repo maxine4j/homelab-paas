@@ -1,6 +1,7 @@
 import Router from "@koa/router";
 
 import type { IPaasConfig } from "../../config/paas-config.ts";
+import { routeBindingHeader } from "../../reconciler/networking/route-binding.ts";
 import { logger } from "../../util/logger.ts";
 import type { AuthorizationLogFields } from "../../util/types.ts";
 import type { IAuthService } from "./auth-service.ts";
@@ -74,7 +75,7 @@ export const createAuthRouter = (auth: IAuthService, config: IPaasConfig) => {
 					? auth.verifyAuthCookie(token)
 						? "allowed"
 						: "login"
-					: await auth.authorize(serviceId!, token);
+					: await auth.authorize(serviceId!, token, ctx.get(routeBindingHeader));
 				if (decision === "missing") {
 					fields.authReason = "endpoint-missing";
 					ctx.status = 403;

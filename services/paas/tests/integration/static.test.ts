@@ -50,14 +50,18 @@ test("committed static bundles reconcile through real Git, disk, xDS and HTTP wi
 	const api = await startTestApi(new Koa().use(createStaticRouter(new StaticService(config, paas.endpoints, store))));
 	const get = (path: string, host = "site.demo.example.test"): Promise<{ status: number; body: string }> =>
 		new Promise((resolve, reject) => {
-			request(`${api.origin}${path}`, { headers: { host } }, (response) => {
-				let body = "";
-				response.setEncoding("utf8");
-				response.on("data", (chunk: string) => {
-					body += chunk;
-				});
-				response.on("end", () => resolve({ status: response.statusCode!, body }));
-			})
+			request(
+				`${api.origin}${path}`,
+				{ headers: { host, "x-paas-route-binding": "site.demo;v1-public-static" } },
+				(response) => {
+					let body = "";
+					response.setEncoding("utf8");
+					response.on("data", (chunk: string) => {
+						body += chunk;
+					});
+					response.on("end", () => resolve({ status: response.statusCode!, body }));
+				},
+			)
 				.on("error", reject)
 				.end();
 		});

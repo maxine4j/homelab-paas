@@ -78,14 +78,15 @@ test.each([false, true])(
 				() => "nonce",
 				paas.endpoints,
 			);
-			expect(await auth.authorize("demo", undefined)).toBe("allowed");
-			expect(await auth.authorize("admin.demo", undefined)).toBe("login");
+			expect(await auth.authorize("demo", undefined, "app.demo;v1-public")).toBe("allowed");
+			expect(await auth.authorize("admin.demo", undefined, "admin.demo;v1-private")).toBe("login");
 			await git.commit({ "demo.sd.yaml": descriptor("admin") });
 			await paas.refresh.refreshAll();
 			expect(await paas.checkpoints.read("demo")).toMatchObject({ phase: "ready" });
 			expect(workloadIds()).toEqual(ids);
-			expect(await auth.authorize("demo", undefined)).toBe("login");
-			expect(await auth.authorize("app.demo", undefined)).toBe("allowed");
+			expect(await auth.authorize("demo", undefined, "app.demo;v1-public")).toBe("missing");
+			expect(await auth.authorize("demo", undefined, "admin.demo;v1-private")).toBe("login");
+			expect(await auth.authorize("app.demo", undefined, "app.demo;v1-public")).toBe("allowed");
 			const endpoints = await paas.endpoints.getAll();
 			expect(
 				Object.entries(endpoints)

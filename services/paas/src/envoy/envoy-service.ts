@@ -1,8 +1,9 @@
 import { isIP } from "node:net";
 
 import type { IPaasConfig } from "../config/paas-config.ts";
+import { routeBinding, routeBindingHeader } from "../reconciler/networking/route-binding.ts";
 import type { Endpoint } from "../reconciler/networking/types.ts";
-import { staticIngressSocketPath } from "../store/internal-storage.ts";
+import { ingressAuthSocketPath, staticIngressSocketPath } from "../store/internal-storage.ts";
 import type { IEnvoyClient } from "./envoy-client.ts";
 import { EnvoyClientError } from "./types.ts";
 
@@ -45,14 +46,25 @@ export class EnvoyService implements IEnvoyService {
 				connect_timeout: "2s",
 				load_assignment: assignment("paas", socket("paas", 8080)),
 			},
+			...(ingress.httpsPort
+				? [
+						{
+							"@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+							name: "paas-auth",
+							type: "STATIC",
+							connect_timeout: "2s",
+							load_assignment: assignment("paas-auth", { pipe: { path: ingressAuthSocketPath } }),
+						},
+					]
+				: []),
 			...entries.map(([id, endpoint]) => ({
 				"@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
-				name: `service-${id}`,
+				name: workloadCluster(id, endpoint),
 				type: "STATIC",
 				connect_timeout: "2s",
 				common_lb_config: { healthy_panic_threshold: { value: 0 } },
 				load_assignment: assignment(
-					`service-${id}`,
+					workloadCluster(id, endpoint),
 					endpoint.static
 						? { pipe: { path: staticIngressSocketPath } }
 						: socket(endpoint.address, endpoint.port),
@@ -141,7 +153,12 @@ export class EnvoyService implements IEnvoyService {
 			typed_config: {
 				"@type": "type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation",
 				mutations: {
-					request_mutations: ["x-webauth-user", "x-webauth-email", "x-webauth-fullname"].map((remove) => ({
+					request_mutations: [
+						"x-webauth-user",
+						"x-webauth-email",
+						"x-webauth-fullname",
+						routeBindingHeader,
+					].map((remove) => ({
 						remove,
 					})),
 					response_mutations: [https ? { append: hstsHeader } : { remove: hstsHeader.header.key }],
@@ -185,7 +202,7 @@ export class EnvoyService implements IEnvoyService {
 	}
 
 	private resourceHost(id: string, endpoint: Endpoint) {
-		const cluster = `service-${id}`;
+		const cluster = workloadCluster(id, endpoint);
 		const host = virtualHost(id, `${id}.${this.config.getIngressConfig().baseDomain}`, cluster);
 		const serviceId = id.split(".").at(1);
 		if (serviceId && endpoint.primary) {
@@ -194,6 +211,23 @@ export class EnvoyService implements IEnvoyService {
 		}
 		return {
 			...host,
+			typed_per_filter_config: {
+				"envoy.filters.http.header_mutation": {
+					"@type":
+						"type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutationPerRoute",
+					mutations: {
+						request_mutations: [
+							{
+								append: {
+									header: { key: routeBindingHeader, value: routeBinding(id, endpoint) },
+									append_action: "OVERWRITE_IF_EXISTS_OR_ADD",
+								},
+							},
+						],
+					},
+				},
+			},
+			...(endpoint.static ? {} : { request_headers_to_remove: [routeBindingHeader] }),
 			...(endpoint.static
 				? {}
 				: {
@@ -263,9 +297,10 @@ export class EnvoyService implements IEnvoyService {
 				typed_config: {
 					"@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
 					failure_mode_allow: false,
-					allowed_headers: { patterns: [{ exact: "cookie" }] },
+					clear_route_cache: false,
+					allowed_headers: { patterns: [{ exact: "cookie" }, { exact: routeBindingHeader }] },
 					http_service: {
-						server_uri: { uri: "http://paas:8080", cluster: "paas", timeout: "2s" },
+						server_uri: { uri: "http://paas-auth", cluster: "paas-auth", timeout: "2s" },
 						path_prefix: "/auth/check",
 						authorization_response: {
 							// Envoy 1.37 also selects denied-response headers from this list.
@@ -409,6 +444,9 @@ export class EnvoyService implements IEnvoyService {
 
 /** Ordinary proxied ingress requests get 60 seconds for a complete upstream response. */
 const requestTimeout = "60s";
+// CDS can activate ahead of LDS. A cluster replacement must preserve the old route's policy and transport.
+const workloadCluster = (id: string, endpoint: Endpoint) =>
+	`${endpoint.static ? "static-" : ""}${endpoint.public ? "" : "private-"}service-${id}`;
 const hstsHeader = {
 	header: { key: "strict-transport-security", value: "max-age=31536000" },
 	append_action: "OVERWRITE_IF_EXISTS_OR_ADD",

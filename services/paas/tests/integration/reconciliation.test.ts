@@ -147,13 +147,13 @@ test("pause stops mixed workloads and static ingress across Git refresh, drift a
 		expect(workloads().filter((container) => container.State.Running)).toHaveLength(3);
 		const staticService = () =>
 			new StaticService(config, paas.endpoints, new StaticStore(`${directory}/state`, files));
-		expect((await staticService().resolve(`demo.${config.getIngressConfig().baseDomain}`, "/")).kind).toBe("file");
+		const resolveStatic = () =>
+			staticService().resolve(`demo.${config.getIngressConfig().baseDomain}`, "/", "site.demo;v1-public-static");
+		expect((await resolveStatic()).kind).toBe("file");
 		await paas.scheduler.pause("demo");
 		expect(workloads().some((container) => container.State.Running)).toBe(false);
 		expect(await paas.endpoints.getAll()).toEqual({});
-		expect((await staticService().resolve(`demo.${config.getIngressConfig().baseDomain}`, "/")).kind).toBe(
-			"missing",
-		);
+		expect((await resolveStatic()).kind).toBe("missing");
 		const second = await git.commit({ "demo.sd.yaml": descriptor("v2"), "bundle/index.html": "second" });
 		await paas.refresh.refreshOne("demo");
 		await paas.audit.run();
@@ -185,7 +185,7 @@ test("pause stops mixed workloads and static ingress across Git refresh, drift a
 		expect(await paas.checkpoints.read("demo")).toMatchObject({ phase: "ready", activeRevision: second });
 		expect(workloads().filter((container) => container.State.Running)).toHaveLength(3);
 		expect(Object.keys(await paas.endpoints.getAll()).sort()).toEqual(["app.demo", "site.demo"]);
-		expect((await staticService().resolve(`demo.${config.getIngressConfig().baseDomain}`, "/")).kind).toBe("file");
+		expect((await resolveStatic()).kind).toBe("file");
 	} finally {
 		await Promise.all([docker.server.close(), envoy.server.close(), health.close()]);
 	}

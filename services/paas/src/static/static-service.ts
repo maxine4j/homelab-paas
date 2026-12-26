@@ -1,11 +1,12 @@
 import type { IPaasConfig } from "../config/paas-config.ts";
 import type { FrontendResult } from "../frontend/frontend-service.ts";
 import type { IEndpointsStore } from "../reconciler/networking/endpoints-store.ts";
+import { boundEndpoint } from "../reconciler/networking/route-binding.ts";
 import type { IStaticStore } from "./static-store.ts";
 
 export interface IStaticService {
 	/** Resolves a published static hostname and decoded file path; no SPA or management fallback. */
-	resolve(host: string, path: string): Promise<FrontendResult>;
+	resolve(host: string, path: string, binding: string): Promise<FrontendResult>;
 }
 
 export class StaticService implements IStaticService {
@@ -14,7 +15,7 @@ export class StaticService implements IStaticService {
 		private readonly endpoints: { getAll: IEndpointsStore["getAll"] },
 		private readonly store: { read: IStaticStore["read"] },
 	) {}
-	async resolve(host: string, path: string): Promise<FrontendResult> {
+	async resolve(host: string, path: string, binding: string): Promise<FrontendResult> {
 		if (
 			!path.startsWith("/")
 			|| path.startsWith("//")
@@ -26,11 +27,8 @@ export class StaticService implements IStaticService {
 		const suffix = `.${this.config.getIngressConfig().baseDomain}`;
 		if (!hostname.endsWith(suffix)) return { kind: "missing" };
 		const id = hostname.slice(0, -suffix.length);
-		const endpoints = await this.endpoints.getAll();
-		const entry = Object.entries(endpoints).find(
-			([key, value]) => value.static && (key === id || (value.primary && key.split(".").at(1) === id)),
-		);
-		if (!entry) return { kind: "missing" };
+		const entry = boundEndpoint(await this.endpoints.getAll(), id, binding);
+		if (!entry?.[1].static) return { kind: "missing" };
 		const [resourceId, serviceId] = entry[0].split(".");
 		if (!resourceId || !serviceId) return { kind: "missing" };
 		const file = `${path.slice(1)}${path.endsWith("/") ? "index.html" : ""}`;

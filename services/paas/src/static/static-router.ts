@@ -2,6 +2,7 @@ import { extname } from "node:path";
 
 import type { Middleware } from "koa";
 
+import { routeBindingHeader } from "../reconciler/networking/route-binding.ts";
 import { logger } from "../util/logger.ts";
 import type { IStaticService } from "./static-service.ts";
 
@@ -21,7 +22,7 @@ export const createStaticRouter =
 			return;
 		}
 		try {
-			const result = await service.resolve(ctx.get("host"), path);
+			const result = await service.resolve(ctx.get("host"), path, ctx.get(routeBindingHeader));
 			if (result.kind === "missing") {
 				ctx.status = 404;
 				return;

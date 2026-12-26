@@ -44,7 +44,11 @@ test("real OAuth composition enforces state, provider protocol, allowlist and co
 	const address = server.address();
 	if (!address || typeof address === "string") throw new Error("Missing listener");
 	const request = (path: string, host = "auth.example.test", cookie = "") =>
-		requestHttp(`http://127.0.0.1:${address.port}${path}`, { host, cookie });
+		requestHttp(`http://127.0.0.1:${address.port}${path}`, {
+			host,
+			cookie,
+			"x-paas-route-binding": host === "other.example.test" ? "other;v1-public" : "demo;v1-private",
+		});
 	const target = "https://demo.example.test/original?q=one%20two";
 	const login = async () => {
 		const response = await request(`/oauth/github/login?redirect_uri=${encodeURIComponent(target)}`);

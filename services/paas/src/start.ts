@@ -97,7 +97,12 @@ import { StaticStore } from "./static/static-store.ts";
 import { ResourceStatusService } from "./status/resource-status-service.ts";
 import { FileSystemKeyValueStore } from "./store/file-system-store.ts";
 import { InternalCleanup } from "./store/internal-cleanup.ts";
-import { envoyAdminSocketPath, InternalStorage, staticIngressSocketPath } from "./store/internal-storage.ts";
+import {
+	envoyAdminSocketPath,
+	ingressAuthSocketPath,
+	InternalStorage,
+	staticIngressSocketPath,
+} from "./store/internal-storage.ts";
 import { ServiceStorage } from "./store/service-storage.ts";
 import { PeriodicTaskRunner } from "./task/periodic.ts";
 import type { StartOptions } from "./types.ts";
@@ -274,6 +279,14 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	const app = new Koa()
 		.use(createMetricsMiddleware(metrics, Date.now))
 		.use(createRequestLogger())
+		.use((ctx, next) => {
+			// Reject checks from stale listeners before the frontend can serve a fallback response.
+			if (/^\/auth\/check(?:\/|$)/.test(ctx.path)) {
+				ctx.status = 403;
+				return;
+			}
+			return next();
+		})
 		.use(createHealthCheckRouter().routes());
 	app.on("error", (err) => logger.error({ err }, "HTTP request failed"));
 	const certificates = new FileCertificateStore(`${STATE_DIRECTORY}/envoy`, readFile, secureWrite);
@@ -288,7 +301,23 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			endpoints,
 		);
 		sessions = auth;
-		app.use(createAuthRouter(auth, config).routes());
+		const authRoutes = createAuthRouter(auth, config).routes();
+		app.use((ctx, next) =>
+			ctx.path === "/oauth/github/login" || ctx.path === "/auth/callback" ? authRoutes(ctx, next) : next(),
+		);
+		const authServer = new Koa()
+			.use(createMetricsMiddleware(metrics, Date.now))
+			.use(createRequestLogger())
+			.use(authRoutes)
+			.listen(ingressAuthSocketPath);
+		lifecycle.registerShutdownHandler(
+			() =>
+				new Promise<void>((resolve, reject) =>
+					authServer.close((error) => (error ? reject(error) : resolve())),
+				),
+		);
+		await once(authServer, "listening");
+		await chmod(ingressAuthSocketPath, 0o600);
 		const provisioner = new TlsCertProvisionService(
 			config,
 			new AcmeClient(

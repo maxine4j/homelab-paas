@@ -142,6 +142,7 @@ test.each([undefined, 443])(
 									{ remove: "x-webauth-user" },
 									{ remove: "x-webauth-email" },
 									{ remove: "x-webauth-fullname" },
+									{ remove: "x-paas-route-binding" },
 								],
 							},
 						},
@@ -215,7 +216,8 @@ test.each([undefined, 443])(
 			},
 			"app.demo": { address: "10.0.0.2", port: 80, public: true, primary: false },
 		});
-		const cluster = configuration?.clusters.find((cluster) => cluster.name === "service-site.demo");
+		const name = httpsPort ? "static-private-service-site.demo" : "static-service-site.demo";
+		const cluster = configuration?.clusters.find((cluster) => cluster.name === name);
 		expect(cluster).toMatchObject({
 			type: "STATIC",
 			load_assignment: {
@@ -237,9 +239,7 @@ test.each([undefined, 443])(
 			'"domains":["site.demo.example.test","site.demo.example.test:*","demo.example.test","demo.example.test:*"]',
 		);
 		// Static hosts have one ordinary route, with the listener's normal authorization filter.
-		expect(text).toContain(
-			'"routes":[{"match":{"prefix":"/"},"route":{"cluster":"service-site.demo","timeout":"60s"}}]',
-		);
+		expect(text).toContain(`"routes":[{"match":{"prefix":"/"},"route":{"cluster":"${name}","timeout":"60s"}}]`);
 		if (httpsPort) expect(text).toContain('"failure_mode_allow":false');
 	},
 );
@@ -267,15 +267,11 @@ test.each([undefined, 443])(
 		});
 		const text = JSON.stringify(configuration?.listeners);
 		expect(text.match(/"upgrade_type":"websocket","enabled":true/g)).toHaveLength(2);
-		expect(text).toContain(
-			JSON.stringify({
+		const cluster = httpsPort ? "private-service-app.demo" : "service-app.demo";
+		expect(configuredHosts(configuration)).toContainEqual(
+			expect.objectContaining({
 				name: "app.demo",
-				domains: [
-					"app.demo.example.test",
-					"app.demo.example.test:*",
-					"demo.example.test",
-					"demo.example.test:*",
-				],
+				request_headers_to_remove: ["x-paas-route-binding"],
 				routes: [
 					{
 						match: {
@@ -283,16 +279,17 @@ test.each([undefined, 443])(
 							headers: [{ name: "upgrade", string_match: { exact: "websocket", ignore_case: true } }],
 						},
 						route: {
-							cluster: "service-app.demo",
+							cluster,
 							timeout: "0s",
 							idle_timeout: "300s",
 							upgrade_configs: [{ upgrade_type: "websocket", enabled: true }],
 						},
 					},
-					{ match: { prefix: "/" }, route: { cluster: "service-app.demo", timeout: "60s" } },
+					{ match: { prefix: "/" }, route: { cluster, timeout: "60s" } },
 				],
 			}),
 		);
+		expect(text).toContain(httpsPort ? "app.demo;v1-private" : "app.demo;v1-public");
 		expect(text).toContain(
 			'"match":{"path":"/api/ui/live"},"route":{"cluster":"paas","timeout":"0s","idle_timeout":"0s","upgrade_configs":[{"upgrade_type":"websocket","enabled":true}]}',
 		);
@@ -329,6 +326,7 @@ test.each([undefined, 443])(
 		expect(text).toContain('"domains":["admin.demo.example.test","admin.demo.example.test:*"]');
 		expect(configuration?.clusters.map(({ name }) => name)).toEqual([
 			"paas",
+			...(httpsPort ? ["paas-auth"] : []),
 			"service-admin.demo",
 			"service-app.demo",
 		]);
@@ -551,7 +549,7 @@ test("leaves HTTPS redirects, direct responses and the authorization timeout unc
 	for (const route of ordinaryRoutes(hosts)) expect(route.route).toMatchObject({ timeout: "60s" });
 	const text = JSON.stringify(configuration?.listeners);
 	expect(text.match(/"direct_response":\{"status":404\}/g)).toHaveLength(4);
-	expect(text).toContain('"server_uri":{"uri":"http://paas:8080","cluster":"paas","timeout":"2s"}');
+	expect(text).toContain('"server_uri":{"uri":"http://paas-auth","cluster":"paas-auth","timeout":"2s"}');
 	const auth = hosts.find((host) => host.name === "auth")!;
 	for (const route of auth.routes) {
 		expect(route.route).toMatchObject({ cluster: "paas", timeout: "60s" });

@@ -1,13 +1,15 @@
 import type { IPaasConfig } from "../../config/paas-config.ts";
 import type { IEndpointsStore } from "../../reconciler/networking/endpoints-store.ts";
+import { boundEndpoint } from "../../reconciler/networking/route-binding.ts";
 import type { IJwtClient } from "./jwt-client.ts";
 import type { Oauth2Provider } from "./oauth-provider/types.ts";
 import type { AuthedUserDetails, AuthorizationDecision, Login, LoginResult } from "./types.ts";
 export interface IAuthService {
 	/** Returns identity only for authenticated private routes; public routes return allowed without identity.
-	 * Checks the published policy and local session. Store failures propagate and must fail closed.
+	 * Requires the active route binding and checks it against the desired policy before validating a session.
+	 * Store failures propagate and must fail closed.
 	 */
-	authorize(serviceId: string, token: string | undefined): Promise<AuthorizationDecision>;
+	authorize(serviceId: string, token: string | undefined, binding: string): Promise<AuthorizationDecision>;
 	beginLogin(redirectUri: string): Login;
 	completeLogin(code: string, state: string, nonce: string | undefined): Promise<LoginResult>;
 	verifyAuthCookie(token: string | undefined): AuthedUserDetails | undefined;
@@ -20,12 +22,9 @@ export class AuthService implements IAuthService {
 		private readonly generateNonce: () => string,
 		private readonly endpoints: IEndpointsStore,
 	) {}
-	async authorize(serviceId: string, token: string | undefined): Promise<AuthorizationDecision> {
-		const endpoints = await this.endpoints.getAll();
-		const [, primary] =
-			Object.entries(endpoints).find(([id, endpoint]) => id.split(".").at(1) === serviceId && endpoint.primary)
-			?? [];
-		const endpoint = endpoints[serviceId] ?? primary;
+	async authorize(serviceId: string, token: string | undefined, binding: string): Promise<AuthorizationDecision> {
+		if (!binding) return "missing";
+		const endpoint = boundEndpoint(await this.endpoints.getAll(), serviceId, binding)?.[1];
 		if (!endpoint) return "missing";
 		return endpoint.public === true ? "allowed" : (this.verifyAuthCookie(token) ?? "login");
 	}

@@ -9,6 +9,8 @@ export const envoyAdminSocketPath = join("/var/homelab-paas", envoyAdminDirector
 const staticIngressDirectory = "_paas/static-ingress";
 const staticIngressSocket = "static.sock";
 export const staticIngressSocketPath = join("/var/homelab-paas", staticIngressDirectory, staticIngressSocket);
+const ingressAuthSocket = "auth.sock";
+export const ingressAuthSocketPath = join("/var/homelab-paas", staticIngressDirectory, ingressAuthSocket);
 
 export interface IStorageAccess {
 	/** Ordinary operations may overlap; maintenance waits for them and excludes new operations. */
@@ -57,15 +59,17 @@ export class InternalStorage implements IInternalStorage {
 			await this.directory(join(this.root, envoyAdminDirectory), true);
 			const staticDirectory = join(this.root, staticIngressDirectory);
 			await this.directory(staticDirectory, true);
-			const socket = join(staticDirectory, staticIngressSocket);
 			// Node removes its socket on close. An abrupt process exit can leave it behind.
-			const existing = await this.fs.lstat(socket).catch((error: unknown) => {
-				if (this.fs.isFileError(error, "ENOENT")) return undefined;
-				throw error;
-			});
-			if (existing) {
-				if (!existing.isSocket()) throw new Error("Expected a Unix socket at the static listener path");
-				await this.fs.rm(socket);
+			for (const name of [staticIngressSocket, ingressAuthSocket]) {
+				const socket = join(staticDirectory, name);
+				const existing = await this.fs.lstat(socket).catch((error: unknown) => {
+					if (this.fs.isFileError(error, "ENOENT")) return undefined;
+					throw error;
+				});
+				if (existing) {
+					if (!existing.isSocket()) throw new Error("Expected a Unix socket at the ingress listener path");
+					await this.fs.rm(socket);
+				}
 			}
 			await this.fs.atomicWriteFile(
 				this.path("envoy/envoy.yaml"),

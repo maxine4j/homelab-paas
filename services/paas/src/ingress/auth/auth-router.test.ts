@@ -177,7 +177,7 @@ test("accepts nested resource OAuth targets and checks their own routing identit
 		expect((await requestWithHost(`${api.origin}/auth/check/path`, { host: "app.demo.example.test" })).status).toBe(
 			200,
 		);
-		expect(authorize).toHaveBeenCalledWith("app.demo", undefined);
+		expect(authorize).toHaveBeenCalledWith("app.demo", undefined, "");
 		expect(
 			(await requestWithHost(`${api.origin}/auth/check/path`, { host: "app.absent.example.test" })).status,
 		).toBe(403);
