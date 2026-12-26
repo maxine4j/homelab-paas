@@ -14,7 +14,6 @@ FROM alpine:3.24.1
 RUN apk add --no-cache ca-certificates
 COPY --from=build /out/telegraf /usr/bin/telegraf
 COPY services/metrics/telegraf.conf /etc/telegraf/telegraf.conf
-# Root is needed for the Docker socket; do not inherit an entrypoint that
-# silently drops to an unprivileged user.
+# Retain access to the root-owned state directory and client key.
 ENTRYPOINT ["telegraf"]
 CMD ["--config", "/etc/telegraf/telegraf.conf"]

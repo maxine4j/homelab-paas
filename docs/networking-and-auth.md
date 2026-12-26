@@ -163,3 +163,19 @@ Startup checks the actual persisted certificate SANs and provisions missing cove
 DNS records pointing the base domain, service and authentication hostnames, and nested resource hostnames (or per-service wildcard records) at the Docker host are an operator prerequisite. Certificate DNS-01 automation creates challenge TXT records only; application DNS remains operator-managed.
 
 See [configuration](configuration.md) for complete platform and service examples and [reconciliation and deployments](reconciliation-and-deployments.md) for routing changes during rollout.
+
+## Docker telemetry broker
+
+The control plane serves Telegraf over mutual TLS at `control-plane.paas.internal:9091` using its existing service-network DNS alias. Service network peers can reach the port, but the listener requires a client certificate issued by the dedicated telemetry CA. Compose publishes no host port, and Envoy configures no route to it. The listener is disabled when its TLS files are absent. Certificate and listener setup failures are logged independently of reconciliation. See the [socket-free Telegraf rollout](../services/metrics/README.md#socket-free-telegraf-rollout) for certificate placement and rotation.
+
+The contract follows Telegraf 1.39.3 and its Moby client. Only unversioned `HEAD/GET /_ping` and these `GET` endpoints under `/v1.48` are accepted:
+
+| Endpoint                 | Allowed query and response                                                                                                                                                                                                                   |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/info`                  | No query. Engine identity, capacity, counters and device-mapper metrics.                                                                                                                                                                     |
+| `/containers/json`       | No query for running containers, or `all=1` for inventory. IDs, names, images, state, and the five configured PaaS labels.                                                                                                                   |
+| `/containers/{id}/json`  | No query. TTY, restart count, and selected state and health counters/timestamps.                                                                                                                                                             |
+| `/containers/{id}/stats` | `stream=false` for one response with current and previous CPU samples. Also returns memory, network and block I/O metrics.                                                                                                                   |
+| `/containers/{id}/logs`  | `follow=1`, `stdout=1`, `stderr=1`, `timestamps=1`, and `since` as positive Unix seconds with nine fractional digits or Telegraf's saved zero time (`-62135596800.000000000`). Docker's raw log framing and nanosecond cursor are preserved. |
+
+Container IDs must be full lowercase 64-character hexadecimal IDs. The broker constructs its Docker requests and projects JSON responses. The inspect projection omits environment, command, mounts, networking, and health-check output. Log messages remain application output. Log follows are capped at 256 with at most one per container, and JSON reads have a separate 128-request limit and four-second upstream deadline. Excess requests receive 429. Log follows respect downstream backpressure, close after five seconds of stalled writes, and cancel the upstream stream on disconnect.

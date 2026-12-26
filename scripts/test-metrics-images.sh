@@ -6,12 +6,32 @@ if [ "${1:-}" != --inner ]; then
     root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
     cd "$root"
     runner="metrics-test-$$"
+    telemetry_tls=$(mktemp -d)
     cleanup() {
         docker logs "$runner" > "artifacts/$runner-engine.log" 2>&1 || true
         docker rm -fv "$runner" >/dev/null 2>&1 || true
+        rm -rf "$telemetry_tls"
     }
     mkdir -p artifacts
     trap cleanup EXIT
+    (
+        umask 077
+        cd "$telemetry_tls"
+        mkdir server client
+        openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=metrics-test-ca -keyout ca.key -out server/ca.pem
+        cp server/ca.pem client/ca.pem
+        for peer in server client; do
+            openssl req -new -newkey rsa:2048 -nodes -subj "/CN=telemetry-$peer" -keyout "$peer/key.pem" -out "$peer.csr"
+            if [ "$peer" = server ]; then
+                printf '%s\n' 'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:control-plane.paas.internal' > "$peer.ext"
+            else
+                printf '%s\n' 'extendedKeyUsage=clientAuth' > "$peer.ext"
+            fi
+            openssl x509 -req -in "$peer.csr" -CA server/ca.pem -CAkey ca.key -CAcreateserial \
+                -extfile "$peer.ext" -days 1 -out "$peer/cert.pem"
+        done
+        rm -f server/ca.srl
+    )
     for component in grafana victoriametrics telegraf; do
         docker build --build-arg BUILD_SHA=abcdef0123456789abcdef0123456789abcdef01 -f "services/metrics/$component.Dockerfile" -t "homelab-paas/metrics-$component:ci" .
     done
@@ -35,6 +55,8 @@ if [ "${1:-}" != --inner ]; then
     docker cp scripts/fixtures/publish-dashboards.mjs "$runner:/publish-dashboards.mjs"
     docker cp services/metrics/metrics.sd.yaml "$runner:/metrics-sd.yaml"
     docker cp services/metrics/dashboards "$runner:/metrics-dashboards"
+    docker cp "$telemetry_tls/server" "$runner:/telemetry-server"
+    docker cp "$telemetry_tls/client" "$runner:/telemetry-client"
     docker exec "$runner" sh /test-metrics.sh --inner
     exit
 fi
@@ -55,6 +77,7 @@ docker network create --internal unrelated >/dev/null
 # Exercise the compiled control-plane exporter with deterministic observations.
 docker create --name paas-control-plane --network paas-fixture-metrics --network-alias control-plane.paas.internal \
     -v /var/run/docker.sock:/var/run/docker.sock:ro -v dashboard-publication:/etc/homelab-paas/grafana \
+    -v /telemetry-server:/telemetry-server:ro \
     --label homelab-paas.role=control-plane --label homelab-paas.cluster=fixture homelab-paas/paas:metrics-ci \
     node metrics-server.mjs >/dev/null
 docker cp /metrics-server.mjs paas-control-plane:/app/services/paas/metrics-server.mjs
@@ -130,8 +153,14 @@ await_contains 'abcdef0' -G http://victoriametrics:8428/api/v1/query \
 await_contains 'abcdef0' -G http://victoriametrics:8428/api/v1/query \
     --data-urlencode 'query=grafana_build_info{serviceId="metrics",revision="abcdef0"}'
 discovery stack
+docker cp /telemetry-server/ca.pem grafana:/tmp/telemetry-ca.pem
+docker exec -u 0 grafana chmod 0644 /tmp/telemetry-ca.pem
+if request --cacert /tmp/telemetry-ca.pem https://control-plane.paas.internal:9091/_ping; then
+    echo 'Telemetry listener accepted a client without a certificate' >&2
+    exit 1
+fi
 docker run -d --name telegraf --network paas-fixture-metrics --memory 128m --cpus 0.1 \
-    -v /var/run/docker.sock:/var/run/docker.sock:ro -v telegraf-state:/var/lib/telegraf \
+    -v /telemetry-client:/etc/telegraf/telemetry:ro -v telegraf-state:/var/lib/telegraf \
     homelab-paas/metrics-telegraf:ci >/dev/null
 await_contains '' http://telegraf:8080
 docker run -d --name paas-envoy --network unrelated --entrypoint sh \

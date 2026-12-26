@@ -18,6 +18,7 @@ import { DockerHostPathResolver } from "./docker/docker-host-path-resolver.ts";
 import { DockerLogClient } from "./docker/docker-log-client.ts";
 import { DockerLogService } from "./docker/docker-log-service.ts";
 import { DASHBOARD_DIRECTORY, DockerService } from "./docker/docker-service.ts";
+import { createDockerTelemetryListener, dockerTelemetryPort } from "./docker/docker-telemetry-listener.ts";
 import { NodeDockerTransport } from "./docker/docker-transport.ts";
 import { ScraperNetworking } from "./docker/scraper-networking.ts";
 import { EnvoyClient } from "./envoy/envoy-client.ts";
@@ -101,6 +102,7 @@ import { sleep } from "./util/sleep.ts";
 
 const SERVICE_DIRECTORY = "/var/homelab-paas";
 const STATE_DIRECTORY = "/var/homelab-paas/_paas";
+const TELEMETRY_TLS_DIRECTORY = "/etc/homelab-paas/telemetry/server";
 
 export async function start(lifecycle: Lifecycle, options: StartOptions = {}): Promise<void> {
 	const changes = new ChangeBus();
@@ -390,6 +392,34 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			new Promise<void>((resolve, reject) => metricsServer.close((error) => (error ? reject(error) : resolve()))),
 	);
 	await once(metricsServer, "listening");
+	try {
+		const [ca, cert, key] = await Promise.all(
+			["ca.pem", "cert.pem", "key.pem"].map((name) => readFile(`${TELEMETRY_TLS_DIRECTORY}/${name}`)),
+		);
+		if (ca || cert || key) {
+			if (!ca || !cert || !key) throw new Error("Docker telemetry TLS requires ca.pem, cert.pem and key.pem");
+			const telemetryTransport = new NodeDockerTransport(
+				{
+					socketPath: "/var/run/docker.sock",
+					timeoutMs: 4_000,
+					maxResponseBytes: 4 * 1024 * 1024,
+				},
+				sleep,
+			);
+			const telemetry = createDockerTelemetryListener({ ca, cert, key }, telemetryTransport);
+			telemetry.on("error", (err) => logger.error({ err }, "Docker telemetry listener failed"));
+			telemetry.listen(dockerTelemetryPort, "0.0.0.0");
+			lifecycle.registerShutdownHandler(
+				() =>
+					new Promise<void>((resolve) => {
+						telemetry.close(() => resolve());
+						telemetry.closeAllConnections();
+					}),
+			);
+		}
+	} catch (err) {
+		logger.error({ err }, "Docker telemetry listener configuration failed");
+	}
 	if (renewal) {
 		try {
 			await withLogContext({ task: "certificate-renewal", taskId: nanoid() }, async () => {
