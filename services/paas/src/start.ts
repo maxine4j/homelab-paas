@@ -52,8 +52,10 @@ import { TlsCertProvisionService } from "./ingress/tls/cert-provision-service.ts
 import { TlsCertRenewalTask } from "./ingress/tls/cert-renewal-task.ts";
 import { FileCertificateStore } from "./ingress/tls/certificate-store.ts";
 import { DigitalOceanDnsAcmeChallengeProvider } from "./ingress/tls/dns-challenge/digitalocean-dns-challenge-provider.ts";
+import { createDiscoveryRouter } from "./metrics/discovery-router.ts";
 import { createMetricsMiddleware, createMetricsRouter } from "./metrics/metrics-router.ts";
 import { MetricsService } from "./metrics/metrics-service.ts";
+import { TargetDiscovery } from "./metrics/target-discovery.ts";
 import { RuntimeObservations } from "./observation/runtime-observations.ts";
 import { DeploymentProgress } from "./reconciler/deployment-progress.ts";
 import { DeploymentContainers } from "./reconciler/deployment/deployment-containers.ts";
@@ -112,6 +114,15 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		decodeDescriptorYaml(content, serviceId, revision, config.getIngressConfig().baseDomain);
 	const storage = new InternalStorage("/var/homelab-paas", staticFiles);
 	await storage.initialize();
+	const discoveryTokenPath = `${STATE_DIRECTORY}/metrics-discovery.token`;
+	let discoveryToken = await readFile(discoveryTokenPath);
+	if (discoveryToken === undefined) {
+		discoveryToken = randomBytes(32).toString("base64url");
+		await atomicWriteFile(discoveryTokenPath, discoveryToken, { mode: 0o600 });
+	}
+	if (discoveryToken.length !== 43 || /[^\w-]/.test(discoveryToken)) {
+		throw new Error("Invalid metrics discovery credential");
+	}
 	await mkdir(DASHBOARD_DIRECTORY, { recursive: true, mode: 0o755 });
 	let serviceSnapshots: IPaasUiService["listServices"] = async () => [];
 	const metrics = new MetricsService(config.getClusterId(), config.getBuildRevision(), () => serviceSnapshots());
@@ -140,7 +151,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	const scraperNetworking = new ScraperNetworking(dockerClient, config);
 	lifecycle.registerShutdownHandler(() => scraperNetworking.stop());
 	const hostPaths = new DockerHostPathResolver(dockerClient, config.getClusterId());
-	const docker = new DockerService(dockerClient, config, scraperNetworking, hostPaths);
+	const docker = new DockerService(dockerClient, config, scraperNetworking, hostPaths, discoveryToken);
 	const dockerLogs = new DockerLogService(docker, new DockerLogClient(dockerTransport), config);
 	const envoy = new EnvoyService(
 		new EnvoyClient(
@@ -386,7 +397,11 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			new Promise<void>((resolve, reject) => staticServer.close((error) => (error ? reject(error) : resolve()))),
 	);
 	await once(staticServer, "listening");
-	const metricsServer = new Koa().use(createMetricsRouter(metrics).routes()).listen(9090, "0.0.0.0");
+	const discovery = new TargetDiscovery(docker, config.getClusterId());
+	const metricsServer = new Koa()
+		.use(createMetricsRouter(metrics).routes())
+		.use(createDiscoveryRouter(discovery, discoveryToken).routes())
+		.listen(9090, "0.0.0.0");
 	lifecycle.registerShutdownHandler(
 		() =>
 			new Promise<void>((resolve, reject) => metricsServer.close((error) => (error ? reject(error) : resolve()))),

@@ -61,9 +61,10 @@ export interface IDockerInfrastructure {
 
 export interface IClusterWorkloads {
 	/** Includes stopped workloads with complete deployment identity; excludes infrastructure and other clusters.
+	 * Metrics-only inventory selects running workloads with deployed metrics opt-in labels.
 	 * DockerClientError propagates on inventory failure.
 	 */
-	listClusterWorkloads(): Promise<ClusterWorkload[]>;
+	listClusterWorkloads(options?: { metricsOnly: boolean }): Promise<ClusterWorkload[]>;
 }
 
 export class DockerServiceError extends Error {
@@ -80,15 +81,19 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 		private readonly config: IPaasConfig,
 		private readonly scraperNetworking?: { reconcile(): Promise<void> },
 		private readonly hostPaths?: IHostPathResolver,
+		private readonly metricsDiscoveryToken?: string,
 	) {}
 
-	async listClusterWorkloads(): Promise<ClusterWorkload[]> {
+	async listClusterWorkloads({ metricsOnly = false }: { metricsOnly?: boolean } = {}): Promise<ClusterWorkload[]> {
 		const clusterId = this.config.getClusterId();
 		const containers = await this.client.listContainers({
-			all: true,
-			labels: { "homelab-paas.cluster": clusterId },
+			all: !metricsOnly,
+			labels: {
+				"homelab-paas.cluster": clusterId,
+				...(metricsOnly ? { "homelab-paas.metrics.scrape": "true" } : {}),
+			},
 		});
-		return containers.flatMap(({ id, labels }) => {
+		return containers.flatMap(({ id, state, labels }) => {
 			const serviceId = labels["homelab-paas.service"];
 			if (
 				labels["homelab-paas.cluster"] !== clusterId
@@ -97,6 +102,7 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 				|| !labels["homelab-paas.resource"]
 				|| !labels["homelab-paas.revision"]
 				|| !labels["homelab-paas.spec"]
+				|| (metricsOnly && (state !== "running" || labels["homelab-paas.metrics.scrape"] !== "true"))
 			)
 				return [];
 			return [{ id, serviceId }];
@@ -255,6 +261,7 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 	}
 
 	async createResourceContainer(options: CreateResourceContainerOptions): Promise<string> {
+		const env = options.metricsScraper ? this.scraperEnvironment(options.env) : options.env;
 		const dashboardSource = await this.resolveDashboardSource(options.volumes);
 		const volumes = options.volumes?.map(({ name, ...volume }) => {
 			const generated = posix.join(
@@ -303,7 +310,7 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 			name: `paas-${this.config.getClusterId()}-${options.serviceId}-${options.resourceId}-${options.spec.slice(0, 12)}${options.instanceId ? `-${options.instanceId}` : ""}`,
 			image: options.imageId,
 			command: options.command,
-			env: options.metricsScraper ? { ...options.env, PAAS_CLUSTER_ID: this.config.getClusterId() } : options.env,
+			env,
 			exposedPorts: options.metrics ? [`${options.metrics.port}/tcp`] : undefined,
 			volumes,
 			devices: options.devices,
@@ -330,6 +337,15 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 			aliases: [options.resourceId],
 			restartPolicy: "unless-stopped",
 		});
+	}
+
+	private scraperEnvironment(env?: Record<string, string>): Record<string, string> {
+		if (!this.metricsDiscoveryToken) throw new DockerServiceError("infrastructure");
+		return {
+			...env,
+			PAAS_CLUSTER_ID: this.config.getClusterId(),
+			PAAS_METRICS_DISCOVERY_TOKEN: this.metricsDiscoveryToken,
+		};
 	}
 
 	/** Reserved dashboard sources must be read-only and resolve through the control-plane bind; failure rejects with an infrastructure error. */

@@ -24,7 +24,6 @@ resources:
     victoriametrics:
         type: worker
         metricsScraper: true
-        selinuxLabeling: false
         metrics:
             port: 8428
         image: ghcr.io/maxine4j/homelab-paas/metrics-victoriametrics:${COMMIT_ID:40}
@@ -33,9 +32,6 @@ resources:
         healthcheckUrl: /health
         volumes:
             - mountPath: /storage
-            - hostPath: /var/run/docker.sock
-              mountPath: /var/run/docker.sock
-              readOnly: true
     victorialogs:
         type: worker
         metrics:

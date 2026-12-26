@@ -61,6 +61,33 @@ test("the built image's production command deploys and authorizes without test c
 		200,
 	);
 	expect(env.github.server.requests).toHaveLength(0);
+	const discoveryPath = "/discovery/metrics";
+	const tokenPath = `${env.directory}/var/_paas/metrics-discovery.token`;
+	const token = await readFile(tokenPath);
+	expect(Boolean(token)).toBe(true);
+	await env.compose([
+		"exec",
+		"-T",
+		"paas",
+		"node",
+		"-e",
+		`const { readFile } = require("node:fs/promises");
+		const { ok } = require("node:assert/strict");
+		(async () => {
+			const url = "http://127.0.0.1:9090/discovery/metrics";
+			const token = await readFile("/var/homelab-paas/_paas/metrics-discovery.token", "utf8");
+			ok((await fetch(url)).status === 401);
+			const response = await fetch(url, { headers: { authorization: "Bearer " + token } });
+			ok(response.ok && Array.isArray(await response.json()));
+		})().catch((error) => { console.error(error); process.exitCode = 1; });`,
+	]);
+	const headers = { authorization: `Bearer ${token}` };
+	const publicResponse = await env.request(env.url("public", discoveryPath), "", { headers });
+	expect(await publicResponse.text()).toContain("Hello, test-service");
+	const managementResponse = await env.request(env.url("", discoveryPath), `__Secure-paas_session=${env.session()}`, {
+		headers,
+	});
+	expect(managementResponse.headers.get("content-type")).not.toContain("application/json");
 	const workloads = await env.workloadIds("private");
 	await env.compose(["restart", "paas"]);
 	await waitFor(
@@ -70,6 +97,7 @@ test("the built image's production command deploys and authorizes without test c
 			=== 200,
 	);
 	expect(await env.workloadIds("private")).toEqual(workloads);
+	expect((await readFile(tokenPath)) === token).toBe(true);
 	await env.compose(["stop", "paas"]);
 	expect(JSON.parse(await env.docker(["inspect", id])).at(0).State).toMatchObject({ Running: false, ExitCode: 0 });
 	const path = `${env.directory}/etc/config.yaml`;

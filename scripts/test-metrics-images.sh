@@ -70,12 +70,12 @@ diagnostics() {
     docker exec paas-control-plane node -e 'fetch("http://victoriametrics:8428/api/v1/targets").then(r=>r.text()).then(console.log)' 2>&1 || true
 }
 trap diagnostics EXIT
-# The Engine omits container ports from its list API on internal networks, so
-# the fixture networks that host metrics-scraped workloads stay non-internal.
 docker network create --label homelab-paas.cluster=fixture --label homelab-paas.service=metrics paas-fixture-metrics >/dev/null
 docker network create --internal unrelated >/dev/null
 # Exercise the compiled control-plane exporter with deterministic observations.
+export PAAS_METRICS_DISCOVERY_TOKEN=metrics-smoke-fixture-token
 docker create --name paas-control-plane --network paas-fixture-metrics --network-alias control-plane.paas.internal \
+    -e PAAS_METRICS_DISCOVERY_TOKEN \
     -v /var/run/docker.sock:/var/run/docker.sock:ro -v dashboard-publication:/etc/homelab-paas/grafana \
     -v /telemetry-server:/telemetry-server:ro \
     --label homelab-paas.role=control-plane --label homelab-paas.cluster=fixture homelab-paas/paas:metrics-ci \
@@ -97,8 +97,8 @@ docker_uid=$(uid_of "$publishes" docker-overview)
 cp_uid=$(uid_of "$publishes" paas-control-plane)
 [ "$(printf '%s\n%s\n' "$docker_uid" "$cp_uid" | grep -Ec '^[0-9a-f]{40}$')" = 2 ]
 [ "$docker_uid" != "$cp_uid" ]
-docker run -d --name victoriametrics --network paas-fixture-metrics -e PAAS_CLUSTER_ID=fixture \
-    -v /var/run/docker.sock:/var/run/docker.sock:ro -v metrics-data:/storage \
+docker run -d --name victoriametrics --network paas-fixture-metrics -e PAAS_METRICS_DISCOVERY_TOKEN \
+    -v metrics-data:/storage \
     --label homelab-paas.cluster=fixture --label homelab-paas.service=metrics \
     --label homelab-paas.resource=victoriametrics --label homelab-paas.revision=abcdef0123456789 \
     --label homelab-paas.spec=fixture --label homelab-paas.metrics-scraper=true \
@@ -152,6 +152,13 @@ await_contains 'abcdef0' -G http://victoriametrics:8428/api/v1/query \
     --data-urlencode 'query=paas_service_health{serviceId="demo",revision="abcdef0",health="Healthy"}'
 await_contains 'abcdef0' -G http://victoriametrics:8428/api/v1/query \
     --data-urlencode 'query=grafana_build_info{serviceId="metrics",revision="abcdef0"}'
+[ "$(docker exec grafana curl --max-time 5 -sS -o /dev/null -w '%{http_code}' \
+    http://control-plane.paas.internal:9090/discovery/metrics)" = 401 ]
+vm_config=$(request http://victoriametrics:8428/config)
+if printf '%s' "$vm_config" | grep -Fq "$PAAS_METRICS_DISCOVERY_TOKEN"; then
+    echo 'Discovery credential exposed by VictoriaMetrics config' >&2
+    exit 1
+fi
 discovery stack
 docker cp /telemetry-server/ca.pem grafana:/tmp/telemetry-ca.pem
 docker exec -u 0 grafana chmod 0644 /tmp/telemetry-ca.pem
@@ -210,8 +217,10 @@ third=$(discovery create app other 9192 /different homelab-paas/paas:metrics-ci)
 optout=$(discovery create disabled other 9193 /disabled node:24-alpine false)
 discovery reconcile
 discovery targets 3
-await_contains '37' -G http://victoriametrics:8428/api/v1/query \
-    --data-urlencode 'query=task37_endpoint{serviceId="late",resourceId="app",revision="abcdef0",cluster="fixture"}'
+for replica in "$first" "$second"; do
+    await_contains '"37"' -G http://victoriametrics:8428/api/v1/query \
+        --data-urlencode "query=task37_endpoint{job=\"workloads\",serviceId=\"late\",resourceId=\"app\",revision=\"abcdef0\",cluster=\"fixture\",containerId=\"$replica\"}"
+done
 history_time=$(docker exec paas-control-plane node -p 'Date.now()/1000')
 # Additional networks must not produce duplicate targets; disconnects recover through the audit component.
 docker network connect unrelated "$first"

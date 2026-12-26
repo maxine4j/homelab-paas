@@ -26,12 +26,12 @@ test("metrics labels, exposure and reserved scraper environment preserve workloa
 		imageId: "image",
 		metrics: { port: 9091 },
 		metricsScraper: true,
-		env: { PAAS_CLUSTER_ID: "forged", OTHER: "kept" },
+		env: { PAAS_CLUSTER_ID: "forged", PAAS_METRICS_DISCOVERY_TOKEN: "forged", OTHER: "kept" },
 	});
 	expect(created).toMatchObject({
 		exposedPorts: ["9091/tcp"],
 		hostPorts: undefined,
-		env: { PAAS_CLUSTER_ID: "local", OTHER: "kept" },
+		env: { PAAS_CLUSTER_ID: "local", PAAS_METRICS_DISCOVERY_TOKEN: "fixture-token", OTHER: "kept" },
 		labels: {
 			...ownership,
 			"homelab-paas.resource": "scraper",
@@ -84,6 +84,28 @@ test("inventories running and stopped cluster workloads while excluding infrastr
 		{ id: "c", serviceId: "demo" },
 		{ id: "stopped", serviceId: "demo" },
 	]);
+});
+
+test("limits metrics inventory to running opted-in workloads", async () => {
+	const optedIn = {
+		...container,
+		state: "running",
+		labels: { ...container.labels, "homelab-paas.metrics.scrape": "true" },
+	};
+	const f = fixture({
+		listContainers: async (query) => {
+			expect(query).toEqual({
+				all: false,
+				labels: { "homelab-paas.cluster": "local", "homelab-paas.metrics.scrape": "true" },
+			});
+			return [
+				optedIn,
+				{ ...optedIn, id: "stopped", state: "exited" },
+				{ ...container, id: "disabled", state: "running" },
+			];
+		},
+	});
+	expect(await f.service.listClusterWorkloads({ metricsOnly: true })).toEqual([{ id: "c", serviceId: "demo" }]);
 });
 
 test.each(["control-plane", "envoy"] as const)(
@@ -430,6 +452,7 @@ function fixture(
 			testConfig({ metadata: { clusterId: "local" } }),
 			scraperNetworking,
 			hostPaths,
+			"fixture-token",
 		),
 		calls,
 	};
