@@ -91,7 +91,7 @@ import { StaticStore } from "./static/static-store.ts";
 import { ResourceStatusService } from "./status/resource-status-service.ts";
 import { FileSystemKeyValueStore } from "./store/file-system-store.ts";
 import { InternalCleanup } from "./store/internal-cleanup.ts";
-import { InternalStorage } from "./store/internal-storage.ts";
+import { envoyAdminSocketPath, InternalStorage } from "./store/internal-storage.ts";
 import { ServiceStorage } from "./store/service-storage.ts";
 import { PeriodicTaskRunner } from "./task/periodic.ts";
 import type { StartOptions } from "./types.ts";
@@ -158,10 +158,11 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			new NodeEnvoyTransport(
 				{
 					directory: `${STATE_DIRECTORY}/envoy`,
-					adminUrl: "http://envoy:9901",
+					adminSocketPath: envoyAdminSocketPath,
 					timeoutMs: 2000,
 					maxResponseBytes: 16 * 1024 * 1024,
 				},
+				sleep,
 				storage,
 			),
 			sleep,

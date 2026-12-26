@@ -24,7 +24,7 @@ test.each(["web", "static", "mixed", "mixed-reversed"])(
 		const docker = new MockDocker("routing-policy", journal);
 		const envoy = new MockEnvoy(`${directory}/state`, []);
 		await docker.server.listen(socketPath);
-		await envoy.server.listen();
+		await envoy.server.listen(`${directory}/envoy.sock`);
 		const config = testConfig({
 			metadata: { clusterId: "routing-policy" },
 			services: { demo: { remote: git.remote, descriptorPath: "demo.yaml" } },
@@ -55,7 +55,7 @@ test.each(["web", "static", "mixed", "mixed-reversed"])(
 				config,
 				`${directory}/state`,
 				socketPath,
-				envoy.server.url,
+				`${directory}/envoy.sock`,
 				Date.now,
 				async () => {},
 			);

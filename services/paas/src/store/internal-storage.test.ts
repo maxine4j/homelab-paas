@@ -28,12 +28,21 @@ test("generates a private Envoy bootstrap without changing existing TLS or stati
 	await put("demo/static/site/index.html", "bundle");
 	await put("_paas/envoy/ingress.pem", "certificate and key");
 	await put("_paas/acme-account.pem", "account key");
+	await put("_paas/envoy/cds.yaml", "existing clusters");
+	await files.mkdir(join(root, "_paas/envoy-admin"), { mode: 0o755 });
+	await put("_paas/envoy/envoy.yaml", "previous bootstrap");
 	await storage.initialize();
 	expect((await files.stat(join(root, "_paas/envoy/envoy.yaml"))).mode & 0o777).toBe(0o600);
+	expect((await files.stat(join(root, "_paas/envoy-admin"))).mode & 0o777).toBe(0o700);
 	expect(await files.readFile(join(root, "demo/static/site/index.html"))).toBe("bundle");
 	expect(await files.readFile(join(root, "_paas/envoy/ingress.pem"))).toBe("certificate and key");
 	expect(await files.readFile(join(root, "_paas/acme-account.pem"))).toBe("account key");
+	expect(await files.readFile(join(root, "_paas/envoy/cds.yaml"))).toBe("existing clusters");
 	const bootstrap = parseYaml((await files.readFile(join(root, "_paas/envoy/envoy.yaml")))!, "bootstrap");
+	expect(bootstrap).toHaveProperty("admin", {
+		address: { pipe: { path: "/var/homelab-paas/_paas/envoy-admin/admin.sock", mode: 0o600 } },
+		allow_paths: [{ exact: "/config_dump" }],
+	});
 	expect(bootstrap).toMatchObject({
 		dynamic_resources: { cds_config: { path_config_source: { path: "/var/homelab-paas/_paas/envoy/cds.yaml" } } },
 	});

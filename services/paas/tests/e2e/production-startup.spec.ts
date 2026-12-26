@@ -1,5 +1,6 @@
+import { envoyAdminSocketPath } from "../../src/store/internal-storage.ts";
 import { atomicWriteFile, readFile, mkdir, readdir } from "../../src/util/file.ts";
-import { stringifyYaml } from "../../src/util/yaml.ts";
+import { parseYaml, stringifyYaml } from "../../src/util/yaml.ts";
 import { test, expect } from "../util/browser-fixtures.ts";
 import { waitFor } from "../util/wait.ts";
 
@@ -9,9 +10,13 @@ test("production startup uses the isolated Envoy directory and cleans obsolete i
 	environment: env,
 }) => {
 	const [envoy] = JSON.parse(await env.docker(["inspect", (await env.compose(["ps", "-q", "envoy"])).trim()]));
-	expect(envoy.Mounts.map((mount: { Destination: string }) => mount.Destination)).toEqual([
-		"/var/homelab-paas/_paas/envoy",
-	]);
+	expect(envoy.Mounts).toHaveLength(2);
+	expect(envoy.Mounts).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ Destination: "/var/homelab-paas/_paas/envoy", RW: false }),
+			expect.objectContaining({ Destination: "/var/homelab-paas/_paas/envoy-admin", RW: true }),
+		]),
+	);
 	expect(envoy.Config.Cmd).toEqual(["-c", "/var/homelab-paas/_paas/envoy/envoy.yaml"]);
 	await env.compose(["stop", "paas"]);
 	const root = `${env.directory}/var`;
@@ -43,6 +48,82 @@ test("production startup uses the isolated Envoy directory and cleans obsolete i
 	for (const name of ["private.state.yaml", "private.events.yaml", "routes.yaml"])
 		expect(await readFile(`${root}/_paas/${name}`)).toBeUndefined();
 	expect((await env.request(env.url("public", "/version"))).status).toBe(200);
+});
+
+test("Envoy admin stays private and confirms xDS across container restarts", async ({ environment: env }) => {
+	const dumpMatchesDiscovery = async () => {
+		const { configs } = JSON.parse(await env.envoyConfigDump());
+		for (const [file, type] of [
+			["cds", "ClustersConfigDump"],
+			["lds", "ListenersConfigDump"],
+		]) {
+			const path = `${env.directory}/var/_paas/envoy/${file}.yaml`;
+			const discovery = parseYaml((await readFile(path))!, path) as { version_info: string };
+			const config = configs.find(
+				(entry: Record<string, unknown>) => entry["@type"] === `type.googleapis.com/envoy.admin.v3.${type}`,
+			);
+			if (!config || config.version_info !== discovery.version_info) return false;
+		}
+		return true;
+	};
+	await waitFor("initial CDS and LDS acceptance over the admin socket", dumpMatchesDiscovery);
+	expect((await env.compose(["exec", "-T", "envoy", "stat", "-c", "%a %F", envoyAdminSocketPath])).trim()).toBe(
+		"600 socket",
+	);
+	expect(
+		(
+			await env.compose([
+				"exec",
+				"-T",
+				"paas",
+				"node",
+				"-e",
+				`require('node:http').get({
+					socketPath: process.argv[1], path: '/stats', signal: AbortSignal.timeout(2000),
+				}, response => { console.log(response.statusCode); response.resume(); });`,
+				envoyAdminSocketPath,
+			])
+		).trim(),
+	).toBe("403");
+
+	const [workload] = await env.workloadIds("public");
+	const [envoy] = JSON.parse(await env.docker(["inspect", (await env.compose(["ps", "-q", "envoy"])).trim()]));
+	const [app] = JSON.parse(await env.docker(["inspect", workload!]));
+	const [bridge] = Object.keys(app.NetworkSettings.Networks);
+	const address = envoy.NetworkSettings.Networks[bridge!].IPAddress;
+	expect(address).toBeTruthy();
+	expect(envoy.NetworkSettings.Ports["9901/tcp"]).toBeUndefined();
+	const probe = await env.docker([
+		"exec",
+		workload!,
+		"node",
+		"-e",
+		`
+		const fs = require('node:fs');
+		const net = require('node:net');
+		const socket = net.connect({ host: process.argv[1], port: 9901 });
+		socket.setTimeout(2000, () => socket.destroy(new Error('TCP probe timed out')));
+		socket.on('connect', () => { socket.destroy(); process.exitCode = 1; });
+		socket.on('error', error => {
+			if (error.code !== 'ECONNREFUSED' || fs.existsSync(process.argv[2])) throw error;
+			console.log('admin unreachable');
+		});
+	`,
+		address,
+		envoyAdminSocketPath,
+	]);
+	expect(probe.trim()).toBe("admin unreachable");
+
+	for (const [container, version] of [
+		["envoy", "v2"],
+		["paas", "v3"],
+	] as const) {
+		await env.compose(["restart", container]);
+		await waitFor(`persisted CDS and LDS after ${container} restart`, dumpMatchesDiscovery);
+		await env.update("public", version);
+		await env.waitReady("public", version);
+		await waitFor(`updated CDS and LDS after ${container} restart`, dumpMatchesDiscovery);
+	}
 });
 
 test("the built image's production command deploys and authorizes without test composition", async ({

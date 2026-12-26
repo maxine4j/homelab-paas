@@ -60,7 +60,7 @@ export const inProcessPaas = async (
 	config: IPaasConfig,
 	directory: string,
 	dockerSocket: string,
-	adminUrl: string,
+	adminSocketPath: string,
 	now: () => number,
 	pause: ISleep,
 	watchDocker = false,
@@ -84,7 +84,10 @@ export const inProcessPaas = async (
 	);
 	const dockerClient = new DockerClient(dockerTransport);
 	const docker = new DockerService(dockerClient, config);
-	const transport = new NodeEnvoyTransport({ directory, adminUrl, timeoutMs: 2000, maxResponseBytes: 1024 * 1024 });
+	const transport = new NodeEnvoyTransport(
+		{ directory, adminSocketPath, timeoutMs: 2000, maxResponseBytes: 1024 * 1024 },
+		sleep,
+	);
 	const envoy = new EnvoyService(
 		new EnvoyClient(
 			{

@@ -28,7 +28,7 @@ test("committed static bundles reconcile through real Git, disk, xDS and HTTP wi
 	const docker = new MockDocker("static-integration", []);
 	const envoy = new MockEnvoy(`${directory}/state`, []);
 	await docker.server.listen(`${directory}/docker.sock`);
-	await envoy.server.listen();
+	await envoy.server.listen(`${directory}/envoy.sock`);
 	const config = testConfig(
 		{
 			services: { demo: { remote: git.remote, descriptorPath: "demo.yaml" } },
@@ -42,7 +42,7 @@ test("committed static bundles reconcile through real Git, disk, xDS and HTTP wi
 		config,
 		`${directory}/state`,
 		`${directory}/docker.sock`,
-		envoy.server.url,
+		`${directory}/envoy.sock`,
 		Date.now,
 		async () => {},
 	);

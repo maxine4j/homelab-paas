@@ -40,6 +40,7 @@ services:
             - "443:443"
         volumes:
             - /var/homelab-paas/_paas/envoy:/var/homelab-paas/_paas/envoy:ro,z
+            - /var/homelab-paas/_paas/envoy-admin:/var/homelab-paas/_paas/envoy-admin:rw,z
         depends_on:
             paas:
                 condition: service_healthy

@@ -21,7 +21,7 @@ test.each([false, true])(
 		const envoy = new MockEnvoy(`${directory}/state`, []);
 		const health = new MockHttpServer(() => new Response("ready"));
 		await docker.server.listen(`${directory}/docker.sock`);
-		await envoy.server.listen();
+		await envoy.server.listen(`${directory}/envoy.sock`);
 		await health.listen();
 		const config = testConfig(
 			{
@@ -55,7 +55,7 @@ test.each([false, true])(
 				config,
 				`${directory}/state`,
 				`${directory}/docker.sock`,
-				envoy.server.url,
+				`${directory}/envoy.sock`,
 				Date.now,
 				async () => {},
 			);
@@ -116,7 +116,7 @@ test.each([false, true])(
 				config,
 				`${directory}/state`,
 				`${directory}/docker.sock`,
-				envoy.server.url,
+				`${directory}/envoy.sock`,
 				Date.now,
 				async () => {},
 			);

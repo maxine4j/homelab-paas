@@ -227,6 +227,26 @@ export class ContainerEnvironment {
 		return this.docker(["compose", "-p", this.cluster, ...files, ...args], this.composeEnvironment);
 	}
 
+	async envoyConfigDump(): Promise<string> {
+		return this.compose([
+			"exec",
+			"-T",
+			"paas",
+			"node",
+			"--input-type=module",
+			"-e",
+			`import { NodeEnvoyTransport } from './dist/envoy/envoy-transport.js';
+			import { envoyAdminSocketPath } from './dist/store/internal-storage.js';
+			import { sleep } from './dist/util/sleep.js';
+			const transport = new NodeEnvoyTransport({
+				adminSocketPath: envoyAdminSocketPath, timeoutMs: 2000, maxResponseBytes: 16 * 1024 * 1024,
+			}, sleep);
+			const { status, body } = await transport.readConfigDump();
+			if (status !== 200) throw new Error('Envoy config dump returned HTTP ' + status);
+			console.log(body);`,
+		]);
+	}
+
 	async docker(args: string[], env = process.env): Promise<string> {
 		return (await execute("docker", args, { cwd: root, env, timeout: 120_000, maxBuffer: 16 * 1024 * 1024 }))
 			.stdout;

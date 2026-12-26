@@ -19,7 +19,7 @@ test("worker-only reconciliation probes replicas without publishing routes and r
 		url.pathname === "/ready" ? new Response("health", { status: healthy ? 200 : 503 }) : undefined,
 	);
 	await docker.server.listen(`${directory}/docker.sock`);
-	await envoy.server.listen();
+	await envoy.server.listen(`${directory}/envoy.sock`);
 	await health.listen();
 	try {
 		let now = 0;
@@ -50,7 +50,7 @@ test("worker-only reconciliation probes replicas without publishing routes and r
 			config,
 			`${directory}/state`,
 			`${directory}/docker.sock`,
-			envoy.server.url,
+			`${directory}/envoy.sock`,
 			() => now,
 			async () => {},
 		);

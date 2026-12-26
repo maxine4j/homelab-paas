@@ -2,6 +2,8 @@ services:
     paas:
         image: ${PAAS_IMAGE:?required}
         init: true
+        security_opt:
+            - label=disable
         labels:
             homelab-paas.cluster: ${TEST_CLUSTER:?required}
             homelab-paas.role: control-plane
@@ -35,7 +37,8 @@ services:
             - "127.0.0.1:${TEST_HTTP_PORT}:${TEST_HTTP_PORT}"
             - "127.0.0.1:${TEST_HTTPS_PORT}:${TEST_HTTPS_PORT}"
         volumes:
-            - ${TEST_DIRECTORY}/var/_paas/envoy:/var/homelab-paas/_paas/envoy:ro
+            - ${TEST_DIRECTORY}/var/_paas/envoy:/var/homelab-paas/_paas/envoy:ro,z
+            - ${TEST_DIRECTORY}/var/_paas/envoy-admin:/var/homelab-paas/_paas/envoy-admin:rw,z
         depends_on:
             paas:
                 condition: service_healthy

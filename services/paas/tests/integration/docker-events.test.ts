@@ -22,7 +22,7 @@ test("real stream, audit and scheduler repair lifecycle/mutable drift and conver
 	const docker = new MockDocker("events", journal);
 	const envoy = new MockEnvoy(`${directory}/state`, journal);
 	await docker.server.listen(`${directory}/docker.sock`);
-	await envoy.server.listen();
+	await envoy.server.listen(`${directory}/envoy.sock`);
 	let paas: Awaited<ReturnType<typeof inProcessPaas>> | undefined;
 	try {
 		let release!: () => void;
@@ -45,7 +45,7 @@ test("real stream, audit and scheduler repair lifecycle/mutable drift and conver
 			),
 			`${directory}/state`,
 			`${directory}/docker.sock`,
-			envoy.server.url,
+			`${directory}/envoy.sock`,
 			Date.now,
 			async () => {},
 			true,

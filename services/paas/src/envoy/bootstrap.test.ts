@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 
 import { mkdtemp, readFile, rm, stat, writeFile } from "../util/file.ts";
+import { sleep } from "../util/sleep.ts";
 import { testConfig } from "../util/test/config.ts";
 import { parseYaml } from "../util/yaml.ts";
 import { EnvoyClient } from "./envoy-client.ts";
@@ -14,7 +15,10 @@ import { EnvoyClientError } from "./types.ts";
 const bootstrap = (directory: string): Promise<void> =>
 	new EnvoyService(
 		new EnvoyClient(
-			new NodeEnvoyTransport({ directory, adminUrl: "http://127.0.0.1:1", timeoutMs: 1, maxResponseBytes: 1 }),
+			new NodeEnvoyTransport(
+				{ directory, adminSocketPath: join(directory, "admin.sock"), timeoutMs: 1, maxResponseBytes: 1 },
+				sleep,
+			),
 			async () => {},
 			{ attempts: 1, intervalMs: 0 },
 		),

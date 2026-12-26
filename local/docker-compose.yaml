@@ -5,6 +5,8 @@ services:
             context: ..
             dockerfile: services/paas/Dockerfile
         init: true
+        security_opt:
+            - label=disable
         environment:
             GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID}
             GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET}
@@ -43,7 +45,8 @@ services:
             - "127.0.0.1:80:80"
             - "127.0.0.1:443:443"
         volumes:
-            - ./var/_paas/envoy:/var/homelab-paas/_paas/envoy:ro
+            - ./var/_paas/envoy:/var/homelab-paas/_paas/envoy:ro,z
+            - ./var/_paas/envoy-admin:/var/homelab-paas/_paas/envoy-admin:rw,z
         depends_on:
             paas:
                 condition: service_healthy

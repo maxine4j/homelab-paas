@@ -29,18 +29,7 @@ export const captureDiagnostics = async (environment: ContainerEnvironment): Pro
 					"json",
 				]),
 		],
-		[
-			"xds.json",
-			() =>
-				environment.compose([
-					"exec",
-					"-T",
-					"paas",
-					"node",
-					"-e",
-					"fetch('http://envoy:9901/config_dump').then(r=>r.text()).then(console.log)",
-				]),
-		],
+		["xds.json", () => environment.envoyConfigDump()],
 		["mock-github.json", async () => JSON.stringify(environment.github.server.requests, undefined, 2)],
 		[
 			"containers.json",

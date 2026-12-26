@@ -5,17 +5,21 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 
 import { mkdtemp, readFile, readdir, rm, stat } from "../util/file.ts";
+import { sleep } from "../util/sleep.ts";
 import { NodeEnvoyTransport } from "./envoy-transport.ts";
 
 test("atomically replaces discovery files with restricted permissions", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "paas-envoy-"));
 	try {
-		const transport = new NodeEnvoyTransport({
-			directory,
-			adminUrl: "http://127.0.0.1:1",
-			timeoutMs: 1000,
-			maxResponseBytes: 1024,
-		});
+		const transport = new NodeEnvoyTransport(
+			{
+				directory,
+				adminSocketPath: join(directory, "admin.sock"),
+				timeoutMs: 1000,
+				maxResponseBytes: 1024,
+			},
+			sleep,
+		);
 		await transport.writeDiscoveryFile("cds.yaml", "first");
 		await transport.writeDiscoveryFile("cds.yaml", "replacement");
 		expect(await readFile(join(directory, "cds.yaml"))).toBe("replacement");
@@ -27,36 +31,47 @@ test("atomically replaces discovery files with restricted permissions", async ()
 });
 
 test("reads admin status and body and enforces the response size limit", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "paas-envoy-"));
+	const adminSocketPath = join(directory, "admin.sock");
 	const paths: (string | undefined)[] = [];
 	const server = createServer((request, response) => {
 		paths.push(request.url);
 		if (paths.length === 3) return;
+		if (paths.length === 4) {
+			response.write("partial");
+			return;
+		}
 		response.writeHead(503);
 		response.end("unavailable");
 	});
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject);
-		server.listen(0, "127.0.0.1", resolve);
+		server.listen(adminSocketPath, resolve);
 	});
 	try {
-		const address = server.address();
-		if (!address || typeof address === "string") throw new Error("Missing test server address");
 		const options = {
-			directory: tmpdir(),
-			adminUrl: `http://127.0.0.1:${address.port}`,
+			directory,
+			adminSocketPath,
 			timeoutMs: 1000,
 			maxResponseBytes: 1024,
 		};
-		expect(await new NodeEnvoyTransport(options).readConfigDump()).toEqual({ status: 503, body: "unavailable" });
-		await expect(new NodeEnvoyTransport({ ...options, maxResponseBytes: 1 }).readConfigDump()).rejects.toThrow(
-			"byte limit",
-		);
-		await expect(new NodeEnvoyTransport({ ...options, timeoutMs: 50 }).readConfigDump()).rejects.toThrow();
-		expect(paths).toEqual(["/config_dump", "/config_dump", "/config_dump"]);
+		expect(await new NodeEnvoyTransport(options, sleep).readConfigDump()).toEqual({
+			status: 503,
+			body: "unavailable",
+		});
+		await expect(
+			new NodeEnvoyTransport({ ...options, maxResponseBytes: 1 }, sleep).readConfigDump(),
+		).rejects.toThrow("byte limit");
+		const boundedTransport = new NodeEnvoyTransport({ ...options, timeoutMs: 100 }, sleep);
+		for (let attempt = 0; attempt < 2; attempt++) {
+			await expect(boundedTransport.readConfigDump()).rejects.toThrow("timed out");
+		}
+		expect(paths).toEqual(Array(4).fill("/config_dump"));
 	} finally {
 		server.closeAllConnections();
 		await new Promise<void>((resolve, reject) => {
 			server.close((error) => (error ? reject(error) : resolve()));
 		});
+		await rm(directory, { recursive: true, force: true });
 	}
 });

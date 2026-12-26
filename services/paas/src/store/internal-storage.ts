@@ -4,6 +4,9 @@ import type * as files from "../util/file.ts";
 import { stringifyYaml } from "../util/yaml.ts";
 import type { InternalRetention } from "./types.ts";
 
+const envoyAdminDirectory = "_paas/envoy-admin";
+export const envoyAdminSocketPath = join("/var/homelab-paas", envoyAdminDirectory, "admin.sock");
+
 export interface IStorageAccess {
 	/** Ordinary operations may overlap; maintenance waits for them and excludes new operations. */
 	use<T>(operation: () => Promise<T>): Promise<T>;
@@ -48,11 +51,15 @@ export class InternalStorage implements IInternalStorage {
 			await this.directory(this.root, true);
 			await this.directory(this.path(), true);
 			await this.directory(this.path("envoy"), true);
+			await this.directory(join(this.root, envoyAdminDirectory), true);
 			await this.fs.atomicWriteFile(
 				this.path("envoy/envoy.yaml"),
 				stringifyYaml({
 					node: { id: "homelab-paas-envoy", cluster: "homelab-paas" },
-					admin: { address: { socket_address: { address: "0.0.0.0", port_value: 9901 } } },
+					admin: {
+						address: { pipe: { path: envoyAdminSocketPath, mode: 0o600 } },
+						allow_paths: [{ exact: "/config_dump" }],
+					},
 					dynamic_resources: {
 						cds_config: {
 							resource_api_version: "V3",

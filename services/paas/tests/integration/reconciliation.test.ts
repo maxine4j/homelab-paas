@@ -27,7 +27,7 @@ test.each(["recreate", "surge"] as const)(
 		docker.images.set("fixture-v2:local", "sha256:new");
 		const envoy = new MockEnvoy(`${directory}/state`, journal);
 		await docker.server.listen(`${directory}/docker.sock`);
-		await envoy.server.listen();
+		await envoy.server.listen(`${directory}/envoy.sock`);
 		try {
 			const config = testConfig({
 				metadata: { clusterId: "integration" },
@@ -62,7 +62,7 @@ test.each(["recreate", "surge"] as const)(
 				config,
 				`${directory}/state`,
 				`${directory}/docker.sock`,
-				envoy.server.url,
+				`${directory}/envoy.sock`,
 				() => 100000,
 				async () => {},
 			);
@@ -103,7 +103,7 @@ test("pause stops mixed workloads and static ingress across Git refresh, drift a
 	const envoy = new MockEnvoy(`${directory}/state`, []);
 	const health = new MockHttpServer(() => new Response("ready"));
 	await docker.server.listen(`${directory}/docker.sock`);
-	await envoy.server.listen();
+	await envoy.server.listen(`${directory}/envoy.sock`);
 	await health.listen();
 	try {
 		const config = testConfig({
@@ -138,7 +138,7 @@ test("pause stops mixed workloads and static ingress across Git refresh, drift a
 			config,
 			`${directory}/state`,
 			`${directory}/docker.sock`,
-			envoy.server.url,
+			`${directory}/envoy.sock`,
 			() => 100000,
 			async () => {},
 		);
@@ -170,7 +170,7 @@ test("pause stops mixed workloads and static ingress across Git refresh, drift a
 			config,
 			`${directory}/state`,
 			`${directory}/docker.sock`,
-			envoy.server.url,
+			`${directory}/envoy.sock`,
 			() => 100000,
 			async () => {},
 		);
@@ -206,7 +206,7 @@ test("real Git, Docker socket and xDS transports preserve serving state through 
 				: undefined,
 	);
 	await docker.server.listen(`${directory}/docker.sock`);
-	await envoy.server.listen();
+	await envoy.server.listen(`${directory}/envoy.sock`);
 	await health.listen();
 	try {
 		const descriptor = (serviceId: string, version: string, healthcheckUrl = "/health") =>
@@ -247,7 +247,7 @@ test("real Git, Docker socket and xDS transports preserve serving state through 
 			config,
 			`${directory}/state`,
 			`${directory}/docker.sock`,
-			envoy.server.url,
+			`${directory}/envoy.sock`,
 			() => now,
 			async () => {},
 		);
@@ -388,7 +388,7 @@ test("dashboard-only lifecycle publishes generated UIDs, retains identity across
 	const docker = new MockDocker("integration", []);
 	const envoy = new MockEnvoy(`${directory}/state`, []);
 	await docker.server.listen(`${directory}/docker.sock`);
-	await envoy.server.listen();
+	await envoy.server.listen(`${directory}/envoy.sock`);
 	let now = 100_000;
 	try {
 		const config = testConfig({
@@ -410,7 +410,7 @@ test("dashboard-only lifecycle publishes generated UIDs, retains identity across
 			config,
 			`${directory}/state`,
 			`${directory}/docker.sock`,
-			envoy.server.url,
+			`${directory}/envoy.sock`,
 			() => now,
 			async () => {},
 		);
@@ -527,7 +527,7 @@ test("removed-service cleanup is isolated to the removed service and preserves n
 	const docker = new MockDocker("integration", []);
 	const envoy = new MockEnvoy(`${directory}/state`, []);
 	await docker.server.listen(`${directory}/docker.sock`);
-	await envoy.server.listen();
+	await envoy.server.listen(`${directory}/envoy.sock`);
 	try {
 		const config = testConfig({
 			metadata: { clusterId: "integration" },
@@ -554,7 +554,7 @@ test("removed-service cleanup is isolated to the removed service and preserves n
 			config,
 			`${directory}/state`,
 			`${directory}/docker.sock`,
-			envoy.server.url,
+			`${directory}/envoy.sock`,
 			() => 100_000,
 			async () => {},
 		);
