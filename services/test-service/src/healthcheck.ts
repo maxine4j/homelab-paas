@@ -12,6 +12,7 @@ export const createHealthCheckRouter = (options = { ready: true, version: "dev" 
 	return new Router()
 		.get("/health", getHealth)
 		.get("/version", (ctx) => {
+			ctx.set("Strict-Transport-Security", ["max-age=0", "max-age=60"]);
 			ctx.body = { version: options.version };
 		})
 		.get("/identity", (ctx) => {

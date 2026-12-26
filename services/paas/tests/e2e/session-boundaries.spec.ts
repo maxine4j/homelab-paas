@@ -2,7 +2,44 @@ import { JwtClient } from "../../src/ingress/auth/jwt-client.ts";
 import { atomicWriteFile, readFile } from "../../src/util/file.ts";
 import { testConfig } from "../../src/util/test/config.ts";
 import { test, expect } from "../util/browser-fixtures.ts";
+import { requestHttp } from "../util/http-server.ts";
 import { waitFor } from "../util/wait.ts";
+
+const hsts = "strict-transport-security";
+const hstsPolicy = "max-age=31536000";
+
+test("HTTPS ingress enforces one HSTS policy and the HTTP redirect omits it", async ({ environment: env }) => {
+	const target = env.url("private", "/version?original=one%20two");
+	const redirect = await requestHttp(`http://127.0.0.1:${env.config.ingress.httpPort}/version?original=one%20two`, {
+		host: `private.${env.config.ingress.baseDomain}:${env.config.ingress.httpPort}`,
+	});
+	expect(redirect.status).toBe(301);
+	expect(redirect.headers.get("location")).toBe(target);
+	expect(redirect.headers.has(hsts)).toBe(false);
+
+	const proxied = await env.request(env.url("public", "/version"));
+	expect(proxied.status).toBe(200);
+	expect(proxied.headers.get(hsts)).toBe(hstsPolicy);
+
+	const signedOut = await env.request(target);
+	expect(signedOut.status).toBe(302);
+	expect(signedOut.headers.get(hsts)).toBe(hstsPolicy);
+	const loginUrl = env.url("auth", `/oauth/github/login?redirect_uri=${encodeURIComponent(target)}`);
+	expect(signedOut.headers.get("location")).toBe(loginUrl);
+
+	const login = await env.request(loginUrl);
+	expect(login.status).toBe(302);
+	expect(login.headers.get(hsts)).toBe(hstsPolicy);
+	expect(new URL(login.headers.get("location")!).pathname).toBe("/authorize");
+
+	const callback = await env.request(env.url("auth", "/auth/callback?state=invalid&code=code"));
+	expect(callback.status).toBe(403);
+	expect(callback.headers.get(hsts)).toBe(hstsPolicy);
+
+	const localError = await env.request(env.url("", "/health"), `__Secure-paas_session=${env.session()}`);
+	expect(localError.status).toBe(404);
+	expect(localError.headers.get(hsts)).toBe(hstsPolicy);
+});
 
 test("ingress replaces spoofed identity for private workloads and strips it from public workloads", async ({
 	environment: env,
@@ -111,7 +148,9 @@ test("authorization errors fail closed for public ingress", async ({ environment
 	const original = (await readFile(filename))!;
 	await env.compose(["pause", "paas"]);
 	try {
-		expect((await env.request(env.url("public", "/version"))).status).toBe(403);
+		const denied = await env.request(env.url("public", "/version"));
+		expect(denied.status).toBe(403);
+		expect(denied.headers.get(hsts)).toBe(hstsPolicy);
 	} finally {
 		await env.compose(["unpause", "paas"]);
 	}

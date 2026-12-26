@@ -43,6 +43,49 @@ const ordinaryRoutes = (hosts: TestVirtualHost[]): TestRoute[] =>
 		.flatMap((host) => host.routes)
 		.filter((route) => route.route && !route.route.idle_timeout && !route.route.upgrade_configs);
 
+test.each([undefined, 443])("enforces HTTPS-only HSTS at the listener (TLS %s)", async (httpsPort) => {
+	let configuration: EnvoyConfiguration | undefined;
+	await new EnvoyService(
+		{
+			bootstrap: async () => {},
+			apply: async (value) => {
+				configuration = value;
+			},
+		},
+		testConfig({ ingress: { baseDomain: "example.test", httpPort: 80, httpsPort } }),
+	).configureRoutes({});
+
+	const http = configuration!.listeners.find(({ name }) => name === "http");
+	expect(http).toBeDefined();
+	expect(JSON.stringify(http)).toContain('"remove":"strict-transport-security"');
+	expect(JSON.stringify(http)).not.toContain("max-age=");
+	if (!httpsPort) return;
+
+	const https = configuration!.listeners.find(({ name }) => name === "https");
+	const header = {
+		header: { key: "strict-transport-security", value: "max-age=31536000" },
+		append_action: "OVERWRITE_IF_EXISTS_OR_ADD",
+	};
+	expect(https).toMatchObject({
+		filter_chains: [
+			{
+				filters: [
+					{
+						typed_config: {
+							http_filters: [
+								{ typed_config: { mutations: { response_mutations: [{ append: header }] } } },
+								{ name: "envoy.filters.http.ext_authz" },
+								{ name: "envoy.filters.http.router" },
+							],
+							local_reply_config: { mappers: [{ headers_to_add: [header] }] },
+						},
+					},
+				],
+			},
+		],
+	});
+});
+
 test.each([undefined, 443])(
 	"management pause/resume can outlast graceful container shutdown (TLS %s)",
 	async (httpsPort) => {

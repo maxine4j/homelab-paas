@@ -112,7 +112,7 @@ export class EnvoyService implements IEnvoyService {
 												],
 											},
 											http_filters: [
-												this.stripIdentityHeaders(),
+												this.ingressHeaders(false),
 												{
 													name: "envoy.filters.http.router",
 													typed_config: {
@@ -133,7 +133,7 @@ export class EnvoyService implements IEnvoyService {
 		);
 	}
 
-	private stripIdentityHeaders() {
+	private ingressHeaders(https: boolean) {
 		return {
 			name: "envoy.filters.http.header_mutation",
 			typed_config: {
@@ -142,6 +142,7 @@ export class EnvoyService implements IEnvoyService {
 					request_mutations: ["x-webauth-user", "x-webauth-email", "x-webauth-fullname"].map((remove) => ({
 						remove,
 					})),
+					response_mutations: [https ? { append: hstsHeader } : { remove: hstsHeader.header.key }],
 				},
 			},
 		};
@@ -285,7 +286,7 @@ export class EnvoyService implements IEnvoyService {
 				typed_config: { "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router" },
 			},
 		];
-		const manager = (name: string, virtualHosts: unknown[], filters: unknown[]) => ({
+		const manager = (name: "redirect" | "https", virtualHosts: unknown[], filters: unknown[]) => ({
 			name: "envoy.filters.network.http_connection_manager",
 			typed_config: {
 				"@type":
@@ -294,7 +295,24 @@ export class EnvoyService implements IEnvoyService {
 				access_log: this.accessLogs(),
 				upgrade_configs: [{ upgrade_type: "websocket", enabled: false }],
 				route_config: { name, virtual_hosts: virtualHosts },
-				http_filters: [this.stripIdentityHeaders(), ...filters],
+				http_filters: [this.ingressHeaders(name === "https"), ...filters],
+				...(name === "https"
+					? {
+							// Cover local replies sent before the response filter can run.
+							local_reply_config: {
+								mappers: [
+									{
+										filter: {
+											status_code_filter: {
+												comparison: { op: "GE", value: { default_value: 100 } },
+											},
+										},
+										headers_to_add: [hstsHeader],
+									},
+								],
+							},
+						}
+					: {}),
 			},
 		});
 		return [
@@ -389,6 +407,10 @@ export class EnvoyService implements IEnvoyService {
 
 /** Ordinary proxied ingress requests get 60 seconds for a complete upstream response. */
 const requestTimeout = "60s";
+const hstsHeader = {
+	header: { key: "strict-transport-security", value: "max-age=31536000" },
+	append_action: "OVERWRITE_IF_EXISTS_OR_ADD",
+};
 const socket = (address: string, port: number) => ({ socket_address: { address, port_value: port } });
 const assignment = (name: string, address: string, port: number) => ({
 	cluster_name: name,

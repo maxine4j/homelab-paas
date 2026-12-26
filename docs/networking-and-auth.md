@@ -142,6 +142,10 @@ The management UI exposes the redacted Envoy container tail under [Cluster → I
 
 ## TLS
 
+Envoy sets exactly one `Strict-Transport-Security: max-age=31536000` header on HTTPS ingress responses, including redirects, authorization denials, and local errors. It replaces any workload-supplied HSTS values. Browsers that receive the policy over trusted HTTPS remember it for one year for that hostname. Plain HTTP responses omit HSTS, and the HTTP listener redirects to HTTPS when TLS is configured.
+
+The policy omits `includeSubDomains` and preload. Each hostname receives its own policy when visited over HTTPS. Enabling `includeSubDomains` in a future rollout requires an operator commitment to serve valid HTTPS on every descendant of the policy hostname, including names outside this platform.
+
 The control plane provisions and renews one Let’s Encrypt certificate covering:
 
 ```text
