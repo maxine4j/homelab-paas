@@ -2,18 +2,25 @@ import Koa from "koa";
 
 import { DockerClient } from "./dist/docker/docker-client.js";
 import { DockerService } from "./dist/docker/docker-service.js";
+import { DockerTelemetryCertificates } from "./dist/docker/docker-telemetry-certificates.js";
 import { createDockerTelemetryListener, dockerTelemetryPort } from "./dist/docker/docker-telemetry-listener.js";
 import { NodeDockerTransport } from "./dist/docker/docker-transport.js";
+import { OpenSslTelemetryIssuer } from "./dist/docker/openssl-telemetry-issuer.js";
 import { createDiscoveryRouter } from "./dist/metrics/discovery-router.js";
 import { createMetricsRouter } from "./dist/metrics/metrics-router.js";
 import { MetricsService } from "./dist/metrics/metrics-service.js";
 import { TargetDiscovery } from "./dist/metrics/target-discovery.js";
-import { readFileBytes } from "./dist/util/file.js";
+import { atomicWriteFile, mkdir, readFile } from "./dist/util/file.js";
 import { sleep } from "./dist/util/sleep.js";
 
-const [ca, cert, key] = await Promise.all(
-	["ca.pem", "cert.pem", "key.pem"].map((name) => readFileBytes(`/telemetry-server/${name}`)),
-);
+await mkdir("/telemetry/client", { recursive: true, mode: 0o700 });
+const credentials = await new DockerTelemetryCertificates(
+	"/telemetry",
+	new OpenSslTelemetryIssuer(),
+	readFile,
+	atomicWriteFile,
+	Date.now,
+).refresh();
 const transport = new NodeDockerTransport(
 	{
 		socketPath: "/var/run/docker.sock",
@@ -22,7 +29,7 @@ const transport = new NodeDockerTransport(
 	},
 	sleep,
 );
-createDockerTelemetryListener({ ca, cert, key }, transport).listen(dockerTelemetryPort, "0.0.0.0");
+createDockerTelemetryListener(credentials, transport).listen(dockerTelemetryPort, "0.0.0.0");
 
 const metrics = new MetricsService("fixture", process.env.BUILD_SHA, async () => [
 	{

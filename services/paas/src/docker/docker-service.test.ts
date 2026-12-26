@@ -6,9 +6,42 @@ import type { IDockerClient } from "./docker-client.ts";
 import { DockerHostPathResolver } from "./docker-host-path-resolver.ts";
 import type { IHostPathResolver } from "./docker-host-path-resolver.ts";
 import { DASHBOARD_DIRECTORY, DockerService, DockerServiceError } from "./docker-service.ts";
+import { telemetryClientDirectory } from "./docker-telemetry-certificates.ts";
 import type { DockerContainer, DockerContainerDetails, DockerNetwork } from "./types.ts";
 
 const ownership = { "homelab-paas.cluster": "local", "homelab-paas.service": "demo" };
+
+test("mounts the generated client bundle read-only for the built-in collector", async () => {
+	const f = fixture({}, undefined, {
+		async resolve(path) {
+			expect(path).toBe(telemetryClientDirectory);
+			return "/host/state/_paas/telemetry/client";
+		},
+	});
+	const volume = { hostPath: telemetryClientDirectory, mountPath: "/tls", readOnly: true };
+	const collector = {
+		serviceId: "metrics",
+		resourceId: "telegraf",
+		revision: "rev",
+		spec: "spec",
+		imageId: "image",
+		volumes: [volume],
+	};
+	await f.service.createResourceContainer(collector);
+	expect(f.calls.filter(({ operation }) => operation === "createContainer").map(({ args }) => args)).toEqual([
+		[expect.objectContaining({ volumes: [{ ...volume, hostPath: "/host/state/_paas/telemetry/client" }] })],
+	]);
+	for (const resource of [
+		{ ...collector, serviceId: "demo" },
+		{ ...collector, resourceId: "grafana" },
+		{ ...collector, volumes: [{ ...volume, readOnly: false }] },
+	])
+		await expect(f.service.createResourceContainer(resource)).rejects.toMatchObject({ kind: "infrastructure" });
+	await expect(fixture().service.createResourceContainer(collector)).rejects.toMatchObject({
+		kind: "infrastructure",
+	});
+	expect(f.calls.filter(({ operation }) => operation === "createContainer")).toHaveLength(1);
+});
 
 test("metrics labels, exposure and reserved scraper environment preserve workload identity", async () => {
 	let created: unknown;

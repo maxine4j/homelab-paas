@@ -18,8 +18,14 @@ import { DockerHostPathResolver } from "./docker/docker-host-path-resolver.ts";
 import { DockerLogClient } from "./docker/docker-log-client.ts";
 import { DockerLogService } from "./docker/docker-log-service.ts";
 import { DASHBOARD_DIRECTORY, DockerService } from "./docker/docker-service.ts";
+import {
+	DockerTelemetryCertificates,
+	telemetryDirectory,
+	telemetryServiceId,
+} from "./docker/docker-telemetry-certificates.ts";
 import { createDockerTelemetryListener, dockerTelemetryPort } from "./docker/docker-telemetry-listener.ts";
 import { NodeDockerTransport } from "./docker/docker-transport.ts";
+import { OpenSslTelemetryIssuer } from "./docker/openssl-telemetry-issuer.ts";
 import { ScraperNetworking } from "./docker/scraper-networking.ts";
 import { EnvoyClient } from "./envoy/envoy-client.ts";
 import { EnvoyService } from "./envoy/envoy-service.ts";
@@ -104,7 +110,6 @@ import { sleep } from "./util/sleep.ts";
 
 const SERVICE_DIRECTORY = "/var/homelab-paas";
 const STATE_DIRECTORY = "/var/homelab-paas/_paas";
-const TELEMETRY_TLS_DIRECTORY = "/etc/homelab-paas/telemetry/server";
 
 export async function start(lifecycle: Lifecycle, options: StartOptions = {}): Promise<void> {
 	const changes = new ChangeBus();
@@ -135,6 +140,30 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	const remove = async (path: string): Promise<void> => {
 		await rm(path, { force: true });
 	};
+	const telemetryCertificates = new DockerTelemetryCertificates(
+		telemetryDirectory,
+		new OpenSslTelemetryIssuer(),
+		readFile,
+		secureWrite,
+		Date.now,
+	);
+	let telemetryCredentials = await telemetryCertificates.refresh();
+	const telemetryTransport = new NodeDockerTransport(
+		{ socketPath: "/var/run/docker.sock", timeoutMs: 4_000, maxResponseBytes: 4 * 1024 * 1024 },
+		sleep,
+	);
+	const telemetry = createDockerTelemetryListener(telemetryCredentials, telemetryTransport);
+	lifecycle.registerShutdownHandler(
+		() =>
+			new Promise<void>((resolve) => {
+				telemetry.close(() => resolve());
+				telemetry.closeAllConnections();
+			}),
+	);
+	telemetry.listen(dockerTelemetryPort, "0.0.0.0");
+	await once(telemetry, "listening");
+	telemetry.on("error", (err) => logger.error({ err }, "Docker telemetry listener failed"));
+	const specification = new ResourceSpecification(() => telemetryCredentials.clientFingerprint);
 	const state = new ServiceStorage(SERVICE_DIRECTORY, staticFiles, storage);
 	const store = new ReconciliationStore(state);
 	const events = new ServiceEventStore(state);
@@ -199,13 +228,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			new SurgeDeploymentStrategy(routing, docker, networking, deploymentContainers, () => nanoid(10)),
 			...(["recreate", "surge"] as const).map(
 				(name) =>
-					new WorkerDeploymentStrategy(
-						name,
-						docker,
-						deploymentContainers,
-						() => nanoid(10),
-						new ResourceSpecification(),
-					),
+					new WorkerDeploymentStrategy(name, docker, deploymentContainers, () => nanoid(10), specification),
 			),
 		],
 		progress,
@@ -215,10 +238,10 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	const reconciler = new ReconcilerService(
 		config,
 		desiredInputs,
-		new WebResourceReconciler(routing, new ResourceSpecification(), docker, deployment, networking, probe),
+		new WebResourceReconciler(routing, specification, docker, deployment, networking, probe),
 		store,
 		Date.now,
-		new WorkerResourceReconciler(new ResourceSpecification(), docker, deployment, probe),
+		new WorkerResourceReconciler(specification, docker, deployment, probe),
 		events,
 		new EventDiagnostics(config),
 		changes,
@@ -289,7 +312,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	}
 	const inspection = new PaasUiService(
 		routing,
-		new ResourceStatusService(new ResourceSpecification(), environment, staticStore, dashboards),
+		new ResourceStatusService(specification, environment, staticStore, dashboards),
 		config,
 		git,
 		decodeDescriptor,
@@ -316,7 +339,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		desiredInputs,
 		docker,
 		docker,
-		new ResourceSpecification(),
+		specification,
 		scheduler,
 		endpoints,
 		networking,
@@ -408,34 +431,6 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			new Promise<void>((resolve, reject) => metricsServer.close((error) => (error ? reject(error) : resolve()))),
 	);
 	await once(metricsServer, "listening");
-	try {
-		const [ca, cert, key] = await Promise.all(
-			["ca.pem", "cert.pem", "key.pem"].map((name) => readFile(`${TELEMETRY_TLS_DIRECTORY}/${name}`)),
-		);
-		if (ca || cert || key) {
-			if (!ca || !cert || !key) throw new Error("Docker telemetry TLS requires ca.pem, cert.pem and key.pem");
-			const telemetryTransport = new NodeDockerTransport(
-				{
-					socketPath: "/var/run/docker.sock",
-					timeoutMs: 4_000,
-					maxResponseBytes: 4 * 1024 * 1024,
-				},
-				sleep,
-			);
-			const telemetry = createDockerTelemetryListener({ ca, cert, key }, telemetryTransport);
-			telemetry.on("error", (err) => logger.error({ err }, "Docker telemetry listener failed"));
-			telemetry.listen(dockerTelemetryPort, "0.0.0.0");
-			lifecycle.registerShutdownHandler(
-				() =>
-					new Promise<void>((resolve) => {
-						telemetry.close(() => resolve());
-						telemetry.closeAllConnections();
-					}),
-			);
-		}
-	} catch (err) {
-		logger.error({ err }, "Docker telemetry listener configuration failed");
-	}
 	if (renewal) {
 		try {
 			await withLogContext({ task: "certificate-renewal", taskId: nanoid() }, async () => {
@@ -462,6 +457,26 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	await scheduler.start();
 	let initialAuditCompleted = true;
 	const runners = [
+		new PeriodicTaskRunner({
+			lifecycle,
+			periodMs: 24 * 60 * 60 * 1000,
+			taskName: "telemetry-certificate-renewal",
+			generateTaskId: nanoid,
+			task: {
+				run: async () => {
+					const next = await telemetryCertificates.refresh();
+					const serverChanged =
+						next.ca !== telemetryCredentials.ca || next.cert !== telemetryCredentials.cert;
+					const clientChanged = next.clientFingerprint !== telemetryCredentials.clientFingerprint;
+					if (serverChanged) telemetry.setSecureContext(next);
+					telemetryCredentials = next;
+					if (clientChanged) scheduler.invalidate(telemetryServiceId);
+					if (serverChanged || clientChanged) logger.info("Docker telemetry certificates renewed");
+				},
+			},
+			pause,
+			report: (err) => logger.error({ err }, "Docker telemetry certificate renewal failed"),
+		}),
 		new PeriodicTaskRunner({
 			lifecycle,
 			periodMs: 15 * 60 * 1000,

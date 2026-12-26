@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 
+import { telemetryClientDirectory } from "../docker/docker-telemetry-certificates.ts";
 import type { DeploymentWebResource, DeploymentWorkerResource } from "./deployment/types.ts";
 import { ResourceSpecification } from "./resource-specification.ts";
 
@@ -21,6 +22,20 @@ test("metrics opt-in, endpoint and scraper role replace workloads; default paths
 });
 const web: DeploymentWebResource = { type: "web", image: "app:1", ingress: { public: true, port: 8080 } };
 const worker: DeploymentWorkerResource = { type: "worker", image: "app:1", healthcheckPort: 9090 };
+
+test("renewing the telemetry credentials replaces only workloads mounting them", () => {
+	let fingerprint = "first";
+	const managed = new ResourceSpecification(() => fingerprint);
+	const collector = {
+		...worker,
+		volumes: [{ hostPath: telemetryClientDirectory, mountPath: "/tls", readOnly: true }],
+	};
+	const first = managed.get("telegraf", collector);
+	const ordinary = managed.get("ordinary", worker);
+	fingerprint = "second";
+	expect(managed.get("telegraf", collector)).not.toBe(first);
+	expect(managed.get("ordinary", worker)).toBe(ordinary);
+});
 
 test("changing a named volume changes the workload specification", () => {
 	const original = { ...worker, volumes: [{ name: "data", mountPath: "/data" }] };

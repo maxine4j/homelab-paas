@@ -6,6 +6,7 @@ import type { IPaasConfig } from "../config/paas-config.ts";
 import { DockerClientError } from "./docker-client.ts";
 import type { IDockerClient } from "./docker-client.ts";
 import type { IHostPathResolver } from "./docker-host-path-resolver.ts";
+import { telemetryClientDirectory, telemetryResourceId, telemetryServiceId } from "./docker-telemetry-certificates.ts";
 import type { ClusterWorkload, DockerContainerDetails, DockerNetwork, Labels, ServiceContainer } from "./types.ts";
 
 /** Reserved control-plane configuration directory holding published Grafana dashboard JSON; descriptors reference it as the volume hostPath. */
@@ -263,6 +264,7 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 	async createResourceContainer(options: CreateResourceContainerOptions): Promise<string> {
 		const env = options.metricsScraper ? this.scraperEnvironment(options.env) : options.env;
 		const dashboardSource = await this.resolveDashboardSource(options.volumes);
+		const telemetrySource = await this.resolveTelemetrySource(options);
 		const volumes = options.volumes?.map(({ name, ...volume }) => {
 			const generated = posix.join(
 				"/var/homelab-paas",
@@ -272,7 +274,7 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 			);
 			return {
 				...volume,
-				hostPath: volume.hostPath === DASHBOARD_DIRECTORY ? dashboardSource! : (volume.hostPath ?? generated),
+				hostPath: this.resolveVolumePath(volume.hostPath, generated, dashboardSource, telemetrySource),
 			};
 		});
 		const ownershipGroups = new Map<string, Set<string>>();
@@ -346,6 +348,32 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 			PAAS_CLUSTER_ID: this.config.getClusterId(),
 			PAAS_METRICS_DISCOVERY_TOKEN: this.metricsDiscoveryToken,
 		};
+	}
+
+	private resolveVolumePath(
+		path: string | undefined,
+		generated: string,
+		dashboardSource: string | undefined,
+		telemetrySource: string | undefined,
+	): string {
+		if (path === DASHBOARD_DIRECTORY) return dashboardSource!;
+		if (path === telemetryClientDirectory) return telemetrySource!;
+		return path ?? generated;
+	}
+
+	private async resolveTelemetrySource(options: CreateResourceContainerOptions): Promise<string | undefined> {
+		const mounts = options.volumes?.filter(({ hostPath }) => hostPath === telemetryClientDirectory) ?? [];
+		if (!mounts.length) return undefined;
+		if (
+			options.serviceId !== telemetryServiceId
+			|| options.resourceId !== telemetryResourceId
+			|| mounts.length !== 1
+			|| mounts.at(0)?.readOnly !== true
+		)
+			throw new DockerServiceError("infrastructure");
+		const source = await this.hostPaths?.resolve(telemetryClientDirectory);
+		if (!source) throw new DockerServiceError("infrastructure");
+		return source;
 	}
 
 	/** Reserved dashboard sources must be read-only and resolve through the control-plane bind; failure rejects with an infrastructure error. */

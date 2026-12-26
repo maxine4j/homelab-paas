@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { telemetryClientDirectory } from "../docker/docker-telemetry-certificates.ts";
 import type { DockerContainerDetails, DockerNetwork } from "../docker/types.ts";
 import type { DeploymentWebResource, DeploymentWorkerResource } from "./deployment/types.ts";
 
@@ -16,6 +17,8 @@ export interface IResourceSpecification {
 }
 
 export class ResourceSpecification implements IResourceSpecification {
+	constructor(private readonly telemetryFingerprint: () => string | undefined = () => undefined) {}
+
 	matchesRuntime(
 		resourceId: string,
 		resource: DeploymentWebResource | DeploymentWorkerResource,
@@ -87,6 +90,9 @@ export class ResourceSpecification implements IResourceSpecification {
 					mountPath,
 					readOnly: readOnly ?? false,
 					selinux: "z",
+					...(hostPath === telemetryClientDirectory
+						? { telemetryFingerprint: this.telemetryFingerprint() }
+						: {}),
 					...(!readOnly && ownership !== false
 						? { ownership: ownership ? `${ownership.uid}:${ownership.gid}` : "1000:1000" }
 						: {}),

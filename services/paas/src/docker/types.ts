@@ -61,3 +61,13 @@ export interface ServiceContainer {
 	imageId: string;
 	state: string;
 }
+
+export interface TelemetryCertificatePair {
+	cert: string;
+	key: string;
+}
+
+export interface DockerTelemetryCredentials extends TelemetryCertificatePair {
+	ca: string;
+	clientFingerprint: string;
+}

@@ -32,7 +32,7 @@ FROM base AS runner
 ARG BUILD_SHA=unknown
 ENV BUILD_SHA=$BUILD_SHA
 LABEL homelab-paas.revision=$BUILD_SHA
-RUN apk add --no-cache git openssh-client
+RUN apk add --no-cache git openssh-client openssl
 ENV NODE_ENV=production
 COPY --from=installer /app/node_modules ./node_modules
 COPY --from=installer /app/services/paas/package.json services/paas/package.json

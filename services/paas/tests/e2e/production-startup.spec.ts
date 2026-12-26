@@ -10,6 +10,16 @@ test("production startup uses the isolated Envoy directory and cleans obsolete i
 	environment: env,
 }) => {
 	const [envoy] = JSON.parse(await env.docker(["inspect", (await env.compose(["ps", "-q", "envoy"])).trim()]));
+	const telemetryPaths = [
+		`${telemetryDirectory}/authority.pem`,
+		`${telemetryDirectory}/server.pem`,
+		`${telemetryClientDirectory}/ca.pem`,
+		`${telemetryClientDirectory}/identity.pem`,
+	];
+	const telemetryStat = async (format: string) =>
+		(await env.compose(["exec", "-T", "paas", "stat", "-c", format, ...telemetryPaths])).trim();
+	expect(await telemetryStat("%a")).toBe("600\n600\n600\n600");
+	const telemetryInodes = await telemetryStat("%i");
 	expect(envoy.Mounts).toHaveLength(2);
 	expect(envoy.Mounts).toEqual(
 		expect.arrayContaining([
@@ -48,6 +58,7 @@ test("production startup uses the isolated Envoy directory and cleans obsolete i
 	for (const name of ["private.state.yaml", "private.events.yaml", "routes.yaml"])
 		expect(await readFile(`${root}/_paas/${name}`)).toBeUndefined();
 	expect((await env.request(env.url("public", "/version"))).status).toBe(200);
+	expect(await telemetryStat("%i")).toBe(telemetryInodes);
 });
 
 test("Envoy admin stays private and confirms xDS across container restarts", async ({ environment: env }) => {
@@ -198,3 +209,4 @@ test("the built image's production command deploys and authorizes without test c
 		await atomicWriteFile(path, original, { mode: 0o600 });
 	}
 });
+import { telemetryClientDirectory, telemetryDirectory } from "../../src/docker/docker-telemetry-certificates.ts";

@@ -6,11 +6,11 @@ VictoriaMetrics discovers opted-in application endpoints, including Grafana and 
 
 ## Fresh-host deployment
 
-Register the service on a configured PaaS host and provision the [telemetry broker certificates](#socket-free-telegraf-rollout). The custom Grafana, VictoriaMetrics, and Telegraf images include their configuration; Grafana includes the pinned VictoriaLogs datasource plugin outside its persistent data mount and discovers dashboards published by the PaaS control plane through a read-only bind. Docker/PaaS creates persistent data directories automatically.
+Register the service on a configured PaaS host. The custom Grafana, VictoriaMetrics, and Telegraf images include their configuration. Grafana includes the pinned VictoriaLogs datasource plugin outside its persistent data mount and discovers dashboards published by the PaaS control plane through a read-only bind. Docker and PaaS create persistent data directories automatically.
 
 Grafana runs as UID 472. Its data mount declares `ownership: { uid: 472, gid: 0 }`; PaaS prepares ownership before starting Grafana. Telegraf's state directory retains root ownership; other writable data directories use default ownership. See [volume semantics](../../docs/configuration.md#volumes-and-resource-limits), including SELinux relabeling. All resources use recreate deployment to avoid concurrent access to persistent data.
 
-For the HTTP discovery cutover, deploy the control-plane image with target discovery support first. Once the upgraded control plane is healthy and the [telemetry broker certificates](#socket-free-telegraf-rollout) are in place, deploy the updated metrics descriptor and matching images. The previous scraper can continue collecting during the control-plane upgrade. Keep the existing data and state mounts and retention settings. Ownership preparation changes only the mount root. When restoring data, preserve Grafana's UID 472 ownership and writable permissions for its files and subdirectories.
+Upgrade the control-plane image before deploying the matching metrics descriptor and images. PaaS provisions the [telemetry broker certificates](../../docs/networking-and-auth.md#docker-telemetry-broker) during startup and injects the discovery token when it creates VictoriaMetrics. The Telegraf recreate rollout preserves `/var/lib/telegraf/telegraf.state`. Verify collector health and fresh stdout and stderr entries in VictoriaLogs. Ownership preparation changes only the mount root. When restoring data, preserve Grafana's UID 472 ownership and writable permissions for its files and subdirectories.
 
 VictoriaMetrics uses the private HTTP listener and standard SELinux labeling. See [SELinux settings](../../docs/configuration.md#volumes-and-resource-limits).
 
@@ -19,14 +19,6 @@ Grafana uses anonymous access with the `Admin` organization role behind private 
 Grafana stores users, dashboards, settings, and installed plugins in `/var/lib/grafana`. Existing accounts and data are retained. An existing `GF_SECURITY_ADMIN_PASSWORD` entry in the service secret file is no longer injected and may be removed.
 
 The Docker host must be able to pull the published GHCR images. CI must publish them before deployment. Make the three new GHCR packages public after their first publication for credential-free pulls from fresh hosts; this is a one-time registry setting, not host configuration. The descriptor pins the three custom images with `${COMMIT_ID:40}`, resolving to the exact source commit used to read the descriptor; see [image tag variables](../../docs/configuration.md#image-tag-variables). CI publishes matching full-commit tags; see [image publishing](../../docs/development.md#continuous-integration-and-image-publishing). Grafana does not download plugins at startup, report analytics, or check for updates.
-
-## Socket-free Telegraf rollout
-
-1. Provision a dedicated telemetry CA. Issue a server certificate with `serverAuth` and DNS SAN `control-plane.paas.internal`, and a separate Telegraf certificate with `clientAuth`. Keep the CA signing key offline from both containers. A certificate issued for client authentication by this CA grants access to host-wide container telemetry.
-2. Install `ca.pem`, `cert.pem`, and `key.pem` for the server under `/etc/homelab-paas/telemetry/server` inside the control plane. The production Compose configuration maps that directory from the same host path. For local Compose, put server files under `local/etc/telemetry/server`. Install the corresponding client files under `/etc/homelab-paas/telemetry/client` **on the Docker host**, which the descriptor mounts read-only into Telegraf. Use root ownership, directory mode `0700`, and private key mode `0600`.
-3. Upgrade and restart the control plane first, then deploy the matching published Telegraf image and descriptor. The recreate rollout retains `/var/lib/telegraf/telegraf.state`. Check collector health, the Docker dashboard, and new stdout/stderr entries in VictoriaLogs. Telegraf uses its normal SELinux confinement and the certificate bind uses the platform's normal read-only volume labeling.
-
-Replace files and restart the control plane and Telegraf to load new certificates. If rotating the CA, coordinate both trust stores with the server and client certificates.
 
 ## Register and access
 

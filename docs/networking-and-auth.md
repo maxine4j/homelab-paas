@@ -166,7 +166,11 @@ See [configuration](configuration.md) for complete platform and service examples
 
 ## Docker telemetry broker
 
-The control plane serves Telegraf over mutual TLS at `control-plane.paas.internal:9091` using its existing service-network DNS alias. Service network peers can reach the port, but the listener requires a client certificate issued by the dedicated telemetry CA. Compose publishes no host port, and Envoy configures no route to it. The listener is disabled when its TLS files are absent. Certificate and listener setup failures are logged independently of reconciliation. See the [socket-free Telegraf rollout](../services/metrics/README.md#socket-free-telegraf-rollout) for certificate placement and rotation.
+The control plane serves Telegraf over mutual TLS at `control-plane.paas.internal:9091` using its existing service-network DNS alias. Service network peers can reach the port, but the listener requires a client certificate issued by the dedicated telemetry CA. Compose publishes no host port, and Envoy configures no route to it.
+
+PaaS provisions the CA and peer identities before opening the listener and starting reconciliation. The runtime image includes the OpenSSL CLI. Provisioning requires only the existing persistent state bind. PaaS keeps the CA signing key and the broker's `serverAuth` identity in `/var/homelab-paas/_paas/telemetry/`. The broker certificate includes the DNS SAN `control-plane.paas.internal`. The `metrics/telegraf` workload mounts only the `client/` subdirectory, read-only, containing the CA certificate and its separate `clientAuth` identity. PaaS resolves this reserved bind through the control plane's actual Docker host mapping. Files use mode `0600` and directories use `0700`. Retain the state across upgrades and restarts.
+
+PaaS checks certificate lifetimes at startup and daily. It renews the ten-year CA certificate with the same signing key when 180 days remain and renews the 90-day peer certificates when 30 days remain. It publishes complete key and certificate pairs atomically, reloads the broker TLS context, and queues Telegraf for replacement through normal reconciliation when the client trust bundle changes. Telegraf reports ready after collecting its first Docker metrics. Startup fails if the credentials or listener cannot initialize. Renewal failures are logged and retried on the next check.
 
 The contract follows Telegraf 1.39.3 and its Moby client. Only unversioned `HEAD/GET /_ping` and these `GET` endpoints under `/v1.48` are accepted:
 
