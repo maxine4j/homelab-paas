@@ -97,7 +97,7 @@ import { StaticStore } from "./static/static-store.ts";
 import { ResourceStatusService } from "./status/resource-status-service.ts";
 import { FileSystemKeyValueStore } from "./store/file-system-store.ts";
 import { InternalCleanup } from "./store/internal-cleanup.ts";
-import { envoyAdminSocketPath, InternalStorage } from "./store/internal-storage.ts";
+import { envoyAdminSocketPath, InternalStorage, staticIngressSocketPath } from "./store/internal-storage.ts";
 import { ServiceStorage } from "./store/service-storage.ts";
 import { PeriodicTaskRunner } from "./task/periodic.ts";
 import type { StartOptions } from "./types.ts";
@@ -401,6 +401,16 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			),
 		).routes(),
 	);
+	const staticServer = new Koa()
+		.use(createRequestLogger())
+		.use(createStaticRouter(new StaticService(config, endpoints, staticStore)))
+		.listen(staticIngressSocketPath);
+	lifecycle.registerShutdownHandler(
+		() =>
+			new Promise<void>((resolve, reject) => staticServer.close((error) => (error ? reject(error) : resolve()))),
+	);
+	await once(staticServer, "listening");
+	await chmod(staticIngressSocketPath, 0o600);
 	const server = app.listen(8080, "0.0.0.0");
 	const live = new UiWebSocket(new UiLiveService(uiService, inspection, changes), managementOrigin, sessions, sleep);
 	live.attach(server);
@@ -412,15 +422,6 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	);
 	lifecycle.registerShutdownHandler(() => live.close());
 	await once(server, "listening");
-	const staticServer = new Koa()
-		.use(createRequestLogger())
-		.use(createStaticRouter(new StaticService(config, endpoints, staticStore)))
-		.listen(8081, "0.0.0.0");
-	lifecycle.registerShutdownHandler(
-		() =>
-			new Promise<void>((resolve, reject) => staticServer.close((error) => (error ? reject(error) : resolve()))),
-	);
-	await once(staticServer, "listening");
 	const discovery = new TargetDiscovery(docker, config.getClusterId());
 	const metricsServer = new Koa()
 		.use(createMetricsRouter(metrics).routes())

@@ -1,5 +1,6 @@
 import type { ServiceDescriptor } from "@homelab-paas/shared-contracts";
 
+import { staticIngressSocketPath } from "../../src/store/internal-storage.ts";
 import { mkdir, rm, writeFile } from "../../src/util/file.ts";
 import { parseYaml, stringifyYaml } from "../../src/util/yaml.ts";
 import { test, expect } from "../util/browser-fixtures.ts";
@@ -25,11 +26,58 @@ test("static bundles retain ingress policy, clean replacements and shared primar
 	});
 	await waitFor("static bundle ready", async () => (await env.checkpoint("public"))?.activeRevision === first);
 	const cookie = `__Secure-paas_session=${env.session()}`;
-	expect((await env.request(env.url("site.public"))).status).toBe(302);
-	expect((await env.request(env.url("public"))).status).toBe(302);
-	expect(await (await env.request(env.url("site.public"), cookie)).text()).toBe("first static bundle");
-	expect(await (await env.request(env.url("public"), cookie)).text()).toBe("first static bundle");
-	expect(await (await env.request(env.url("assets.public"))).text()).toBe("first static bundle");
+	const verifyIngress = async () => {
+		for (const host of ["site.public", "public"]) {
+			for (const session of ["", "__Secure-paas_session=invalid"])
+				expect((await env.request(env.url(host), session)).status).toBe(302);
+			const response = await env.request(env.url(host), cookie);
+			expect(response.status).toBe(200);
+			expect(await response.text()).toBe("first static bundle");
+		}
+		const response = await env.request(env.url("assets.public"));
+		expect(response.status).toBe(200);
+		expect(await response.text()).toBe("first static bundle");
+	};
+	await verifyIngress();
+	const paasId = (await env.compose(["ps", "-q", "paas"])).trim();
+	const [paas, workload] = JSON.parse(await env.docker(["inspect", paasId, ids[0]!]));
+	expect(Object.keys(paas.HostConfig.PortBindings ?? {})).toEqual([]);
+	expect(paas.Config.ExposedPorts ?? {}).not.toHaveProperty("8081/tcp");
+	expect(workload.Mounts).toEqual([]);
+	const network = Object.keys(workload.NetworkSettings.Networks).find((name) => paas.NetworkSettings.Networks[name]);
+	expect(network).toBeDefined();
+	const address = paas.NetworkSettings.Networks[network!].IPAddress;
+	expect(address).toBeTruthy();
+	await env.docker([
+		"exec",
+		ids[0]!,
+		"node",
+		"-e",
+		`const assert = require("node:assert/strict");
+		const { connect } = require("node:net");
+		const probe = (port) => new Promise((resolve, reject) => {
+			const socket = connect({ host: process.argv[1], port });
+			socket.setTimeout(2000, () => socket.destroy(new Error("TCP probe timed out")));
+			socket.once("error", reject);
+			socket.once("connect", () => { socket.end(); resolve(); });
+		});
+		(async () => {
+			await probe(8080);
+			await assert.rejects(probe(8081), { code: "ECONNREFUSED" });
+		})().catch((error) => { console.error(error); process.exitCode = 1; });`,
+		address,
+	]);
+	expect((await env.compose(["exec", "-T", "paas", "stat", "-c", "%a", staticIngressSocketPath])).trim()).toBe("600");
+	await env.compose(["restart", "envoy"]);
+	await waitFor("static ingress after Envoy restart", async () => (await env.request(env.url("assets.public"))).ok);
+	await verifyIngress();
+	await env.compose(["kill", "paas"]);
+	await env.compose(["start", "paas"]);
+	await waitFor(
+		"static ingress after abrupt PaaS restart",
+		async () => (await env.request(env.url("assets.public"))).ok,
+	);
+	await verifyIngress();
 	expect((await env.request(env.url("assets.public", "/api/ui/cluster"))).status).toBe(404);
 	expect(await (await env.request(env.url("app.public", "/version"))).json()).toEqual({ version: "v1" });
 	expect(await env.workloadIds("public")).toEqual(ids);

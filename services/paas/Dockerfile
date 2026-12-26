@@ -46,5 +46,5 @@ COPY --from=builder /app/packages/backend-infrastructure/dist packages/backend-i
 COPY --from=builder /app/services/paas/dist services/paas/dist
 COPY --from=builder /app/services/paas-ui/dist services/paas-ui/dist
 WORKDIR /app/services/paas
-EXPOSE 8080 8081
+EXPOSE 8080
 CMD ["node", "dist/main.js"]

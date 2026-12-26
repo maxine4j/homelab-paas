@@ -33,6 +33,7 @@ export class ResourceRoutingPolicy implements IResourceRoutingPolicy {
 
 	staticEndpoint(resource: StaticResource): Endpoint {
 		return {
+			// The persisted endpoint schema requires these fields. Envoy uses only the socket for static routes.
 			address: "127.0.0.1",
 			port: 8081,
 			static: true,

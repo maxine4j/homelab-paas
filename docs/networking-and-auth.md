@@ -77,9 +77,17 @@ https://{resourceId}.{serviceId}.{baseDomain}
 
 The [primary resource](configuration.md#service-descriptors), selected across web and static resources together, also receives `https://{serviceId}.{baseDomain}`. Both hostnames route to the same resource and use its authentication policy. Other resources retain independent endpoints and policies. Local deployments without TLS use the same names over HTTP; nonstandard ingress ports appear in URLs.
 
-Static routes use a DNS cluster targeting `paas:8081`, the control plane's dedicated static HTTP listener on the bootstrap network. Envoy applies the same fail-closed ingress authorization as for web routes. The static listener has no published host port, management API, health or OAuth routes. It resolves only published static resource hosts and their primary aliases. No service Docker network or workload container is created for static-only services. This listener follows the same trusted internal-network boundary as workload ports.
+### Static ingress transport
+
+Envoy applies the same fail-closed ingress authorization as for web routes. Its static upstream clusters send HTTP over `/var/homelab-paas/_paas/static-ingress/static.sock`. PaaS creates the dedicated directory with mode `0700` and binds the socket with mode `0600` before opening its health endpoint. Envoy runs as root and mounts only this socket directory for static ingress, read-only with shared SELinux relabeling (`ro,z`). Keep the directory and its parents out of workload bind mounts. The backend has no TCP listener or host port publication, so workloads on shared service bridges must reach static resources through Envoy. The socket serves only published static resource hosts and their primary aliases. Static-only services require no service Docker network or workload container.
+
+On SELinux hosts, the Compose template puts the trusted PaaS container in `spc_t:s0`. This domain retains access to the Docker daemon socket and permits confined Envoy to connect to the static listener. The shared bind label covers filesystem access and the process label covers the Unix socket peer check. Envoy and workloads retain their Docker SELinux confinement. [Container SELinux policy](https://github.com/containers/container-selinux/blob/main/container.te)
+
+PaaS replaces a socket left behind by an abrupt exit. Envoy resolves the socket path when opening upstream connections and can reconnect after PaaS restarts. Deploy the updated PaaS image with the matching Compose template and recreate both bootstrap containers. A restart alone does not apply new mounts. Expect a brief interruption while PaaS regenerates and publishes the static clusters and Envoy accepts them. Preserve the state directory and verify a signed-out public URL and a session-protected static URL after the rollout. The [production upgrade helper](../prod/upgrade.md) recreates both containers.
 
 Static serving supports GET and HEAD, preserves binary contents, assigns MIME types by extension, and serves `index.html` for `/` and directory paths ending in `/`. Missing files return 404; there is no SPA fallback, directory listing or WebSocket upgrade. Paths are decoded once and traversal, NUL bytes, backslashes and symbolic links are rejected. Responses use `Cache-Control: no-cache` and `X-Content-Type-Options: nosniff`. Static resource policy applies to every file; see [static configuration](configuration.md#static-resources).
+
+### Ingress authorization
 
 Web resources declare their application port and authentication policy:
 

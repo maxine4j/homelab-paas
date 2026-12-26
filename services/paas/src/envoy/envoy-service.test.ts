@@ -217,12 +217,16 @@ test.each([undefined, 443])(
 		});
 		const cluster = configuration?.clusters.find((cluster) => cluster.name === "service-site.demo");
 		expect(cluster).toMatchObject({
-			type: "STRICT_DNS",
+			type: "STATIC",
 			load_assignment: {
 				endpoints: [
 					{
 						lb_endpoints: [
-							{ endpoint: { address: { socket_address: { address: "paas", port_value: 8081 } } } },
+							{
+								endpoint: {
+									address: { pipe: { path: "/var/homelab-paas/_paas/static-ingress/static.sock" } },
+								},
+							},
 						],
 					},
 				],

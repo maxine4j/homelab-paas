@@ -20,11 +20,12 @@ test("production startup uses the isolated Envoy directory and cleans obsolete i
 		(await env.compose(["exec", "-T", "paas", "stat", "-c", format, ...telemetryPaths])).trim();
 	expect(await telemetryStat("%a")).toBe("600\n600\n600\n600");
 	const telemetryInodes = await telemetryStat("%i");
-	expect(envoy.Mounts).toHaveLength(2);
+	expect(envoy.Mounts).toHaveLength(3);
 	expect(envoy.Mounts).toEqual(
 		expect.arrayContaining([
 			expect.objectContaining({ Destination: "/var/homelab-paas/_paas/envoy", RW: false }),
 			expect.objectContaining({ Destination: "/var/homelab-paas/_paas/envoy-admin", RW: true }),
+			expect.objectContaining({ Destination: "/var/homelab-paas/_paas/static-ingress", RW: false }),
 		]),
 	);
 	expect(envoy.Config.Cmd).toEqual(["-c", "/var/homelab-paas/_paas/envoy/envoy.yaml"]);

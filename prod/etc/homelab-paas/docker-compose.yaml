@@ -4,9 +4,10 @@ services:
         image: ghcr.io/maxine4j/homelab-paas:replace-with-release-tag-or-commit-sha
         init: true
         restart: unless-stopped
-        # Docker socket access requires opting this trusted controller out of SELinux confinement.
+        # The trusted controller needs Docker socket access and accepts connections from confined Envoy.
         security_opt:
-            - label=disable
+            - label=type:spc_t
+            - label=level:s0
         labels:
             homelab-paas.cluster: prod
             homelab-paas.role: control-plane
@@ -41,6 +42,7 @@ services:
         volumes:
             - /var/homelab-paas/_paas/envoy:/var/homelab-paas/_paas/envoy:ro,z
             - /var/homelab-paas/_paas/envoy-admin:/var/homelab-paas/_paas/envoy-admin:rw,z
+            - /var/homelab-paas/_paas/static-ingress:/var/homelab-paas/_paas/static-ingress:ro,z
         depends_on:
             paas:
                 condition: service_healthy

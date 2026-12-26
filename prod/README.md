@@ -31,11 +31,13 @@ Prepare application bind-mount sources on the Docker host with the required owne
 
 The configuration directory is mounted writable into the control plane so [management edits](../docs/configuration.md#management-edits) can atomically replace the host configuration. The control plane writes persistent state and TLS private material under `/var/homelab-paas`; Envoy runs as root to read the restricted configuration files and bind the admin socket. Keep these directories restricted to host administrators. Docker socket access grants the control plane host-level control.
 
-The trusted control-plane container uses `security_opt: [label=disable]` so SELinux permits access to the Docker daemon socket. SELinux remains enabled on the host and confines Envoy and application containers. The socket is mounted without `z` or `Z` to preserve its host label. For an existing installation, add this security option under `services.paas` in the installed Compose file and recreate the container with `up -d`; the upgrade helper installs it automatically from the template.
+The Docker daemon socket is mounted without `z` or `Z` to preserve its host label. Use the Compose template's [SELinux settings](../docs/networking-and-auth.md#static-ingress-transport) for the trusted control-plane container.
 
 On SELinux-enforcing hosts such as Fedora CoreOS, the Compose mounts use the shared `z` label for configuration, state and Envoy's generated directory. Docker relabels these dedicated directories when creating the containers. The certificate chain and private key remain together at `/var/homelab-paas/_paas/envoy/ingress.pem` with mode `0600`; see [TLS storage](../docs/networking-and-auth.md#tls). A permission-denied error reading that file can indicate an incorrect SELinux label even when the container runs as root.
 
 Use the [Compose template](etc/homelab-paas/docker-compose.yaml) for the current mount contract. The generated Envoy directory is created by the control plane before its health check passes and Envoy starts. Filesystem migrations and legacy path fallbacks are not supported.
+
+For the static listener upgrade, follow the [socket rollout requirements](../docs/networking-and-auth.md#static-ingress-transport).
 
 ## Start and verify
 

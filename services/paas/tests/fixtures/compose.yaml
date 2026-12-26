@@ -3,7 +3,8 @@ services:
         image: ${PAAS_IMAGE:?required}
         init: true
         security_opt:
-            - label=disable
+            - label=type:spc_t
+            - label=level:s0
         labels:
             homelab-paas.cluster: ${TEST_CLUSTER:?required}
             homelab-paas.role: control-plane
@@ -39,6 +40,7 @@ services:
         volumes:
             - ${TEST_DIRECTORY}/var/_paas/envoy:/var/homelab-paas/_paas/envoy:ro,z
             - ${TEST_DIRECTORY}/var/_paas/envoy-admin:/var/homelab-paas/_paas/envoy-admin:rw,z
+            - ${TEST_DIRECTORY}/var/_paas/static-ingress:/var/homelab-paas/_paas/static-ingress:ro,z
         depends_on:
             paas:
                 condition: service_healthy

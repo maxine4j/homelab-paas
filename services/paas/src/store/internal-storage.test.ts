@@ -30,10 +30,12 @@ test("generates a private Envoy bootstrap without changing existing TLS or stati
 	await put("_paas/acme-account.pem", "account key");
 	await put("_paas/envoy/cds.yaml", "existing clusters");
 	await files.mkdir(join(root, "_paas/envoy-admin"), { mode: 0o755 });
+	await files.mkdir(join(root, "_paas/static-ingress"), { mode: 0o755 });
 	await put("_paas/envoy/envoy.yaml", "previous bootstrap");
 	await storage.initialize();
 	expect((await files.stat(join(root, "_paas/envoy/envoy.yaml"))).mode & 0o777).toBe(0o600);
 	expect((await files.stat(join(root, "_paas/envoy-admin"))).mode & 0o777).toBe(0o700);
+	expect((await files.stat(join(root, "_paas/static-ingress"))).mode & 0o777).toBe(0o700);
 	expect(await files.readFile(join(root, "demo/static/site/index.html"))).toBe("bundle");
 	expect(await files.readFile(join(root, "_paas/envoy/ingress.pem"))).toBe("certificate and key");
 	expect(await files.readFile(join(root, "_paas/acme-account.pem"))).toBe("account key");
@@ -49,6 +51,14 @@ test("generates a private Envoy bootstrap without changing existing TLS or stati
 	await put("_paas/envoy/ingress.pem", "rotated key");
 	await storage.initialize();
 	expect(await files.readFile(join(root, "_paas/envoy/ingress.pem"))).toBe("rotated key");
+});
+
+test("startup refuses to replace a non-socket at the static listener path", async () => {
+	const { root, storage, put } = await fixture();
+	const path = "_paas/static-ingress/static.sock";
+	await put(path);
+	await expect(storage.initialize()).rejects.toThrow("Cannot initialize internal platform storage");
+	expect(await files.readFile(join(root, path))).toBe("keep");
 });
 
 test("cleanup removes only recognized obsolete internal output and preserves service data and private keys", async () => {

@@ -2,6 +2,7 @@ import { isIP } from "node:net";
 
 import type { IPaasConfig } from "../config/paas-config.ts";
 import type { Endpoint } from "../reconciler/networking/types.ts";
+import { staticIngressSocketPath } from "../store/internal-storage.ts";
 import type { IEnvoyClient } from "./envoy-client.ts";
 import { EnvoyClientError } from "./types.ts";
 
@@ -42,18 +43,19 @@ export class EnvoyService implements IEnvoyService {
 				name: "paas",
 				type: "STRICT_DNS",
 				connect_timeout: "2s",
-				load_assignment: assignment("paas", "paas", 8080),
+				load_assignment: assignment("paas", socket("paas", 8080)),
 			},
 			...entries.map(([id, endpoint]) => ({
 				"@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
 				name: `service-${id}`,
-				type: endpoint.static ? "STRICT_DNS" : "STATIC",
+				type: "STATIC",
 				connect_timeout: "2s",
 				common_lb_config: { healthy_panic_threshold: { value: 0 } },
 				load_assignment: assignment(
 					`service-${id}`,
-					endpoint.static ? "paas" : endpoint.address,
-					endpoint.static ? 8081 : endpoint.port,
+					endpoint.static
+						? { pipe: { path: staticIngressSocketPath } }
+						: socket(endpoint.address, endpoint.port),
 				),
 				...(endpoint.healthcheckPath
 					? {
@@ -412,9 +414,9 @@ const hstsHeader = {
 	append_action: "OVERWRITE_IF_EXISTS_OR_ADD",
 };
 const socket = (address: string, port: number) => ({ socket_address: { address, port_value: port } });
-const assignment = (name: string, address: string, port: number) => ({
+const assignment = (name: string, address: ReturnType<typeof socket> | { pipe: { path: string } }) => ({
 	cluster_name: name,
-	endpoints: [{ lb_endpoints: [{ endpoint: { address: socket(address, port) } }] }],
+	endpoints: [{ lb_endpoints: [{ endpoint: { address } }] }],
 });
 const virtualHost = (name: string, domain: string, cluster: string) => ({
 	name,
