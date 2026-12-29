@@ -2,9 +2,70 @@ import type {
 	UiConfigUpdate,
 	UiEditableConfig,
 	UiGitRefresh,
+	UiPasskeyEligibility,
 	UiSecrets,
 	UiSecretsUpdate,
 } from "@homelab-paas/shared-contracts";
+import type { PublicKeyCredentialCreationOptionsJSON, RegistrationResponseJSON } from "@simplewebauthn/browser";
+
+const passkeyPath = "/auth/passkeys";
+
+export const fetchPasskeyEligibility = (signal: AbortSignal): Promise<UiPasskeyEligibility> =>
+	fetchUi<UiPasskeyEligibility>(passkeyPath, signal);
+
+const postPasskeyEnrollment = async (
+	action: "options" | "verify",
+	body: Record<string, never> | RegistrationResponseJSON,
+	signal: AbortSignal,
+	request: typeof fetch,
+): Promise<Response> => {
+	const response = await request(`/api/ui${passkeyPath}/${action}`, {
+		method: "POST",
+		cache: "no-store",
+		credentials: "same-origin",
+		redirect: "error",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify(body),
+		signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+	}).catch(() => {
+		throw new Error("Could not reach passkey enrollment. Check your connection and try again.");
+	});
+	if (response.ok) return response;
+	switch (response.status) {
+		case 400:
+			if (action === "verify") throw new Error("Passkey enrollment expired or could not be verified. Try again.");
+			break;
+		case 401:
+		case 403:
+			throw new Error("Sign in with GitHub again to create a passkey.");
+		case 409:
+			throw new Error("This passkey is already enrolled. Choose a different authenticator.");
+		case 429:
+			throw new Error("Too many pending passkey enrollments. Try again in a few minutes.");
+		case 503:
+			throw new Error("Passkey enrollment is unavailable. Try again.");
+	}
+	throw new Error("Could not complete passkey enrollment. Try again.");
+};
+
+export const beginPasskeyEnrollment = async (
+	signal: AbortSignal,
+	request: typeof fetch = fetch,
+): Promise<PublicKeyCredentialCreationOptionsJSON> => {
+	const response = await postPasskeyEnrollment("options", {}, signal, request);
+	return response.json().catch(() => {
+		throw new Error("Could not load passkey options. Try again.");
+	});
+};
+
+export const finishPasskeyEnrollment = async (
+	credential: RegistrationResponseJSON,
+	signal: AbortSignal,
+	request: typeof fetch = fetch,
+): Promise<void> => {
+	const response = await postPasskeyEnrollment("verify", credential, signal, request);
+	if (response.status !== 204) throw new Error("Could not confirm that the passkey was saved. Try again.");
+};
 
 /** Cancellation stops waiting; persisted manual intent may already have changed. */
 export const changeServiceLifecycle = async (

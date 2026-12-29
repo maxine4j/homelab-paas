@@ -1,16 +1,28 @@
 import Router from "@koa/router";
 
 import type { IPaasConfig } from "../../config/paas-config.ts";
+import type { Frontend } from "../../frontend/frontend-service.ts";
 import { routeBindingHeader } from "../../reconciler/networking/route-binding.ts";
 import { logger } from "../../util/logger.ts";
 import type { AuthorizationLogFields } from "../../util/types.ts";
 import type { IAuthService } from "./auth-service.ts";
 import { AuthenticationError } from "./auth-service.ts";
+import type { IPasskeyAuthentication } from "./passkey-authentication.ts";
+import { createPasskeyLoginRouter, passkeyAttemptCookie } from "./passkey-login-router.ts";
 
 const sessionCookie = "__Secure-paas_session";
 const stateCookie = "__Host-paas_oauth";
 
-export const createAuthRouter = (auth: IAuthService, config: IPaasConfig) => {
+interface AuthRouterDependencies {
+	frontend?: Frontend;
+	passkeys?: IPasskeyAuthentication;
+}
+
+export const createAuthRouter = (
+	auth: IAuthService,
+	config: IPaasConfig,
+	dependencies?: AuthRouterDependencies,
+): Router => {
 	const routing = () => {
 		const { baseDomain, httpsPort } = config.getIngressConfig();
 		const authority = (host: string) => `${host}${httpsPort === 443 ? "" : `:${httpsPort}`}`;
@@ -38,7 +50,7 @@ export const createAuthRouter = (auth: IAuthService, config: IPaasConfig) => {
 		return matches.length === 1 ? matches.at(0)?.slice(name.length + 1) : undefined;
 	};
 	const validTarget = (value: unknown): string | undefined => {
-		const { managementAuthority } = routing();
+		const { authAuthority, managementAuthority } = routing();
 
 		if (typeof value !== "string") return undefined;
 		try {
@@ -46,6 +58,7 @@ export const createAuthRouter = (auth: IAuthService, config: IPaasConfig) => {
 			return url.protocol === "https:"
 				&& !url.username
 				&& !url.password
+				&& url.host !== authAuthority
 				&& (routeIdentity(url.host) !== undefined || url.host === managementAuthority)
 				? url.href
 				: undefined;
@@ -53,7 +66,16 @@ export const createAuthRouter = (auth: IAuthService, config: IPaasConfig) => {
 			return undefined;
 		}
 	};
+	const sessionHeader = (session: string) =>
+		`${sessionCookie}=${session}; Domain=${config.getIngressConfig().baseDomain}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${config.getAuthConfig()!.session.ttlSeconds}`;
+	const passkeyLogin = createPasskeyLoginRouter(
+		dependencies?.passkeys,
+		() => routing().authAuthority,
+		validTarget,
+		sessionHeader,
+	);
 	return new Router()
+		.use(passkeyLogin.routes())
 		.all(/^\/auth\/check(?:\/.*)?$/, async (ctx) => {
 			const { authAuthority, managementAuthority } = routing();
 
@@ -90,7 +112,7 @@ export const createAuthRouter = (auth: IAuthService, config: IPaasConfig) => {
 						return;
 					}
 					ctx.redirect(
-						`https://${authAuthority}/oauth/github/login?redirect_uri=${encodeURIComponent(`https://${ctx.get("host")}${path}`)}`,
+						`https://${authAuthority}/auth/login?redirect_uri=${encodeURIComponent(`https://${ctx.get("host")}${path}`)}`,
 					);
 					return;
 				}
@@ -99,7 +121,12 @@ export const createAuthRouter = (auth: IAuthService, config: IPaasConfig) => {
 					management
 						? ctx.get("cookie")
 						: cookieParts(ctx.get("cookie"))
-								.filter((part) => ![sessionCookie, stateCookie].includes(part.split("=").at(0) ?? ""))
+								.filter(
+									(part) =>
+										![sessionCookie, stateCookie, passkeyAttemptCookie].includes(
+											part.split("=").at(0)?.trim() ?? "",
+										),
+								)
 								.join("; "),
 				);
 				if (typeof decision === "object") {
@@ -115,6 +142,35 @@ export const createAuthRouter = (auth: IAuthService, config: IPaasConfig) => {
 			} catch (err) {
 				fields.authReason = "authorization-error";
 				logger.error({ err }, "Authorization check failed");
+				ctx.status = 503;
+			}
+		})
+		.get(/^\/auth\/login$/, async (ctx) => {
+			ctx.set("Cache-Control", "no-store");
+			ctx.set("Referrer-Policy", "no-referrer");
+			ctx.set("Content-Security-Policy", "frame-ancestors 'none'");
+			if (ctx.get("host") !== routing().authAuthority) {
+				ctx.status = 404;
+				return;
+			}
+			const target = validTarget(ctx.query["redirect_uri"]);
+			if (!target) {
+				ctx.status = 400;
+				return;
+			}
+			try {
+				const page = await dependencies?.frontend?.resolve("/login.html");
+				if (page?.kind !== "file" || page.path !== "login.html") {
+					ctx.status = 503;
+					return;
+				}
+				ctx.type = "html";
+				const githubLoginUrl = `/oauth/github/login?redirect_uri=${encodeURIComponent(target)}`;
+				ctx.body = Buffer.from(page.content)
+					.toString("utf8")
+					.replace('href="__PAAS_GITHUB_LOGIN_URL__"', `href="${githubLoginUrl}"`);
+			} catch (err) {
+				logger.error({ err }, "Login page is unavailable");
 				ctx.status = 503;
 			}
 		})
@@ -158,10 +214,7 @@ export const createAuthRouter = (auth: IAuthService, config: IPaasConfig) => {
 					ctx.status = 400;
 					return;
 				}
-				ctx.append(
-					"Set-Cookie",
-					`${sessionCookie}=${result.session}; Domain=${config.getIngressConfig().baseDomain}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${config.getAuthConfig()!.session.ttlSeconds}`,
-				);
+				ctx.append("Set-Cookie", sessionHeader(result.session));
 				ctx.redirect(target);
 			} catch (error) {
 				logger.error({ err: error }, "OAuth callback failed");

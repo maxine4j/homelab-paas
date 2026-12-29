@@ -27,7 +27,9 @@ type ViewResult<T> = ApiResult<T> & { refresh(): void };
 export const viewPaths = (route: Route): { snapshot?: string; events?: string } => ({
 	snapshot:
 		route.page === "cluster"
-			? "/cluster"
+			? route.tab === "auth"
+				? undefined
+				: "/cluster"
 			: route.page === "services"
 				? "/services"
 				: route.page === "service" || route.page === "events" || route.page === "secrets"
@@ -250,13 +252,15 @@ export const AppView = ({
 				</main>
 				<footer>
 					<span title={buildSha}>Build {buildSha.slice(0, 7)}</span>
-					<span aria-live='polite'>
-						{import.meta.env.MODE === "mock"
-							? "Mock snapshots"
-							: snapshot.connected || events.connected
-								? "Live · connected"
-								: "Live · reconnecting…"}
-					</span>
+					{!(route.page === "cluster" && route.tab === "auth") && (
+						<span aria-live='polite'>
+							{import.meta.env.MODE === "mock"
+								? "Mock snapshots"
+								: snapshot.connected || events.connected
+									? "Live · connected"
+									: "Live · reconnecting…"}
+						</span>
+					)}
 				</footer>
 			</div>
 		</div>

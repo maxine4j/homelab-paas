@@ -3,7 +3,16 @@ import type { IEndpointsStore } from "../../reconciler/networking/endpoints-stor
 import { boundEndpoint } from "../../reconciler/networking/route-binding.ts";
 import type { IJwtClient } from "./jwt-client.ts";
 import type { Oauth2Provider } from "./oauth-provider/types.ts";
-import type { AuthedUserDetails, AuthorizationDecision, Login, LoginResult } from "./types.ts";
+import type {
+	AuthedUserDetails,
+	AuthorizationDecision,
+	EnrollmentSession,
+	Login,
+	LoginResult,
+	SessionClaims,
+	SessionProvider,
+} from "./types.ts";
+
 export interface IAuthService {
 	/** Returns identity only for authenticated private routes; public routes return allowed without identity.
 	 * Requires the active route binding and checks it against the desired policy before validating a session.
@@ -14,12 +23,19 @@ export interface IAuthService {
 	completeLogin(code: string, state: string, nonce: string | undefined): Promise<LoginResult>;
 	verifyAuthCookie(token: string | undefined): AuthedUserDetails | undefined;
 }
-export class AuthService implements IAuthService {
+export interface IPasskeySessionService {
+	/** Returns the current allowlisted GitHub OAuth identity and its signed session ID. */
+	verifyEnrollmentSession(token: string | undefined): EnrollmentSession | undefined;
+	/** Issues a session for a verified stored credential owner. Throws AuthenticationError on failure. */
+	issuePasskeySession(githubUsername: string): string;
+}
+
+export class AuthService implements IAuthService, IPasskeySessionService {
 	constructor(
 		private readonly provider: Oauth2Provider,
 		private readonly tokens: IJwtClient,
 		private readonly config: IPaasConfig,
-		private readonly generateNonce: () => string,
+		private readonly generateRandomId: () => string,
 		private readonly endpoints: IEndpointsStore,
 	) {}
 	async authorize(serviceId: string, token: string | undefined, binding: string): Promise<AuthorizationDecision> {
@@ -29,7 +45,7 @@ export class AuthService implements IAuthService {
 		return endpoint.public === true ? "allowed" : (this.verifyAuthCookie(token) ?? "login");
 	}
 	beginLogin(redirectUri: string): Login {
-		const nonce = this.generateNonce();
+		const nonce = this.generateRandomId();
 		const state = this.tokens.issue({ redirectUri, nonce }, "state");
 		return { url: this.provider.getLoginUrl(state, this.callbackUrl()), state, nonce };
 	}
@@ -39,26 +55,44 @@ export class AuthService implements IAuthService {
 			if (!code || !nonce || claims?.nonce !== nonce || !claims.redirectUri) throw new Error();
 			const accessToken = await this.provider.fetchAccessToken(code, this.callbackUrl());
 			const user = await this.provider.fetchUserDetails(accessToken);
-			if (!this.isAllowed(user.userId)) throw new Error();
-			return { session: this.tokens.issue(user, "session"), redirectUri: claims.redirectUri };
+			return { session: this.issueSession(user, "github"), redirectUri: claims.redirectUri };
 		} catch (cause) {
 			throw new AuthenticationError({ cause });
 		}
 	}
 	verifyAuthCookie(token: string | undefined): AuthedUserDetails | undefined {
+		const claims = this.verifyAllowedSession(token);
+		if (!claims) return undefined;
+		return {
+			userId: claims.userId,
+			...(claims.email ? { email: claims.email } : {}),
+			...(claims.name ? { name: claims.name } : {}),
+		};
+	}
+	verifyEnrollmentSession(token: string | undefined): EnrollmentSession | undefined {
+		const claims = this.verifyAllowedSession(token);
+		if (claims?.provider !== "github" || !claims.sessionId) return undefined;
+		return { userId: claims.userId, sessionId: claims.sessionId };
+	}
+	issuePasskeySession(githubUsername: string): string {
+		try {
+			return this.issueSession({ userId: githubUsername }, "passkey");
+		} catch (cause) {
+			throw new AuthenticationError({ cause });
+		}
+	}
+	private issueSession(user: AuthedUserDetails, provider: SessionProvider): string {
+		if (!this.isAllowed(user.userId)) throw new Error();
+		return this.tokens.issue({ ...user, provider, sessionId: this.generateRandomId() }, "session");
+	}
+	private verifyAllowedSession(token: string | undefined): SessionClaims | undefined {
 		const claims = this.tokens.verify(token, "session");
-		return claims?.userId && this.isAllowed(claims.userId)
-			? {
-					userId: claims.userId,
-					...(claims.email ? { email: claims.email } : {}),
-					...(claims.name ? { name: claims.name } : {}),
-				}
-			: undefined;
+		if (!claims?.userId || !this.isAllowed(claims.userId)) return undefined;
+		return { ...claims, userId: claims.userId };
 	}
 	private isAllowed(userId: string): boolean {
-		return this.config
-			.getAuthConfig()!
-			.github.allowedUsers.some((allowed) => allowed.toLowerCase() === userId.toLowerCase());
+		const allowedUsers = this.config.getAuthConfig()?.github.allowedUsers;
+		return allowedUsers?.some((allowed) => allowed.toLowerCase() === userId.toLowerCase()) ?? false;
 	}
 	private callbackUrl(): string {
 		const { baseDomain, httpsPort } = this.config.getIngressConfig();

@@ -24,6 +24,11 @@ export interface UiCluster extends UiEditableConfig {
 	clusterId: string;
 }
 
+export type UiPasskeyEligibility =
+	| { state: "ready" }
+	| { state: "github-required"; githubLoginUrl: string }
+	| { state: "unavailable" };
+
 export interface UiServiceSummary {
 	serviceId: string;
 	description?: string;

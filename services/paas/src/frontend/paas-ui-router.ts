@@ -16,6 +16,11 @@ import {
 } from "../reconciler/reconciler-service.ts";
 import { logger } from "../util/logger.ts";
 import { PaasUiError, type IPaasUiService } from "./paas-ui-service.ts";
+import {
+	createPasskeyEnrollmentRouter,
+	readManagementSessionCookie,
+	type PasskeyEnrollmentDependencies,
+} from "./passkey-enrollment-router.ts";
 
 export interface UiSessionVerifier {
 	verifyAuthCookie(token: string | undefined): AuthedUserDetails | undefined;
@@ -39,17 +44,13 @@ export const createPaasUiRouter = (
 	redeploy?: IServiceRedeployer,
 	secrets?: IServiceSecrets,
 	lifecycle?: IServiceLifecycle,
+	passkeys?: PasskeyEnrollmentDependencies,
 ): Router => {
 	const router = new Router({ prefix: "/api/ui" });
 	router.use(async (context, next) => {
 		context.set("cache-control", "no-store");
 		try {
-			const cookies = context
-				.get("cookie")
-				.split(";")
-				.map((part) => part.trim())
-				.filter((part) => part.startsWith("__Secure-paas_session="));
-			const token = cookies.length === 1 ? context.cookies.get("__Secure-paas_session") : undefined;
+			const token = readManagementSessionCookie(context);
 			if (sessions && !sessions.verifyAuthCookie(token)) {
 				context.status = 401;
 				context.body = { message: "A platform session is required" };
@@ -98,6 +99,7 @@ export const createPaasUiRouter = (
 			};
 		}
 	});
+	router.use(createPasskeyEnrollmentRouter(managementOrigin, passkeys).routes());
 	for (const action of ["pause", "resume"] as const) {
 		router.post(`/services/:serviceId/${action}`, async (context) => {
 			if (

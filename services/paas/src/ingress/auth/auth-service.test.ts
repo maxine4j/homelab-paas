@@ -5,8 +5,6 @@ import { testConfig } from "../../util/test/config.ts";
 import { AuthService } from "./auth-service.ts";
 import { JwtClient } from "./jwt-client.ts";
 
-const session = { issuer: "paas", audience: "paas", signingKey: "a".repeat(32), ttlSeconds: 3600 };
-
 test("retains identity only for authenticated private workloads", async () => {
 	const f = fixture();
 	const user = { userId: "alice", email: "alice@example.test", name: "Alice Smith" };
@@ -42,10 +40,9 @@ test("denies an alias check from an old listener after desired primary policy ch
 });
 const fixture = (httpsPort = 443, baseDomain = "example.test") => {
 	let now = 1_800_000_000_000;
-	const tokens = new JwtClient(
-		testConfig({ auth: { ...testConfig().getAuthConfig()!, session: session } }),
-		() => now,
-	);
+	const config = testConfig({ ingress: { httpPort: 80, baseDomain, httpsPort } });
+	const tokens = new JwtClient(config, () => now);
+	let nextId = 0;
 	const provider = {
 		getLoginUrl: vi.fn((state: string) => `https://github.com/login?state=${state}`),
 		fetchAccessToken: vi.fn(async () => "access"),
@@ -59,16 +56,12 @@ const fixture = (httpsPort = 443, baseDomain = "example.test") => {
 		service: new AuthService(
 			provider,
 			tokens,
-			testConfig({
-				auth: {
-					...testConfig().getAuthConfig()!,
-					github: { ...testConfig().getAuthConfig()!.github, allowedUsers: ["Alice"] },
-				},
-				ingress: { httpPort: 80, ...{ baseDomain, httpsPort } },
-			}),
-			() => "random-nonce",
+			config,
+			() => (nextId++ === 0 ? "random-nonce" : `random-id-${nextId}`),
 			{ getAll, set: vi.fn() },
 		),
+		tokens,
+		config,
 		provider,
 		getAll,
 		advance: (ms: number) => {
@@ -84,10 +77,57 @@ test("binds login state to the browser and return target before issuing an allow
 	const result = await f.service.completeLogin("code", login.state, "random-nonce");
 	expect(result.redirectUri).toBe("https://demo.example.test/a?b=c");
 	expect(f.service.verifyAuthCookie(result.session)).toEqual({ userId: "alice" });
+	expect(f.service.verifyEnrollmentSession(result.session)).toEqual({ userId: "alice", sessionId: "random-id-2" });
 	expect(f.provider.fetchAccessToken).toHaveBeenCalledWith("code", "https://auth.example.test/auth/callback");
 	expect(f.provider.fetchUserDetails).toHaveBeenCalledWith("access");
 	f.advance(3600_000);
 	expect(f.service.verifyAuthCookie(result.session)).toBeUndefined();
+	expect(f.service.verifyEnrollmentSession(result.session)).toBeUndefined();
+});
+
+test("issues passkey sessions with distinct IDs and authorizes workloads without querying GitHub", async () => {
+	const f = fixture();
+	const first = f.service.issuePasskeySession("ALICE");
+	const second = f.service.issuePasskeySession("ALICE");
+	expect(f.tokens.verify(first, "session")).toEqual({
+		userId: "ALICE",
+		provider: "passkey",
+		sessionId: "random-nonce",
+	});
+	expect(f.tokens.verify(second, "session")).toEqual({
+		userId: "ALICE",
+		provider: "passkey",
+		sessionId: "random-id-2",
+	});
+	expect(await f.service.authorize("private", first, "private;v1-private")).toEqual({ userId: "ALICE" });
+	expect(f.service.verifyEnrollmentSession(first)).toBeUndefined();
+	expect(f.provider.fetchAccessToken).not.toHaveBeenCalled();
+	expect(f.provider.fetchUserDetails).not.toHaveBeenCalled();
+});
+
+test("checks the current allowlist for issuance, existing sessions and enrollment", async () => {
+	const f = fixture();
+	const login = f.service.beginLogin("https://demo.example.test/");
+	const github = await f.service.completeLogin("code", login.state, "random-nonce");
+	const passkey = f.service.issuePasskeySession("alice");
+	expect(f.tokens.verify(passkey, "session")?.sessionId).not.toBe(
+		f.tokens.verify(github.session, "session")?.sessionId,
+	);
+	f.config.getAuthConfig()!.github.allowedUsers.splice(0);
+	await expect(f.service.completeLogin("code", login.state, "random-nonce")).rejects.toThrow("Authentication failed");
+	expect(() => f.service.issuePasskeySession("alice")).toThrow("Authentication failed");
+	expect(f.service.verifyEnrollmentSession(github.session)).toBeUndefined();
+	expect(f.service.verifyAuthCookie(github.session)).toBeUndefined();
+	expect(f.service.verifyAuthCookie(passkey)).toBeUndefined();
+});
+
+test("requires both GitHub provenance and a session ID for enrollment", () => {
+	const f = fixture();
+	for (const provenance of [{}, { provider: "github" as const }, { sessionId: "session-1" }]) {
+		const token = f.tokens.issue({ userId: "alice", ...provenance }, "session");
+		expect(f.service.verifyAuthCookie(token)).toEqual({ userId: "alice" });
+		expect(f.service.verifyEnrollmentSession(token)).toBeUndefined();
+	}
 });
 
 test.each([443, 8443])(

@@ -2,6 +2,24 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { App, AppView, viewPaths } from "./app.tsx";
+import { parseRoute } from "./hooks/use-route.ts";
+
+test("direct navigation to Cluster Auth renders independently of the configuration snapshot", () => {
+	const route = parseRoute("#/cluster/auth");
+	expect(route).toEqual({ page: "cluster", tab: "auth" });
+	expect(viewPaths(route).snapshot).toBeUndefined();
+	const html = renderToStaticMarkup(
+		<AppView
+			route={route}
+			snapshot={{ error: "Config unavailable", refresh: () => {} }}
+			events={{ refresh: () => {} }}
+			logs={{}}
+		/>,
+	);
+	expect(html).toContain('href="#/cluster/auth" aria-current="page"');
+	expect(html).toContain("Loading passkey settings");
+	expect(html).not.toContain("Config unavailable");
+});
 
 test("paused service snapshots offer Resume beside Refresh and Redeploy", () => {
 	const html = renderToStaticMarkup(

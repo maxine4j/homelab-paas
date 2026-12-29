@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<title>Sign in · Homelab PaaS</title>
+		<style>
+			:root {
+				color-scheme: dark;
+				font-family: system-ui, sans-serif;
+				background: #0d1015;
+				color: #e3e8ee;
+			}
+			body {
+				display: grid;
+				place-items: center;
+				min-height: 100svh;
+				margin: 0;
+			}
+			main {
+				box-sizing: border-box;
+				width: min(24rem, calc(100% - 2rem));
+				padding: 1.5rem;
+				border: 1px solid #282e38;
+				border-radius: 10px;
+				background: #131820;
+			}
+			h1 {
+				margin: 0 0 1.25rem;
+				font-size: 1.5rem;
+			}
+			nav {
+				display: grid;
+				gap: 0.75rem;
+			}
+			button,
+			a {
+				display: block;
+				padding: 0.7rem;
+				border: 1px solid #596778;
+				border-radius: 6px;
+				background: #202834;
+				color: inherit;
+				font: inherit;
+				text-align: center;
+				text-decoration: none;
+			}
+			button:enabled,
+			a[href] {
+				cursor: pointer;
+			}
+			button:disabled {
+				opacity: 0.65;
+			}
+			p {
+				margin: 1rem 0 0;
+			}
+			p:empty {
+				margin: 0;
+			}
+		</style>
+	</head>
+	<body>
+		<main>
+			<h1>Sign in to Homelab PaaS</h1>
+			<nav aria-label="Sign-in options">
+				<a id="github-login" href="__PAAS_GITHUB_LOGIN_URL__">Continue with GitHub</a>
+				<button id="passkey-login" type="button" disabled>Sign in with a passkey</button>
+			</nav>
+			<p id="login-status" role="status"></p>
+			<noscript><p>Enable JavaScript to sign in with a passkey.</p></noscript>
+		</main>
+		<script type="module" src="/src/login.ts"></script>
+	</body>
+</html>

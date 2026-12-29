@@ -39,6 +39,7 @@ import { ManagementRefreshService } from "./frontend/management-refresh-service.
 import { ManagementStateTask } from "./frontend/management-state-task.ts";
 import { createPaasUiRouter } from "./frontend/paas-ui-router.ts";
 import { PaasUiService, type IPaasUiService } from "./frontend/paas-ui-service.ts";
+import type { PasskeyEnrollmentDependencies } from "./frontend/passkey-enrollment-router.ts";
 import { UiLiveService } from "./frontend/ui-live-service.ts";
 import { UiWebSocket } from "./frontend/ui-websocket.ts";
 import { GitClient } from "./git/git-client.ts";
@@ -52,6 +53,12 @@ import { createAuthRouter } from "./ingress/auth/auth-router.ts";
 import { AuthService } from "./ingress/auth/auth-service.ts";
 import { JwtClient } from "./ingress/auth/jwt-client.ts";
 import { GitHubOauth2Provider } from "./ingress/auth/oauth-provider/github.ts";
+import { PasskeyAttempts } from "./ingress/auth/passkey-attempts.ts";
+import { PasskeyAuthentication, type IPasskeyAuthentication } from "./ingress/auth/passkey-authentication.ts";
+import { PasskeyLoginRateLimit } from "./ingress/auth/passkey-login-rate-limit.ts";
+import { PasskeyRegistration } from "./ingress/auth/passkey-registration.ts";
+import { PasskeyStore } from "./ingress/auth/passkey-store.ts";
+import { PasskeyWebAuthn } from "./ingress/auth/passkey-webauthn.ts";
 import { AcmeAccountStore } from "./ingress/tls/acme-account-store.ts";
 import { AcmeClient } from "./ingress/tls/acme-client.ts";
 import { TlsCertProvisionService } from "./ingress/tls/cert-provision-service.ts";
@@ -289,26 +296,77 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		})
 		.use(createHealthCheckRouter().routes());
 	app.on("error", (err) => logger.error({ err }, "HTTP request failed"));
+	const frontend = new FrontendService(
+		new DirectoryUiFiles(fileURLToPath(new URL("../../paas-ui/dist", import.meta.url)), lstat, readFileBytes),
+	);
+	const managementOrigin = (): string => {
+		const { baseDomain, httpPort, httpsPort } = config.getIngressConfig();
+		const port = httpsPort ?? httpPort;
+		return `${httpsPort ? "https" : "http"}://${baseDomain}${port === (httpsPort ? 443 : 80) ? "" : `:${port}`}`;
+	};
 	const certificates = new FileCertificateStore(`${STATE_DIRECTORY}/envoy`, readFile, secureWrite);
 	let renewal: TlsCertRenewalTask | undefined;
 	let sessions: AuthService | undefined;
+	let passkeyEnrollment: PasskeyEnrollmentDependencies | undefined;
+	let authAuthority: (() => string) | undefined;
 	if (config.getAuthConfig() && config.getTlsConfig()) {
+		const nonce = () => randomBytes(32).toString("base64url");
 		const auth = new AuthService(
 			new GitHubOauth2Provider(config, fetch, options.githubEndpoints),
 			new JwtClient(config, Date.now),
 			config,
-			() => randomBytes(32).toString("base64url"),
+			nonce,
 			endpoints,
 		);
 		sessions = auth;
-		const authRoutes = createAuthRouter(auth, config).routes();
-		app.use((ctx, next) =>
-			ctx.path === "/oauth/github/login" || ctx.path === "/auth/callback" ? authRoutes(ctx, next) : next(),
+		const { baseDomain, httpsPort } = config.getIngressConfig();
+		const authority = `auth.${baseDomain}${httpsPort === 443 ? "" : `:${httpsPort}`}`;
+		authAuthority = () => authority;
+		const passkeyStore = new PasskeyStore(`${STATE_DIRECTORY}/auth/passkeys.sqlite`);
+		const credentials = await passkeyStore.initialize().then(
+			() => passkeyStore,
+			(err: unknown) => {
+				logger.error({ err }, "Could not initialize passkey storage");
+				return undefined;
+			},
 		);
+		let passkeys: IPasskeyAuthentication | undefined;
+		if (credentials) {
+			lifecycle.registerShutdownHandler(() => credentials.close());
+			const webauthn = new PasskeyWebAuthn();
+			passkeyEnrollment = {
+				sessions: auth,
+				registration: new PasskeyRegistration(
+					{ rpId: baseDomain, origin: managementOrigin() },
+					auth,
+					credentials,
+					webauthn,
+					new PasskeyAttempts(Date.now),
+				),
+			};
+			passkeys = new PasskeyAuthentication(
+				{ rpId: baseDomain, origin: `https://${authority}` },
+				auth,
+				credentials,
+				webauthn,
+				new PasskeyAttempts(Date.now),
+				new PasskeyLoginRateLimit(Date.now),
+				nonce,
+			);
+		}
+		const publicAuthRoutes = createAuthRouter(auth, config, { frontend, passkeys }).routes();
+		const publicAuthPaths = new Set([
+			"/auth/login",
+			"/oauth/github/login",
+			"/auth/callback",
+			"/auth/passkey/options",
+			"/auth/passkey/verify",
+		]);
+		app.use((ctx, next) => (publicAuthPaths.has(ctx.path) ? publicAuthRoutes(ctx, next) : next()));
 		const authServer = new Koa()
 			.use(createMetricsMiddleware(metrics, Date.now))
 			.use(createRequestLogger())
-			.use(authRoutes)
+			.use(createAuthRouter(auth, config).routes())
 			.listen(ingressAuthSocketPath);
 		lifecycle.registerShutdownHandler(
 			() =>
@@ -399,11 +457,6 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	await watcher.start();
 	const gitRefreshService = new GitRefreshService(config, git, scheduler, changes);
 	const gitRefresh = new ManagementRefreshService(gitRefreshService, managementState, audit, scheduler, scheduler);
-	const managementOrigin = (): string => {
-		const { baseDomain, httpPort, httpsPort } = config.getIngressConfig();
-		const port = httpsPort ?? httpPort;
-		return `${httpsPort ? "https" : "http"}://${baseDomain}${port === (httpsPort ? 443 : 80) ? "" : `:${port}`}`;
-	};
 	const secretDirectory = "/etc/homelab-paas/env";
 	const writeSecrets: FileWriter = async (path, content) => {
 		await mkdir(secretDirectory, { recursive: true, mode: 0o700 });
@@ -417,19 +470,18 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		new SecretStore(secretDirectory, readFile, writeSecrets),
 		changes,
 	);
-	const ui = createPaasUiRouter(uiService, gitRefresh, sessions, managementOrigin, scheduler, secrets, gitRefresh);
-	app.use(ui.routes()).use(ui.allowedMethods());
-	app.use(
-		createFrontendRouter(
-			new FrontendService(
-				new DirectoryUiFiles(
-					fileURLToPath(new URL("../../paas-ui/dist", import.meta.url)),
-					lstat,
-					readFileBytes,
-				),
-			),
-		).routes(),
+	const ui = createPaasUiRouter(
+		uiService,
+		gitRefresh,
+		sessions,
+		managementOrigin,
+		scheduler,
+		secrets,
+		gitRefresh,
+		passkeyEnrollment,
 	);
+	app.use(ui.routes()).use(ui.allowedMethods());
+	app.use(createFrontendRouter(frontend, authAuthority).routes());
 	const staticServer = new Koa()
 		.use(createRequestLogger())
 		.use(createStaticRouter(new StaticService(config, endpoints, staticStore)))

@@ -3,6 +3,8 @@ import { request as httpRequest } from "node:http";
 import Koa from "koa";
 import { expect, test, vi } from "vitest";
 
+import { createFrontendRouter } from "../../frontend/frontend-router.ts";
+import { FrontendService } from "../../frontend/frontend-service.ts";
 import { createLogger, createRequestLogger } from "../../util/logger.ts";
 import { testConfig } from "../../util/test/config.ts";
 import { captureLogs } from "../../util/test/logs.ts";
@@ -238,7 +240,7 @@ test("maps Envoy checks, strips platform cookies, redirects private requests and
 			requestWithHost(`${api.origin}/auth/check/a?b=c`, { host, cookie });
 		const publicResponse = await check(
 			"public.example.test",
-			"app=keep; __Secure-paas_session=SECRET; __Host-paas_oauth=nonce",
+			"app=keep; __Secure-paas_session=SECRET; __Host-paas_oauth=nonce; __Host-paas_passkey=attempt",
 		);
 		expect(publicResponse.status).toBe(200);
 		expect(publicResponse.headers.get("cookie")).toBe("app=keep");
@@ -247,6 +249,7 @@ test("maps Envoy checks, strips platform cookies, redirects private requests and
 		expect(privateResponse.headers.get("cookie")).toBe("");
 		const denied = await check("private.example.test", "");
 		expect(denied.status).toBe(302);
+		expect(new URL(denied.headers.get("location")!).pathname).toBe("/auth/login");
 		expect(new URL(denied.headers.get("location")!).searchParams.get("redirect_uri")).toBe(
 			"https://private.example.test/a?b=c",
 		);
@@ -260,6 +263,87 @@ test("maps Envoy checks, strips platform cookies, redirects private requests and
 		capture.restore();
 	}
 	expect(JSON.parse(capture.lines.at(0)!).err.message).toBe("SECRET");
+});
+
+test("serves the chooser only for validated HTTPS destinations and limits the auth host to built assets", async () => {
+	const frontend = new FrontendService({
+		async inspect(path) {
+			return ["login.html", "assets/login.js", "index.html"].includes(path) ? "file" : "missing";
+		},
+		async read(path) {
+			if (path === "login.html") {
+				return Buffer.from('<a id="github-login" href="__PAAS_GITHUB_LOGIN_URL__">Continue with GitHub</a>');
+			}
+			return Buffer.from(path);
+		},
+	});
+	const auth: IAuthService = {
+		authorize: vi.fn(),
+		verifyAuthCookie: vi.fn(),
+		beginLogin: vi.fn(() => ({ url: "http://mock-github.test/authorize", state: "state", nonce: "nonce" })),
+		completeLogin: vi.fn(),
+	};
+	const config = testConfig({
+		ingress: { httpPort: 80, baseDomain: "example.test", httpsPort: 8443 },
+		services: { demo: { remote: "local", descriptorPath: "/repo/demo.yaml" } },
+	});
+	const api = await startTestApi(
+		new Koa()
+			.use(createAuthRouter(auth, config, { frontend }).routes())
+			.use(createFrontendRouter(frontend, () => "auth.example.test:8443").routes()),
+	);
+	try {
+		const request = (path: string, host = "auth.example.test:8443") =>
+			requestWithHost(`${api.origin}${path}`, { host });
+		const chooser = (target: string, host?: string) =>
+			request(`/auth/login?redirect_uri=${encodeURIComponent(target)}`, host);
+		for (const target of [
+			"https://example.test:8443/#/cluster/auth",
+			'https://app.demo.example.test:8443/café?b=c&d="test"',
+			`https://example.test:8443/${"x".repeat(4096)}`,
+		]) {
+			const response = await chooser(target);
+			expect(response.status).toBe(200);
+			const href = (await response.text()).match(/id="github-login" href="([^"]+)"/)?.at(1);
+			expect(href).toMatch(/^\/oauth\/github\/login\?/);
+			const oauth = await request(href!);
+			expect(oauth.status).toBe(302);
+			expect(oauth.headers.get("location")).toBe("http://mock-github.test/authorize");
+			expect(auth.beginLogin).toHaveBeenLastCalledWith(new URL(target).href);
+			expect(response.headers.get("cache-control")).toBe("no-store");
+			expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+			expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+		}
+		for (const target of [
+			"https://example.test/",
+			"http://example.test:8443/",
+			"https://auth.example.test:8443/",
+			"https://unknown.example.test:8443/",
+			"https://user@example.test:8443/",
+		]) {
+			expect((await chooser(target)).status).toBe(400);
+		}
+		expect((await chooser("https://example.test:8443/", "auth.example.test")).status).toBe(404);
+		expect((await chooser("https://example.test:8443/", "example.test:8443")).status).toBe(404);
+		for (const path of [
+			"/",
+			"/services/demo",
+			"/index.html",
+			"/login.html",
+			"/api/ui/cluster",
+			"/auth/login/",
+			"/assets/missing.js",
+			"/assets/%2e%2e/index.html",
+		]) {
+			expect((await request(path)).status, path).toBe(404);
+		}
+		expect((await request("/assets/login.js")).status).toBe(200);
+		expect((await request("/assets/login.js", "auth.example.test")).status).toBe(404);
+		expect((await request("/login.html", "example.test:8443")).status).toBe(404);
+		expect(await (await request("/services/demo", "example.test:8443")).text()).toBe("index.html");
+	} finally {
+		await api.close();
+	}
 });
 
 test("validates return targets and callback parameters, sets secure cookies and clears OAuth state", async () => {

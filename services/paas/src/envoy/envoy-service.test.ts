@@ -142,6 +142,7 @@ test.each([undefined, 443])(
 									{ remove: "x-webauth-user" },
 									{ remove: "x-webauth-email" },
 									{ remove: "x-webauth-fullname" },
+									{ remove: "x-paas-passkey-client-address" },
 									{ remove: "x-paas-route-binding" },
 								],
 							},
@@ -445,6 +446,40 @@ test("secures external traffic with SDS, fail-closed authorization and isolated 
 	expect(text).toContain("https_redirect");
 	expect(text).toContain("auth.apps.example.com");
 	expect(text).toContain("/auth/callback");
+	const hosts = configuredHosts(configurations.at(0));
+	const authHost = hosts.find(({ domains }) => domains.includes("auth.apps.example.com"))!;
+	expect(authHost.routes).toEqual(
+		[
+			{ path: "/oauth/github/login" },
+			{ path: "/auth/callback" },
+			{ path: "/auth/login" },
+			{ path: "/auth/passkey/options" },
+			{ path: "/auth/passkey/verify" },
+			{ prefix: "/assets/" },
+		].map((match) => ({
+			match,
+			route: { cluster: "paas", timeout: "60s" },
+			...("path" in match && match.path === "/auth/passkey/options"
+				? {
+						request_headers_to_add: [
+							{
+								header: {
+									key: "x-paas-passkey-client-address",
+									value: "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%",
+								},
+								append_action: "OVERWRITE_IF_EXISTS_OR_ADD",
+							},
+						],
+					}
+				: {}),
+			typed_per_filter_config: {
+				"envoy.filters.http.ext_authz": {
+					"@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute",
+					disabled: true,
+				},
+			},
+		})),
+	);
 	expect(text).toContain("/var/homelab-paas/_paas/envoy/sds.yaml");
 	expect(text).toContain('"failure_mode_allow":false');
 	expect(text).toContain('"path_prefix":"/auth/check"');
@@ -471,8 +506,8 @@ test.each([undefined, 443])(
 			"app.demo": { address: "10.0.0.2", port: 3000, healthcheckPath: "/health", public: true, primary: false },
 		});
 		const ordinary = ordinaryRoutes(configuredHosts(configuration));
-		// Management catch-all, static host, workload host and, over HTTPS, both OAuth login routes.
-		expect(ordinary).toHaveLength(httpsPort === undefined ? 3 : 6);
+		// Management catch-all, static host, workload host and, over HTTPS, the auth host routes.
+		expect(ordinary).toHaveLength(httpsPort === undefined ? 3 : 10);
 		for (const route of ordinary) expect(route.route).toMatchObject({ timeout: "60s" });
 	},
 );

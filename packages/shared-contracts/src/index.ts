@@ -1,5 +1,8 @@
 export { parseDescriptor, serviceDescriptorSchema } from "./service-descriptor.ts";
 export { uiLiveTargetSchema, uiLiveClientSchema, uiLiveServerSchema, uiLiveTargetFromPath } from "./ui-live.ts";
+
+export const maxPasskeyDestinationLength = 4096;
+
 export type {
 	ServiceDescriptor,
 	Resource,
@@ -16,6 +19,7 @@ export type {
 	ResourceHostPort,
 } from "./service-descriptor.ts";
 export type {
+	UiPasskeyEligibility,
 	UiSecrets,
 	UiSecretsUpdate,
 	JsonValue,

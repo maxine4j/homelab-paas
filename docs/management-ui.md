@@ -6,7 +6,7 @@ Dashboard resources participate in resource inspection and service aggregation a
 
 The browser favicon is the 🍝 emoji. The navbar emoji sits on a dark neutral background with a subtle border to preserve its contrast.
 
-The React management UI is served by the control plane at the cluster's base hostname. It supports platform configuration edits, service secret edits and read-only service/resource inspection. With auth/TLS configured, open `https://{baseDomain}` (including a nonstandard HTTPS port). Envoy requires the existing GitHub allowlisted session before serving the UI or its API; missing or invalid sessions redirect to login, including API requests. OAuth accepts this hostname as a return target. Platform cookies are retained only for the management upstream; workload cookie stripping is unchanged. The authentication hostname still exposes only login and callback routes. Management ingress blocks API paths outside `/api/ui/`.
+The React management UI is served by the control plane at the cluster's base hostname. It supports platform configuration edits, service secret edits, passkey enrollment and read-only service/resource inspection. With auth/TLS configured, open `https://{baseDomain}` (including a nonstandard HTTPS port). Envoy requires an allowlisted session before serving the UI or its API. Missing or invalid sessions redirect to the [provider chooser](networking-and-auth.md#github-passkeys-and-jwt-sessions). Management ingress blocks API paths outside `/api/ui/`.
 
 Without auth/TLS, the base hostname serves HTTP without authentication for trusted local development only. No management hostname, credentials, roles, dependencies, or configuration fields are added. Bootstrap port publication remains operator-owned.
 
@@ -58,6 +58,12 @@ Service detail includes a Descriptor tab at `#/services/:serviceId/descriptor`, 
 One shared service component renders the identity, sync and health, actions and ingress link above the tabs across Overview, Resources, Descriptor, Events and Secrets. Active and Desired revisions appear only in the Overview tab body, using the same revision component for both panels; the shared heading and every other service tab omit them. The Overview body shows its loading or unavailable state until the service snapshot arrives. All service tabs retain the same service snapshot subscription when switching tabs. Direct navigation requests the initial snapshot as soon as the WebSocket opens. Event history and secret controls load independently of the service snapshot; an unavailable service snapshot does not block them. Completed heading actions refresh the service context and event history.
 
 Sync and health badges use Argo CD's colour semantics: Healthy and Synced green (`#18BE94`), Progressing blue (`#0DADEA`), Degraded red (`#E96D76`), Missing and OutOfSync yellow (`#F4C030`), and Unknown grey (`#CCD6DD`). Paused health is purple (`#C4A0F5`). Health uses a heart, except Paused uses Lucide's double-bar Pause icon; sync uses a refresh symbol. Accessible labels and tooltips identify the axis, including when both values are Unknown. Both badges appear on service cards and shared service headings, compact and full resource cards, and shared resource headings. They wrap on narrow screens. Container lifecycle badges remain separate in Live state.
+
+## Cluster Auth
+
+The **Auth** tab at `/#/cluster/auth` shows passkey enrollment eligibility independently of the configuration snapshot. An eligible user selects **Create passkey** to open the browser prompt. The UI disables the action while enrollment is pending and reports success after the credential has been committed. Users can repeat the action to enroll additional passkeys. Cancellation and transient failures show retry feedback. Unsupported browsers and clusters with enrollment unavailable show the relevant availability message.
+
+Passkey sessions and sessions without provider provenance can open the tab. They see a **Sign in with GitHub** link that returns to `/#/cluster/auth`. The authorized management API exposes eligibility at `GET /api/ui/auth/passkeys` and enrollment at `POST /api/ui/auth/passkeys/options` and `POST /api/ui/auth/passkeys/verify`. The [authentication contract](networking-and-auth.md#github-passkeys-and-jwt-sessions) defines the session and origin checks for both steps.
 
 ## Manual pause and resume
 

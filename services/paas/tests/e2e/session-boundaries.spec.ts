@@ -8,7 +8,9 @@ import { waitFor } from "../util/wait.ts";
 const hsts = "strict-transport-security";
 const hstsPolicy = "max-age=31536000";
 
-test("HTTPS ingress enforces one HSTS policy and the HTTP redirect omits it", async ({ environment: env }) => {
+test("HTTPS ingress and OAuth responses enforce one HSTS policy and the HTTP redirect omits it", async ({
+	environment: env,
+}) => {
 	const target = env.url("private", "/version?original=one%20two");
 	const redirect = await requestHttp(`http://127.0.0.1:${env.config.ingress.httpPort}/version?original=one%20two`, {
 		host: `private.${env.config.ingress.baseDomain}:${env.config.ingress.httpPort}`,
@@ -25,7 +27,11 @@ test("HTTPS ingress enforces one HSTS policy and the HTTP redirect omits it", as
 	expect(signedOut.status).toBe(302);
 	expect(signedOut.headers.get(hsts)).toBe(hstsPolicy);
 	const loginUrl = env.url("auth", `/oauth/github/login?redirect_uri=${encodeURIComponent(target)}`);
-	expect(signedOut.headers.get("location")).toBe(loginUrl);
+	const chooserUrl = env.url("auth", `/auth/login?redirect_uri=${encodeURIComponent(target)}`);
+	expect(signedOut.headers.get("location")).toBe(chooserUrl);
+	const chooser = await env.request(chooserUrl);
+	expect(chooser.status).toBe(200);
+	expect(chooser.headers.get(hsts)).toBe(hstsPolicy);
 
 	const login = await env.request(loginUrl);
 	expect(login.status).toBe(302);
@@ -75,7 +81,7 @@ test("ingress replaces spoofed identity for private workloads and strips it from
 	expect(response.status).toBe(302);
 });
 
-test("ingress strips platform cookies and rejects invalid sessions and return targets", async ({
+test("ingress session boundaries strip platform cookies and reject invalid sessions and return targets", async ({
 	environment: env,
 }) => {
 	const token = env.session();
@@ -84,7 +90,7 @@ test("ingress strips platform cookies and rejects invalid sessions and return ta
 	for (const service of ["public", "private", "second"]) {
 		const response = await env.request(
 			env.url(service, "/inspect"),
-			`app=yes; __Secure-paas_session=${token}; __Host-paas_oauth=nonce`,
+			`app=yes; __Secure-paas_session=${token}; __Host-paas_oauth=nonce; __Host-paas_passkey=attempt`,
 		);
 		expect(response.status).toBe(200);
 		expect(await response.json()).toEqual({ version: "v1", cookie: "app=yes" });
@@ -99,12 +105,22 @@ test("ingress strips platform cookies and rejects invalid sessions and return ta
 	]) {
 		const response = await env.request(env.url("private", "/original?q=1"), cookie);
 		expect(response.status).toBe(302);
-		expect(new URL(response.headers.get("location")!).searchParams.get("redirect_uri")).toBe(
-			env.url("private", "/original?q=1"),
+		expect(response.headers.get("location")).toBe(
+			env.url("auth", `/auth/login?redirect_uri=${encodeURIComponent(env.url("private", "/original?q=1"))}`),
 		);
 	}
-	for (const path of ["/auth/check", "/api/ui/services", "/"])
+	for (const path of ["/auth/check", "/api/ui/services", "/api/ui/auth/passkeys", "/"])
 		expect((await env.request(env.url("auth", path))).status).toBe(404);
+	for (const action of ["options", "verify"]) {
+		expect(
+			(
+				await env.request(env.url("", `/auth/passkey/${action}`), `__Secure-paas_session=${token}`, {
+					method: "POST",
+					headers: { origin: new URL(env.url("auth")).origin },
+				})
+			).status,
+		).toBe(404);
+	}
 	expect((await env.request(env.url("auth", "/oauth/github/login?redirect_uri=https://evil.test/"))).status).toBe(
 		400,
 	);

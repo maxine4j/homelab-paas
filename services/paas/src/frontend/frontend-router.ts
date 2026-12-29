@@ -8,13 +8,33 @@ import { UiUnavailableError } from "./frontend-service.ts";
 
 const frontendPath = /^(?!\/api(?:\/|$)).*/;
 
-export function createFrontendRouter(frontend: Frontend) {
+/** Pass the configured auth authority when serving chooser assets on the TLS listener. */
+export function createFrontendRouter(frontend: Frontend, authAuthority?: () => string): Router {
 	const router = new Router();
 	router.get(frontendPath, async (context) => {
-		const path = decodeURIComponent(context.originalUrl.split("?").at(0) ?? "/");
+		const authority = authAuthority?.();
+		const host = context.get("host");
+		const onAuthHost =
+			authority !== undefined && host.split(":").at(0)?.toLowerCase() === authority.split(":").at(0);
+		const rawPath = context.originalUrl.split("?").at(0) ?? "/";
+		if (onAuthHost && (host !== authority || !rawPath.startsWith("/assets/"))) {
+			context.status = 404;
+			return;
+		}
+		let path: string;
+		try {
+			path = decodeURIComponent(rawPath);
+		} catch {
+			context.status = 400;
+			return;
+		}
 		try {
 			const result = await frontend.resolve(path);
-			if (result.kind === "missing") {
+			if (
+				result.kind === "missing"
+				|| result.path === "login.html"
+				|| (onAuthHost && result.path !== path.slice(1))
+			) {
 				context.status = 404;
 				return;
 			}

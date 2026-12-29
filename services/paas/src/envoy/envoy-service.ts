@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 
 import type { IPaasConfig } from "../config/paas-config.ts";
+import { passkeyClientAddressHeader } from "../ingress/auth/types.ts";
 import { routeBinding, routeBindingHeader } from "../reconciler/networking/route-binding.ts";
 import type { Endpoint } from "../reconciler/networking/types.ts";
 import { ingressAuthSocketPath, staticIngressSocketPath } from "../store/internal-storage.ts";
@@ -157,6 +158,7 @@ export class EnvoyService implements IEnvoyService {
 						"x-webauth-user",
 						"x-webauth-email",
 						"x-webauth-fullname",
+						passkeyClientAddressHeader,
 						routeBindingHeader,
 					].map((remove) => ({
 						remove,
@@ -285,10 +287,30 @@ export class EnvoyService implements IEnvoyService {
 		const authHost = {
 			name: "auth",
 			domains: [`auth.${ingress.baseDomain}`, `auth.${ingress.baseDomain}:*`],
-			routes: ["/oauth/github/login", "/auth/callback"].map((path) => ({
-				match: { path },
+			routes: [
+				{ path: "/oauth/github/login" },
+				{ path: "/auth/callback" },
+				{ path: "/auth/login" },
+				{ path: "/auth/passkey/options" },
+				{ path: "/auth/passkey/verify" },
+				{ prefix: "/assets/" },
+			].map((match) => ({
+				match,
 				route: { cluster: "paas", timeout: requestTimeout },
 				typed_per_filter_config: disabled,
+				...("path" in match && match.path === "/auth/passkey/options"
+					? {
+							request_headers_to_add: [
+								{
+									header: {
+										key: passkeyClientAddressHeader,
+										value: "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%",
+									},
+									append_action: "OVERWRITE_IF_EXISTS_OR_ADD",
+								},
+							],
+						}
+					: {}),
 			})),
 		};
 		const httpFilters = [

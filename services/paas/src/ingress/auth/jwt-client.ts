@@ -4,6 +4,12 @@ import { z } from "zod";
 import type { IPaasConfig } from "../../config/paas-config.ts";
 import { authenticatedUserSchema } from "./identity.ts";
 import type { TokenClaims } from "./types.ts";
+
+const sessionSchema = authenticatedUserSchema.extend({
+	provider: z.enum(["github", "passkey"]).optional(),
+	sessionId: z.string().min(1).optional(),
+});
+
 export interface IJwtClient {
 	issue(claims: TokenClaims, purpose: "session" | "state"): string;
 	verify(token: string | undefined, purpose: "session" | "state"): TokenClaims | undefined;
@@ -34,7 +40,7 @@ export class JwtClient implements IJwtClient {
 			});
 			const common = z.object({ purpose: z.literal(purpose), exp: z.number().finite() });
 			return purpose === "session"
-				? authenticatedUserSchema.parse(common.passthrough().parse(payload))
+				? sessionSchema.parse(common.passthrough().parse(payload))
 				: common.extend({ nonce: z.string().min(1), redirectUri: z.string().min(1) }).parse(payload);
 		} catch {
 			return undefined;

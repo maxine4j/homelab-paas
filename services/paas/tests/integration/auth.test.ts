@@ -4,7 +4,7 @@ import Koa from "koa";
 import { expect, test } from "vitest";
 
 import { createAuthRouter } from "../../src/ingress/auth/auth-router.ts";
-import { AuthService } from "../../src/ingress/auth/auth-service.ts";
+import { AuthenticationError, AuthService } from "../../src/ingress/auth/auth-service.ts";
 import { JwtClient } from "../../src/ingress/auth/jwt-client.ts";
 import { GitHubOauth2Provider } from "../../src/ingress/auth/oauth-provider/github.ts";
 import { EndpointsStore } from "../../src/reconciler/networking/endpoints-store.ts";
@@ -26,6 +26,7 @@ test("real OAuth composition enforces state, provider protocol, allowlist and co
 			github: { clientId: "test-client", clientSecret: "test-secret", allowedUsers: ["Alice"] },
 		},
 	});
+	const allowedUsers = config.getAuthConfig()!.github.allowedUsers;
 	let now = Date.now();
 	const tokens = new JwtClient(config, () => now);
 	const state = new InMemoryKeyValueStore<unknown>();
@@ -60,6 +61,11 @@ test("real OAuth composition enforces state, provider protocol, allowlist and co
 		return new URL(authorization.headers.get("location")!);
 	};
 	try {
+		const signIn = await request("/auth/check/original?q=one%20two", "demo.example.test");
+		expect(signIn.status).toBe(302);
+		expect(signIn.headers.get("location")).toBe(
+			`https://auth.example.test/auth/login?redirect_uri=${encodeURIComponent(target)}`,
+		);
 		const callback = await login();
 		const response = await request(
 			callback.pathname + callback.search,
@@ -92,7 +98,7 @@ test("real OAuth composition enforces state, provider protocol, allowlist and co
 		const allowed = await request(
 			"/auth/check/original?q=1",
 			"demo.example.test",
-			`${session}; __Host-paas_oauth=nonce; app=yes`,
+			`${session}; __Host-paas_oauth=nonce; __Host-paas_passkey=attempt; app=yes`,
 		);
 		expect(allowed.status).toBe(200);
 		expect(allowed.headers.get("cookie")).toBe("app=yes");
@@ -103,6 +109,27 @@ test("real OAuth composition enforces state, provider protocol, allowlist and co
 		for (const header of ["x-webauth-user", "x-webauth-email", "x-webauth-fullname"])
 			expect(publicResponse.headers.get(header)).toBeNull();
 		expect((await request("/auth/check/", "example.test", session)).headers.get("cookie")).toBe(session);
+		const githubSession = session.slice("__Secure-paas_session=".length);
+		expect(tokens.verify(githubSession, "session")).toMatchObject({
+			userId: "Alice",
+			provider: "github",
+			sessionId: "browser-nonce",
+		});
+		expect(auth.verifyEnrollmentSession(githubSession)).toEqual({ userId: "Alice", sessionId: "browser-nonce" });
+		const passkey = auth.issuePasskeySession("Alice");
+		expect(tokens.verify(passkey, "session")).toMatchObject({ userId: "Alice", provider: "passkey" });
+		expect(auth.verifyEnrollmentSession(passkey)).toBeUndefined();
+		const passkeyRequest = await request("/auth/check/", "demo.example.test", `__Secure-paas_session=${passkey}`);
+		expect(passkeyRequest.status).toBe(200);
+		expect(passkeyRequest.headers.get("x-webauth-user")).toBe("Alice");
+		expect(passkeyRequest.headers.has("x-webauth-email")).toBe(false);
+		expect(passkeyRequest.headers.has("x-webauth-fullname")).toBe(false);
+		expect(github.server.requests).toHaveLength(4);
+		allowedUsers.splice(0, allowedUsers.length, "Bob");
+		expect(auth.verifyEnrollmentSession(githubSession)).toBeUndefined();
+		expect(auth.verifyAuthCookie(passkey)).toBeUndefined();
+		expect(() => auth.issuePasskeySession("Alice")).toThrow(AuthenticationError);
+		allowedUsers.splice(0, allowedUsers.length, "Alice");
 		for (const cookie of [
 			"",
 			`${session}; ${session}`,
