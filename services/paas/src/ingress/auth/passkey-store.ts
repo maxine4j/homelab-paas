@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
 import { chmod, createFileIfMissing, mkdir } from "../../util/file.ts";
-import type { NewPasskeyCredential, PasskeyCredential } from "./types.ts";
+import type { NewPasskeyCredential, PasskeyCredential, PasskeyDisplayMetadata } from "./types.ts";
 
 const userHandleSchema = z.instanceof(Uint8Array).refine((handle) => handle.length === 32);
 const counterSchema = z.number().int().min(0).max(0xffffffff);
@@ -27,6 +27,7 @@ export interface IPasskeyStore {
 	getOrCreateUserHandle(githubUsername: string): Uint8Array<ArrayBuffer>;
 	findCredential(id: string): PasskeyCredential | undefined;
 	listCredentialIds(githubUsername: string): string[];
+	listDisplayMetadata(githubUsername: string): PasskeyDisplayMetadata[];
 	/** The owner must already have a handle. Returns false on a duplicate ID. */
 	registerCredential(credential: NewPasskeyCredential): boolean;
 	/** Returns false for a missing credential, stale expected counter, or invalid transition. */
@@ -137,6 +138,20 @@ export class PasskeyStore implements IPasskeyStore {
 				.prepare("SELECT id FROM passkey_credentials WHERE normalized_username = ? ORDER BY id")
 				.all(githubUsername.toLowerCase())
 				.map((row) => z.string().parse(row["id"])),
+		);
+	}
+
+	listDisplayMetadata(githubUsername: string): PasskeyDisplayMetadata[] {
+		return this.withDatabase((database) =>
+			database
+				.prepare("SELECT transports FROM passkey_credentials WHERE normalized_username = ? ORDER BY rowid")
+				.all(githubUsername.toLowerCase())
+				.map((row) => ({
+					transports:
+						row["transports"] === null
+							? []
+							: transportsSchema.parse(JSON.parse(z.string().parse(row["transports"]))),
+				})),
 		);
 	}
 

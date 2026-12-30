@@ -66,6 +66,12 @@ describe("PasskeyStore", () => {
 		expect(store.listCredentialIds("OCTOCAT")).toEqual(["credential-1", "credential-2"]);
 		expect(store.listCredentialIds("someone-else")).toEqual(["credential-3"]);
 		expect(store.listCredentialIds("unknown")).toEqual([]);
+		expect(store.listDisplayMetadata("OCTOCAT")).toEqual([
+			{ transports: ["internal", "hybrid"] },
+			{ transports: [] },
+		]);
+		expect(store.listDisplayMetadata("someone-else")).toEqual([{ transports: ["internal", "hybrid"] }]);
+		expect(store.listDisplayMetadata("unknown")).toEqual([]);
 		expect(store.findCredential("unknown")).toBeUndefined();
 		expect(store.findCredential("credential-2")).toMatchObject({ githubUsername: "octocat", userHandle });
 		expect(store.findCredential("credential-2")?.transports).toBeUndefined();

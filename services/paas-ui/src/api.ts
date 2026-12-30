@@ -2,7 +2,7 @@ import type {
 	UiConfigUpdate,
 	UiEditableConfig,
 	UiGitRefresh,
-	UiPasskeyEligibility,
+	UiAuthSettings,
 	UiSecrets,
 	UiSecretsUpdate,
 } from "@homelab-paas/shared-contracts";
@@ -10,8 +10,8 @@ import type { PublicKeyCredentialCreationOptionsJSON, RegistrationResponseJSON }
 
 const passkeyPath = "/auth/passkeys";
 
-export const fetchPasskeyEligibility = (signal: AbortSignal): Promise<UiPasskeyEligibility> =>
-	fetchUi<UiPasskeyEligibility>(passkeyPath, signal);
+export const fetchAuthSettings = (signal: AbortSignal): Promise<UiAuthSettings> =>
+	fetchUi<UiAuthSettings>(passkeyPath, signal, (url, options) => fetch(url, { ...options, redirect: "error" }));
 
 const postPasskeyEnrollment = async (
 	action: "options" | "verify",

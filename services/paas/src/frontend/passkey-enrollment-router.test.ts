@@ -30,11 +30,15 @@ const fixture = async (mode: "enabled" | "disabled" | "storage-unavailable" = "e
 		finish: vi.fn<IPasskeyRegistration["finish"]>().mockResolvedValue(undefined),
 	};
 	const sessions = {
-		verifyAuthCookie: (token: string | undefined) =>
-			token === "github" || token === "passkey" || token === "legacy" ? { userId: "owner" } : undefined,
-		verifyEnrollmentSession: (token: string | undefined) =>
+		verifyManagementSession: (token: string | undefined) =>
+			token === "github" || token === "passkey" || token === "legacy"
+				? { userId: "owner", canEnrollPasskeys: token === "github" }
+				: undefined,
+		verifyEnrollmentSession: vi.fn((token: string | undefined) =>
 			token === "github" ? { userId: "owner", sessionId: "signed-id" } : undefined,
+		),
 	};
+	const credentials = { listDisplayMetadata: vi.fn((_username: string): { transports: string[] }[] => []) };
 	const ui = createPaasUiRouter(
 		{
 			getCluster: vi.fn(),
@@ -51,7 +55,7 @@ const fixture = async (mode: "enabled" | "disabled" | "storage-unavailable" = "e
 		undefined,
 		undefined,
 		undefined,
-		mode === "enabled" ? { sessions, registration } : undefined,
+		mode === "enabled" ? { sessions, registration, credentials } : undefined,
 	);
 	const server = await startTestApi(new Koa().use(ui.routes()).use(ui.allowedMethods()));
 	const send = (suffix = "", body?: string, headers: Record<string, string> = {}) =>
@@ -87,13 +91,18 @@ const fixture = async (mode: "enabled" | "disabled" | "storage-unavailable" = "e
 			req.on("error", reject);
 			req.end(body);
 		});
-	return { ...server, send, registration };
+	return { ...server, send, registration, credentials, sessions };
 };
 
 test.each(["disabled", "storage-unavailable"] as const)("reports enrollment unavailable when %s", async (mode) => {
 	const f = await fixture(mode);
 	try {
-		expect(await f.send()).toEqual({ status: 200, cache: "no-store", body: '{"state":"unavailable"}' });
+		const response = await f.send();
+		expect(response).toMatchObject({ status: 200, cache: "no-store" });
+		expect(JSON.parse(response.body)).toEqual({
+			...(mode === "storage-unavailable" ? { githubUsername: "owner" } : {}),
+			enrollment: { state: "unavailable" },
+		});
 		expect(await f.send("/options", "{}")).toMatchObject({ status: 503, cache: "no-store" });
 		expect(f.registration.begin).not.toHaveBeenCalled();
 	} finally {
@@ -105,9 +114,18 @@ test.each(["passkey", "legacy"])("requires GitHub reauthentication for a %s sess
 	const f = await fixture();
 	const headers = { cookie: `${cookieName}=${token}` };
 	try {
-		const result = await f.send("?redirect_uri=https://attacker.test", undefined, headers);
+		f.credentials.listDisplayMetadata.mockReturnValueOnce([{ transports: ["internal"] }]);
+		const result = await f.send("?redirect_uri=https://attacker.test&username=other", undefined, headers);
 		expect(result).toMatchObject({ status: 200, cache: "no-store" });
-		const { state, githubLoginUrl } = JSON.parse(result.body);
+		const {
+			githubUsername,
+			passkeys,
+			enrollment: { state, githubLoginUrl },
+		} = JSON.parse(result.body);
+		expect(githubUsername).toBe("owner");
+		expect(passkeys).toEqual([{ transports: ["internal"] }]);
+		expect(f.credentials.listDisplayMetadata).toHaveBeenCalledExactlyOnceWith("owner");
+		expect(f.sessions.verifyEnrollmentSession).not.toHaveBeenCalled();
 		expect(state).toBe("github-required");
 		const login = new URL(githubLoginUrl);
 		expect(login.origin + login.pathname).toBe("https://auth.example.test:8443/oauth/github/login");
@@ -174,7 +192,12 @@ test("rejects malformed and oversized JSON before starting or consuming an attem
 test("returns creation options and reports success after registration completes", async () => {
 	const f = await fixture();
 	try {
-		expect(await f.send()).toEqual({ status: 200, cache: "no-store", body: '{"state":"ready"}' });
+		expect(await f.send()).toEqual({
+			status: 200,
+			cache: "no-store",
+			body: '{"githubUsername":"owner","passkeys":[],"enrollment":{"state":"ready"}}',
+		});
+		expect(f.sessions.verifyEnrollmentSession).not.toHaveBeenCalled();
 		expect(await f.send("/options", "{}")).toEqual({
 			status: 200,
 			cache: "no-store",

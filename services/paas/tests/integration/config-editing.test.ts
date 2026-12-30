@@ -106,9 +106,9 @@ test("authenticated config edits persist on disk and update existing JWT and ser
 		ui,
 		{ refreshOne: vi.fn(), refreshAll: vi.fn() },
 		{
-			verifyAuthCookie: (token) => {
+			verifyManagementSession: (token) => {
 				const userId = tokens.verify(token ?? "", "session")?.userId;
-				return userId ? { userId } : undefined;
+				return userId ? { userId, canEnrollPasskeys: false } : undefined;
 			},
 		},
 	);

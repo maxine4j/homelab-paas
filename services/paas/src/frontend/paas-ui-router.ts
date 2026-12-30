@@ -7,7 +7,7 @@ import { ConfigEditError } from "../config/paas-config.ts";
 import { SecretEditError } from "../config/secret-store.ts";
 import type { IServiceSecrets } from "../config/service-secrets.ts";
 import { GitRefreshError, type IGitRefreshService } from "../git/git-refresh-service.ts";
-import type { AuthedUserDetails } from "../ingress/auth/types.ts";
+import type { ManagementSession } from "../ingress/auth/types.ts";
 import {
 	RedeployError,
 	ServiceLifecycleError,
@@ -21,9 +21,10 @@ import {
 	readManagementSessionCookie,
 	type PasskeyEnrollmentDependencies,
 } from "./passkey-enrollment-router.ts";
+import type { ManagementRequestState } from "./types.ts";
 
-export interface UiSessionVerifier {
-	verifyAuthCookie(token: string | undefined): AuthedUserDetails | undefined;
+interface ManagementSessionVerifier {
+	verifyManagementSession(token: string | undefined): ManagementSession | undefined;
 }
 
 class UiRequestError extends Error {
@@ -39,22 +40,25 @@ class UiRequestError extends Error {
 export const createPaasUiRouter = (
 	service: IPaasUiService,
 	gitRefresh: IGitRefreshService,
-	sessions?: UiSessionVerifier,
+	sessions?: ManagementSessionVerifier,
 	managementOrigin?: () => string,
 	redeploy?: IServiceRedeployer,
 	secrets?: IServiceSecrets,
 	lifecycle?: IServiceLifecycle,
 	passkeys?: PasskeyEnrollmentDependencies,
-): Router => {
-	const router = new Router({ prefix: "/api/ui" });
+): Router<ManagementRequestState> => {
+	const router = new Router<ManagementRequestState>({ prefix: "/api/ui" });
 	router.use(async (context, next) => {
 		context.set("cache-control", "no-store");
 		try {
-			const token = readManagementSessionCookie(context);
-			if (sessions && !sessions.verifyAuthCookie(token)) {
-				context.status = 401;
-				context.body = { message: "A platform session is required" };
-				return;
+			if (sessions) {
+				const session = sessions.verifyManagementSession(readManagementSessionCookie(context));
+				if (!session) {
+					context.status = 401;
+					context.body = { message: "A platform session is required" };
+					return;
+				}
+				context.state.managementSession = session;
 			}
 			await next();
 		} catch (error) {

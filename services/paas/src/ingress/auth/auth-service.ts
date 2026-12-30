@@ -9,6 +9,7 @@ import type {
 	EnrollmentSession,
 	Login,
 	LoginResult,
+	ManagementSession,
 	SessionClaims,
 	SessionProvider,
 } from "./types.ts";
@@ -71,8 +72,12 @@ export class AuthService implements IAuthService, IPasskeySessionService {
 	}
 	verifyEnrollmentSession(token: string | undefined): EnrollmentSession | undefined {
 		const claims = this.verifyAllowedSession(token);
-		if (claims?.provider !== "github" || !claims.sessionId) return undefined;
-		return { userId: claims.userId, sessionId: claims.sessionId };
+		return claims && this.enrollmentSession(claims);
+	}
+	verifyManagementSession(token: string | undefined): ManagementSession | undefined {
+		const claims = this.verifyAllowedSession(token);
+		if (!claims) return undefined;
+		return { userId: claims.userId, canEnrollPasskeys: this.enrollmentSession(claims) !== undefined };
 	}
 	issuePasskeySession(githubUsername: string): string {
 		try {
@@ -84,6 +89,10 @@ export class AuthService implements IAuthService, IPasskeySessionService {
 	private issueSession(user: AuthedUserDetails, provider: SessionProvider): string {
 		if (!this.isAllowed(user.userId)) throw new Error();
 		return this.tokens.issue({ ...user, provider, sessionId: this.generateRandomId() }, "session");
+	}
+	private enrollmentSession(claims: SessionClaims): EnrollmentSession | undefined {
+		if (claims.provider !== "github" || !claims.sessionId) return undefined;
+		return { userId: claims.userId, sessionId: claims.sessionId };
 	}
 	private verifyAllowedSession(token: string | undefined): SessionClaims | undefined {
 		const claims = this.tokens.verify(token, "session");

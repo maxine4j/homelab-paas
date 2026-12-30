@@ -17,7 +17,7 @@ test("direct navigation to Cluster Auth renders independently of the configurati
 		/>,
 	);
 	expect(html).toContain('href="#/cluster/auth" aria-current="page"');
-	expect(html).toContain("Loading passkey settings");
+	expect(html).toContain("Loading account and passkey settings");
 	expect(html).not.toContain("Config unavailable");
 });
 

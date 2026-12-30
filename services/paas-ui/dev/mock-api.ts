@@ -1,4 +1,4 @@
-import type { UiCluster, UiResource, UiService, UiServiceEvent } from "@homelab-paas/shared-contracts";
+import type { UiAuthSettings, UiCluster, UiResource, UiService, UiServiceEvent } from "@homelab-paas/shared-contracts";
 import type { Plugin } from "vite";
 
 const revision = "b7e92a43c0d851fa6e129b0d2c7a8e5409631fba";
@@ -247,6 +247,12 @@ export const mockApi = (): Plugin => ({
 			const path = request.url?.split("?").at(0);
 			let data: unknown;
 			if (path === "/cluster") data = cluster;
+			if (path === "/auth/passkeys")
+				data = {
+					githubUsername: "octocat",
+					passkeys: [{ transports: ["internal"] }],
+					enrollment: { state: "unavailable" },
+				} satisfies UiAuthSettings;
 			if (path === "/cluster/logs")
 				data = {
 					containerId: "preview-control-plane",

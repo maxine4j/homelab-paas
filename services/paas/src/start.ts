@@ -336,6 +336,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			const webauthn = new PasskeyWebAuthn();
 			passkeyEnrollment = {
 				sessions: auth,
+				credentials,
 				registration: new PasskeyRegistration(
 					{ rpId: baseDomain, origin: managementOrigin() },
 					auth,

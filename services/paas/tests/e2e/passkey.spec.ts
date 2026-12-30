@@ -21,11 +21,38 @@ test("passkey survives a restart and shares the workload session with management
 	try {
 		const authSettings = env.url("", "/#/cluster/auth");
 		await page.goto(authSettings);
+		const settingsPath = "**/api/ui/auth/passkeys";
+		const release = Promise.withResolvers<void>();
+		await page.route(
+			settingsPath,
+			async (route) => {
+				await release.promise;
+				await route.fulfill({ status: 503 });
+			},
+			{ times: 1 },
+		);
 		await page.getByRole("link", { name: "Continue with GitHub" }).click();
 		await expect(page).toHaveTitle("Homelab PaaS");
 		await expect(page).toHaveURL(authSettings);
+		try {
+			await expect(page.getByRole("status")).toHaveText("Loading account and passkey settings…");
+			await expect(page.getByRole("link", { name: "Sign in with GitHub" })).toHaveCount(0);
+		} finally {
+			release.resolve();
+		}
+		await expect(page.getByRole("alert")).toHaveText("Could not load account and passkey settings.");
+		const [settingsResponse] = await Promise.all([
+			page.waitForResponse((response) => response.url().endsWith("/api/ui/auth/passkeys") && response.ok()),
+			page.getByRole("button", { name: "Retry" }).click(),
+		]);
+		await settingsResponse.finished();
+		console.log("Cluster Auth settings request duration (ms):", settingsResponse.request().timing().responseEnd);
+		await expect(page.getByRole("region", { name: "GitHub account" }).getByText("@Alice")).toBeVisible();
+		await expect(page.getByText("No passkeys registered.")).toBeVisible();
 		await page.getByRole("button", { name: "Create passkey" }).click();
 		await expect(page.getByText("Passkey created.", { exact: true })).toBeVisible();
+		await expect(page.getByRole("listitem").filter({ hasText: "Passkey 1" })).toBeVisible();
+		await expect(page.getByText("No passkeys registered.")).toHaveCount(0);
 		const { credentials } = await webAuthn.send("WebAuthn.getCredentials", { authenticatorId });
 		expect(credentials).toMatchObject([{ isResidentCredential: true, rpId: env.config.ingress.baseDomain }]);
 		const githubRequests = env.github.server.requests.length;
@@ -53,6 +80,11 @@ test("passkey survives a restart and shares the workload session with management
 		await expect(page.getByRole("heading", { name: "Passkeys" })).toBeVisible();
 		const github = page.getByRole("link", { name: "Sign in with GitHub" });
 		await expect(github).toBeVisible();
+		await expect(page.getByRole("region", { name: "GitHub account" }).getByText("@Alice")).toBeVisible();
+		await expect(page.getByRole("listitem").filter({ hasText: "Passkey 1" })).toBeVisible();
+		await expect(
+			page.getByText("You’re already signed in. GitHub authorization is required to add a passkey."),
+		).toBeVisible();
 		await expect(page.getByRole("button", { name: "Create passkey" })).toHaveCount(0);
 		const cookies = await context.cookies();
 		const session = cookies.find((cookie) => cookie.name === "__Secure-paas_session");

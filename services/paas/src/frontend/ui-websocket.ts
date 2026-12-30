@@ -4,9 +4,9 @@ import type { Duplex } from "node:stream";
 import { uiLiveClientSchema } from "@homelab-paas/shared-contracts";
 import { WebSocket, WebSocketServer } from "ws";
 
+import type { IAuthService } from "../ingress/auth/auth-service.ts";
 import { createLogger } from "../util/logger.ts";
 import type { ISleep } from "../util/sleep.ts";
-import type { UiSessionVerifier } from "./paas-ui-router.ts";
 import type { IUiLiveService } from "./ui-live-service.ts";
 
 /** Owns upgrade authentication and bounded WebSocket I/O. No domain aggregation here. */
@@ -28,7 +28,7 @@ export class UiWebSocket {
 	constructor(
 		private readonly live: IUiLiveService,
 		private readonly origin: () => string,
-		private readonly sessions: UiSessionVerifier | undefined,
+		private readonly sessions: { verifyAuthCookie: IAuthService["verifyAuthCookie"] } | undefined,
 		private readonly sleep: ISleep,
 	) {}
 	attach(server: Server): void {

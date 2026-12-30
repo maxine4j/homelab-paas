@@ -841,6 +841,10 @@ p {
 	padding: 24px;
 	min-width: 0;
 }
+.auth-settings {
+	display: grid;
+	gap: 16px;
+}
 .resource-link {
 	display: flex;
 	flex-direction: column;

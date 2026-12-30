@@ -23,6 +23,10 @@ export interface EnrollmentSession {
 	userId: string;
 	sessionId: string;
 }
+export interface ManagementSession {
+	userId: string;
+	canEnrollPasskeys: boolean;
+}
 export interface Login {
 	url: string;
 	state: string;
@@ -46,6 +50,10 @@ export interface NewPasskeyCredential extends VerifiedPasskeyRegistration {
 
 export interface PasskeyCredential extends NewPasskeyCredential {
 	userHandle: Uint8Array<ArrayBuffer>;
+}
+
+export interface PasskeyDisplayMetadata {
+	transports: string[];
 }
 
 export interface PasskeyRegistrationSettings {

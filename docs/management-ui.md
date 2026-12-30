@@ -61,9 +61,11 @@ Sync and health badges use Argo CD's colour semantics: Healthy and Synced green 
 
 ## Cluster Auth
 
-The **Auth** tab at `/#/cluster/auth` shows passkey enrollment eligibility independently of the configuration snapshot. An eligible user selects **Create passkey** to open the browser prompt. The UI disables the action while enrollment is pending and reports success after the credential has been committed. Users can repeat the action to enroll additional passkeys. Cancellation and transient failures show retry feedback. Unsupported browsers and clusters with enrollment unavailable show the relevant availability message.
+The **Auth** tab at `/#/cluster/auth` shows the signed-in user’s GitHub `@username`, including for passkey sessions, and lists their registered passkeys below the account. It shows an empty state for users with no passkeys. The tab announces loading immediately and offers **Retry** when the request fails. Settings load independently of the configuration snapshot and live subscriptions.
 
-Passkey sessions and sessions without provider provenance can open the tab. They see a **Sign in with GitHub** link that returns to `/#/cluster/auth`. The authorized management API exposes eligibility at `GET /api/ui/auth/passkeys` and enrollment at `POST /api/ui/auth/passkeys/options` and `POST /api/ui/auth/passkeys/verify`. The [authentication contract](networking-and-auth.md#github-passkeys-and-jwt-sessions) defines the session and origin checks for both steps.
+`GET /api/ui/auth/passkeys` returns the GitHub username from the verified management session, that user's passkey display metadata (authenticator transports, when recorded), and enrollment eligibility in one uncached response. The passkey list comes from local storage and is omitted when storage is unavailable. The API scopes the query to the session’s GitHub username and excludes credential IDs, keys, counters and user handles.
+
+An eligible user selects **Create passkey** to open the browser prompt. The UI disables the action while enrollment is pending and refreshes the list after the credential has been committed. Cancellation and transient failures show retry feedback. When the API requires GitHub authorization, the UI explains that the user is already signed in and offers a **Sign in with GitHub** link that returns to the Auth tab. The account and any available passkeys remain visible when enrollment is unavailable. The [authentication contract](networking-and-auth.md#github-passkeys-and-jwt-sessions) defines the session and origin checks for `POST /api/ui/auth/passkeys/options` and `POST /api/ui/auth/passkeys/verify`.
 
 ## Manual pause and resume
 

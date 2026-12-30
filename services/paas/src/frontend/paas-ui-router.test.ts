@@ -47,7 +47,9 @@ const fixture = async (authenticated = true) => {
 			return { containerId: args[2], content: "hello", tail: 200 };
 		},
 	};
-	const verifyAuthCookie = vi.fn(() => (authenticated ? { userId: "owner" } : undefined));
+	const verifyManagementSession = vi.fn(() =>
+		authenticated ? { userId: "owner", canEnrollPasskeys: false } : undefined,
+	);
 	const refreshOne = vi.fn(async (_id: string) => {});
 	const refreshAll = vi.fn(async () => [
 		{ serviceId: "demo", refreshed: true },
@@ -66,7 +68,7 @@ const fixture = async (authenticated = true) => {
 	const router = createPaasUiRouter(
 		service,
 		{ refreshOne, refreshAll },
-		{ verifyAuthCookie },
+		{ verifyManagementSession },
 		undefined,
 		{
 			redeploy,
@@ -78,7 +80,7 @@ const fixture = async (authenticated = true) => {
 	return {
 		...server,
 		calls,
-		verifyAuthCookie,
+		verifyManagementSession,
 		updateConfig,
 		refreshOne,
 		refreshAll,
@@ -169,7 +171,7 @@ test("secret endpoints require authentication, same-origin JSON intent, strict b
 			expect(response.status).toBe(status);
 			expect(await response.text()).not.toContain("private-value");
 		}
-		f.verifyAuthCookie.mockReturnValue(undefined);
+		f.verifyManagementSession.mockReturnValue(undefined);
 		expect((await send()).status).toBe(401);
 		expect((await fetch(`${f.origin}/api/ui/services/demo/secrets`)).status).toBe(401);
 	} finally {
@@ -195,7 +197,7 @@ test("redeploy requires session and same-origin intent and reports sanitized fai
 			{ "x-paas-redeploy": "" },
 		];
 		for (const headers of rejected) expect((await send(headers)).status).toBe(403);
-		f.verifyAuthCookie.mockReturnValueOnce(undefined);
+		f.verifyManagementSession.mockReturnValueOnce(undefined);
 		expect((await send()).status).toBe(401);
 		expect(f.redeploy).toHaveBeenCalledTimes(1);
 		for (const [kind, status] of [
@@ -243,7 +245,7 @@ test("manual Git refresh requires session and same-origin intent, delegates scop
 		for (const headers of rejectedHeaders) {
 			expect((await send(undefined, headers)).status).toBe(403);
 		}
-		f.verifyAuthCookie.mockReturnValueOnce(undefined);
+		f.verifyManagementSession.mockReturnValueOnce(undefined);
 		expect((await send()).status).toBe(401);
 		expect(f.refreshAll).toHaveBeenCalledTimes(1);
 		for (const [kind, status] of [
@@ -323,7 +325,7 @@ test("configuration writes require a session, same origin and bounded JSON befor
 			expect(response.status).toBe(status);
 			expect(await response.text()).not.toContain("secret-canary");
 		}
-		f.verifyAuthCookie.mockReturnValueOnce(undefined);
+		f.verifyManagementSession.mockReturnValueOnce(undefined);
 		expect((await send(JSON.stringify(update))).status).toBe(401);
 		expect(f.updateConfig).toHaveBeenCalledTimes(4);
 	} finally {
@@ -378,15 +380,15 @@ test("UI authentication fails closed before reading cluster data", async () => {
 			headers: { cookie: "__Secure-paas_session=session" },
 		});
 		expect(response.status).toBe(401);
-		expect(f.verifyAuthCookie).toHaveBeenCalledWith("session");
+		expect(f.verifyManagementSession).toHaveBeenCalledWith("session");
 		expect(f.calls).toEqual([]);
 		await response.body?.cancel();
-		f.verifyAuthCookie.mockClear();
+		f.verifyManagementSession.mockClear();
 		const duplicate = await fetch(`${f.origin}/api/ui/cluster`, {
 			headers: { cookie: "__Secure-paas_session=session; __Secure-paas_session=other" },
 		});
 		expect(duplicate.status).toBe(401);
-		expect(f.verifyAuthCookie).toHaveBeenCalledWith(undefined);
+		expect(f.verifyManagementSession).toHaveBeenCalledWith(undefined);
 		await duplicate.body?.cancel();
 	} finally {
 		await f.close();

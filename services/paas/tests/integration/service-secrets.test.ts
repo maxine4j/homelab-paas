@@ -124,9 +124,9 @@ test("authenticated secret editing persists private files, retains values, resol
 		ui,
 		{ refreshOne: vi.fn(), refreshAll: vi.fn() },
 		{
-			verifyAuthCookie: (value) => {
+			verifyManagementSession: (value) => {
 				const userId = tokens.verify(value ?? "", "session")?.userId;
-				return userId ? { userId } : undefined;
+				return userId ? { userId, canEnrollPasskeys: false } : undefined;
 			},
 		},
 		undefined,

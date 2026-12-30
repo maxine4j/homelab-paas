@@ -19,6 +19,7 @@ export type {
 	ResourceHostPort,
 } from "./service-descriptor.ts";
 export type {
+	UiAuthSettings,
 	UiPasskeyEligibility,
 	UiSecrets,
 	UiSecretsUpdate,

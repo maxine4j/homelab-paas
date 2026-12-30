@@ -4,7 +4,9 @@ import { expect, test, vi } from "vitest";
 
 import { AuthSettingsView, enrollPasskey } from "./auth-settings.tsx";
 
-const actions = { create: () => {}, retry: () => {} };
+const actions = { create: () => {}, retry: () => {}, load: "ready" } as const;
+const account = { githubUsername: "octocat", passkeys: [] };
+const ready = { ...account, enrollment: { state: "ready" } } as const;
 const passkeys = "/api/ui/auth/passkeys";
 const options = { challenge: "test-challenge" };
 const credential = {
@@ -16,11 +18,13 @@ const credential = {
 } satisfies RegistrationResponseJSON;
 
 test("only an eligible user with browser support is offered enrollment", () => {
-	const ready = { state: "ready" } as const;
-	const readyHtml = renderToStaticMarkup(<AuthSettingsView eligibility={ready} supported {...actions} />);
+	const readyHtml = renderToStaticMarkup(<AuthSettingsView settings={ready} supported {...actions} />);
 	expect(readyHtml).toContain("Create passkey</button>");
+	expect(readyHtml).toContain("GitHub account");
+	expect(readyHtml).toContain('href="https://github.com/octocat">@octocat</a>');
+	expect(readyHtml).toContain("No passkeys registered.");
 	for (const [eligibility, supported, text] of [
-		[ready, false, "Use a browser that supports passkeys"],
+		[ready.enrollment, false, "Use a browser that supports passkeys"],
 		[{ state: "unavailable" }, true, "Passkey enrollment is unavailable"],
 		[
 			{ state: "github-required", githubLoginUrl: "https://auth.example.test/login/github" },
@@ -29,16 +33,39 @@ test("only an eligible user with browser support is offered enrollment", () => {
 		],
 	] as const) {
 		const html = renderToStaticMarkup(
-			<AuthSettingsView eligibility={eligibility} supported={supported} {...actions} />,
+			<AuthSettingsView
+				settings={{
+					...account,
+					enrollment: eligibility,
+					passkeys: [{ transports: ["usb"] }, { transports: [] }],
+				}}
+				supported={supported}
+				{...actions}
+			/>,
 		);
 		expect(html).toContain(text);
+		expect(html).toContain("@octocat");
+		expect(html).toContain("<li>Passkey 1 (USB)</li><li>Passkey 2</li>");
 		expect(html).not.toContain("Create passkey</button>");
+		if (eligibility.state === "github-required") expect(html).toContain("You’re already signed in.");
+		else expect(html).not.toContain("Sign in with GitHub");
 	}
+});
+
+test("loading and failure announce their state without offering GitHub authorization", () => {
+	const loading = renderToStaticMarkup(<AuthSettingsView {...actions} load='pending' supported />);
+	expect(loading).toContain('role="status">Loading account and passkey settings');
+	expect(loading).not.toContain("Sign in with GitHub");
+
+	const failed = renderToStaticMarkup(<AuthSettingsView {...actions} load='failed' supported />);
+	expect(failed).toContain('role="alert">Could not load account and passkey settings.');
+	expect(failed).toContain("Retry</button>");
+	expect(failed).not.toContain("Sign in with GitHub");
 });
 
 test("pending enrollment disables creation and announces progress", () => {
 	const html = renderToStaticMarkup(
-		<AuthSettingsView eligibility={{ state: "ready" }} supported result={{ state: "pending" }} {...actions} />,
+		<AuthSettingsView settings={ready} supported result={{ state: "pending" }} {...actions} />,
 	);
 	expect(html).toContain('disabled="">Create passkey</button>');
 	expect(html).toContain('role="status">Creating passkey');
@@ -46,13 +73,13 @@ test("pending enrollment disables creation and announces progress", () => {
 
 test("success and failure feedback allow another enrollment", () => {
 	const success = renderToStaticMarkup(
-		<AuthSettingsView eligibility={{ state: "ready" }} supported result={{ state: "success" }} {...actions} />,
+		<AuthSettingsView settings={ready} supported result={{ state: "success" }} {...actions} />,
 	);
 	expect(success).toContain('role="status">Passkey created.');
 	expect(success).not.toContain("disabled");
 	const error = renderToStaticMarkup(
 		<AuthSettingsView
-			eligibility={{ state: "ready" }}
+			settings={ready}
 			supported
 			result={{ state: "error", message: "Passkey creation was cancelled. Try again." }}
 			{...actions}

@@ -29,6 +29,13 @@ export type UiPasskeyEligibility =
 	| { state: "github-required"; githubLoginUrl: string }
 	| { state: "unavailable" };
 
+export interface UiAuthSettings {
+	githubUsername?: string;
+	/** Absent when passkey storage is unavailable. */
+	passkeys?: { transports: string[] }[];
+	enrollment: UiPasskeyEligibility;
+}
+
 export interface UiServiceSummary {
 	serviceId: string;
 	description?: string;

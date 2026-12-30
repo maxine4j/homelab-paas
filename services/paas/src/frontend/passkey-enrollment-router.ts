@@ -1,4 +1,4 @@
-import type { UiPasskeyEligibility } from "@homelab-paas/shared-contracts";
+import type { UiAuthSettings, UiPasskeyEligibility } from "@homelab-paas/shared-contracts";
 import { bodyParser } from "@koa/bodyparser";
 import Router from "@koa/router";
 import type { Context } from "koa";
@@ -6,12 +6,15 @@ import { z } from "zod";
 
 import type { IPasskeySessionService } from "../ingress/auth/auth-service.ts";
 import { PasskeyRegistrationError, type IPasskeyRegistration } from "../ingress/auth/passkey-registration.ts";
+import type { IPasskeyStore } from "../ingress/auth/passkey-store.ts";
 import { parsePasskeyRegistration } from "../ingress/auth/passkey-webauthn.ts";
 import { logger } from "../util/logger.ts";
+import type { ManagementRequestState } from "./types.ts";
 
 export interface PasskeyEnrollmentDependencies {
 	sessions: { verifyEnrollmentSession: IPasskeySessionService["verifyEnrollmentSession"] };
 	registration: IPasskeyRegistration;
+	credentials: { listDisplayMetadata: IPasskeyStore["listDisplayMetadata"] };
 }
 
 const sessionCookie = "__Secure-paas_session";
@@ -61,18 +64,22 @@ const githubLoginUrl = (origin: string): string => {
 export const createPasskeyEnrollmentRouter = (
 	managementOrigin: (() => string) | undefined,
 	passkeys: PasskeyEnrollmentDependencies | undefined,
-): Router => {
-	const router = new Router();
+): Router<ManagementRequestState> => {
+	const router = new Router<ManagementRequestState>();
 	router.get(path, (context) => {
 		const origin = managementOrigin?.();
-		const token = readManagementSessionCookie(context);
+		const session = context.state.managementSession;
 		const eligibility: UiPasskeyEligibility =
-			!passkeys || !origin?.startsWith("https://")
+			!session || !passkeys || !origin?.startsWith("https://")
 				? { state: "unavailable" }
-				: token && passkeys.sessions.verifyEnrollmentSession(token)
+				: session.canEnrollPasskeys
 					? { state: "ready" }
 					: { state: "github-required", githubLoginUrl: githubLoginUrl(origin) };
-		context.body = eligibility;
+		context.body = {
+			githubUsername: session?.userId,
+			passkeys: session && passkeys?.credentials.listDisplayMetadata(session.userId),
+			enrollment: eligibility,
+		} satisfies UiAuthSettings;
 	});
 	for (const action of ["options", "verify"] as const) {
 		router.post(`${path}/${action}`, async (context) => {
