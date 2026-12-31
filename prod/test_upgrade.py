@@ -10,6 +10,14 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = "b" * 40
+PREVIOUS_SHA = "a" * 40
+IMAGE = "ghcr.io/maxine4j/homelab-paas"
+UPGRADE_COMMANDS = [
+    "config --quiet",
+    "pull --policy always paas",
+    "up -d --no-deps --pull never --wait --wait-timeout 120 paas",
+]
+HEALTH_COMMANDS = ["ps -q paas", "inspect paas-container"]
 
 
 class UpgradeTest(unittest.TestCase):
@@ -20,14 +28,18 @@ class UpgradeTest(unittest.TestCase):
         self.etc = self.root / "etc"
         self.etc.mkdir()
         self.compose = self.etc / "docker-compose.yaml"
-        self.compose.write_text("old-compose\n")
+        template = (ROOT / "prod/etc/homelab-paas/docker-compose.yaml").read_text()
+        self.installed = (template.replace("replace-with-release-tag-or-commit-sha", PREVIOUS_SHA)
+                          .replace("envoyproxy/envoy:v1.37.0", "envoyproxy/envoy:custom")
+                          .replace("platform: {}", "platform: {name: existing-platform}"))
+        self.compose.write_text(self.installed)
         for name in ("config.yaml", "envoy.yaml", "env/service.env"):
             path = self.etc / name
             path.parent.mkdir(exist_ok=True)
             path.write_text("keep-secret\n")
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for name in ("bash", "mktemp", "rm", "sed", "install", "cp", "mkdir"):
+        for name in ("bash", "mktemp", "rm", "mv"):
             (self.bin / name).symlink_to(shutil.which(name))
         self.executable("id", "#!/bin/sh\nprintf '0\\n'\n")
         self.executable("git", """#!/bin/sh
@@ -36,8 +48,6 @@ if [ "$1" = clone ]; then
     [ "${TEST_FAIL:-}" != clone ] || exit 1
     for arg do destination=$arg; done
     printf '%s' "$destination" > "$TEST_CHECKOUT"
-    mkdir -p "$destination/prod/etc/homelab-paas"
-    cp "$TEST_TEMPLATE" "$destination/prod/etc/homelab-paas/docker-compose.yaml"
 elif [ "$1" = -C ] && [ "$3" = rev-parse ] && [ "$4" = HEAD ]; then
     printf '%s\\n' "$TEST_SHA"
 else
@@ -45,15 +55,24 @@ else
 fi
 """)
         self.executable("docker", """#!/bin/bash
+if [[ "$1" == inspect ]]; then
+    [[ "$2" == --format && "$4" == paas-container ]] || exit 98
+    printf '%s\\n' 'inspect paas-container' >> "$TEST_LOG"
+    printf '%s\\n' "$TEST_HEALTH"
+    exit
+fi
 [[ "$1" == compose && "$2" == -f ]] || exit 98
 file=$3
 shift 3
-[[ -f "$file" ]] || exit 97
+[[ -f "$file" && "$file" == "$TEST_DIR/".docker-compose.upgrade.* ]] || exit 97
+[[ $(< "$file") == *"ghcr.io/maxine4j/homelab-paas:$TEST_SHA"* ]] || exit 96
+[[ $(< "$TEST_INSTALLED") == *"ghcr.io/maxine4j/homelab-paas:$TEST_PREVIOUS_SHA"* ]] || exit 95
 printf '%s\\n' "$*" >> "$TEST_LOG"
 case "$*" in
     'config --quiet') ;;
-    down) [[ $(< "$file") == old-compose ]] || exit 96 ;;
-    'up -d') [[ $(< "$file") == *"ghcr.io/maxine4j/homelab-paas:$TEST_SHA"* ]] || exit 95 ;;
+    'pull --policy always paas') ;;
+    'up -d --no-deps --pull never --wait --wait-timeout 120 paas') ;;
+    'ps -q paas') printf '%s\\n' paas-container ;;
     *) exit 94 ;;
 esac
 [[ "${TEST_FAIL:-}" != "$1" ]]
@@ -61,8 +80,11 @@ esac
         self.env = {
             **os.environ,
             "PATH": str(self.bin),
-            "TEST_TEMPLATE": str(ROOT / "prod/etc/homelab-paas/docker-compose.yaml"),
             "TEST_SHA": SHA,
+            "TEST_PREVIOUS_SHA": PREVIOUS_SHA,
+            "TEST_DIR": str(self.etc),
+            "TEST_INSTALLED": str(self.compose),
+            "TEST_HEALTH": "healthy",
             "TEST_LOG": str(self.root / "docker.log"),
             "TEST_CHECKOUT": str(self.root / "checkout-path"),
         }
@@ -89,28 +111,29 @@ esac
         path = self.root / "checkout-path"
         if path.exists():
             self.assertFalse(Path(path.read_text()).exists())
+        self.assertEqual(list(self.etc.glob(".docker-compose.upgrade.*")), [])
 
-    def test_replaces_only_compose_with_latest_main_sha_and_restarts(self):
+    def test_replaces_only_paas_and_saves_image_pin_after_health_check(self):
         result = self.run_upgrade()
         self.assertEqual(result.returncode, 0, result.stderr)
-        expected = Path(self.env["TEST_TEMPLATE"]).read_text().replace(
-            "replace-with-release-tag-or-commit-sha", SHA
-        )
+        expected = self.installed.replace(PREVIOUS_SHA, SHA)
         self.assertEqual(self.compose.read_text(), expected)
         self.assertEqual(self.compose.stat().st_mode & 0o777, 0o600)
         for name in ("config.yaml", "envoy.yaml", "env/service.env"):
             self.assertEqual((self.etc / name).read_text(), "keep-secret\n")
-        self.assertEqual(self.commands(), ["config --quiet", "down", "up -d"])
+        self.assertEqual(self.commands(), UPGRADE_COMMANDS + HEALTH_COMMANDS)
         self.assert_checkout_removed()
 
     def test_preparation_failures_leave_running_installation_untouched(self):
-        for failure in ("clone", "config"):
+        for failure, expected in (("clone", []), ("config", UPGRADE_COMMANDS[:1]),
+                                  ("pull", UPGRADE_COMMANDS[:2])):
             with self.subTest(failure=failure):
+                (self.root / "docker.log").unlink(missing_ok=True)
                 self.env["TEST_FAIL"] = failure
                 result = self.run_upgrade()
                 self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(self.compose.read_text(), "old-compose\n")
-                self.assertNotIn("down", self.commands())
+                self.assertEqual(self.compose.read_text(), self.installed)
+                self.assertEqual(self.commands(), expected)
                 self.assert_checkout_removed()
 
     def test_invalid_revision_fails_before_stopping(self):
@@ -118,32 +141,34 @@ esac
         result = self.run_upgrade()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.commands(), [])
-        self.assertEqual(self.compose.read_text(), "old-compose\n")
+        self.assertEqual(self.compose.read_text(), self.installed)
         self.assert_checkout_removed()
 
-    def test_missing_image_placeholder_fails_before_stopping(self):
-        template = self.root / "invalid.yaml"
-        template.write_text("services: {}\n")
-        self.env["TEST_TEMPLATE"] = str(template)
+    def test_missing_paas_image_fails_before_stopping(self):
+        self.compose.write_text(self.installed.replace("    paas:", "    other:"))
         result = self.run_upgrade()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.commands(), [])
-        self.assertEqual(self.compose.read_text(), "old-compose\n")
+        self.assertIn(PREVIOUS_SHA, self.compose.read_text())
         self.assert_checkout_removed()
 
-    def test_down_failure_does_not_replace_compose_or_start(self):
-        self.env["TEST_FAIL"] = "down"
-        result = self.run_upgrade()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.compose.read_text(), "old-compose\n")
-        self.assertEqual(self.commands(), ["config --quiet", "down"])
-        self.assert_checkout_removed()
-
-    def test_up_failure_is_reported_and_checkout_removed(self):
+    def test_replacement_failure_preserves_previous_pin_and_reports_recovery(self):
         self.env["TEST_FAIL"] = "up"
         result = self.run_upgrade()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(SHA, self.compose.read_text())
+        self.assertEqual(self.compose.read_text(), self.installed)
+        self.assertIn(f"{IMAGE}:{PREVIOUS_SHA}", result.stderr)
+        self.assertIn("logs --tail=100 paas", result.stderr)
+        self.assertEqual(self.commands(), UPGRADE_COMMANDS)
+        self.assert_checkout_removed()
+
+    def test_unhealthy_replacement_preserves_previous_pin(self):
+        self.env["TEST_HEALTH"] = "unhealthy"
+        result = self.run_upgrade()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.compose.read_text(), self.installed)
+        self.assertIn(f"{IMAGE}:{PREVIOUS_SHA}", result.stderr)
+        self.assertEqual(self.commands(), UPGRADE_COMMANDS + HEALTH_COMMANDS)
         self.assert_checkout_removed()
 
     def test_nonroot_or_missing_installation_fails_before_clone(self):

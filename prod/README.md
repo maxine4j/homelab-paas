@@ -67,6 +67,29 @@ Live settings can be saved through the management UI, or edited on the host and 
 sudo docker compose -f /etc/homelab-paas/docker-compose.yaml restart paas
 ```
 
-For an image update, edit the pinned image tag, then run `up -d` again. Compose pulls the new image if missing and replaces the changed bootstrap containers. To refresh an image under the same tag, use `up -d --pull always`. Verify logs, login, TLS and routes after updates. Descriptor changes are reconciled from committed Git revisions; referenced application secret changes are reread on polling passes. See [reconciliation](../docs/reconciliation-and-deployments.md).
+Descriptor changes are reconciled from committed Git revisions. Referenced application secret changes are reread on polling passes. See [reconciliation](../docs/reconciliation-and-deployments.md).
 
 Retain `/var/homelab-paas`, configuration and secret files, generated credentials, and all application bind-mount data across restarts and updates. Bootstrap container replacement does not remove Docker-managed workloads or service networks. Do not prune platform resources or delete persistent state to repair deployment failures. Backups and disaster recovery remain operator responsibilities outside the current platform scope.
+
+### Host-side control-plane upgrade and recovery
+
+Copy [upgrade-paas.sh](upgrade-paas.sh) to `~/upgrade-paas.sh` on the Docker host and run it over host access, including when the management UI is unavailable.
+
+```sh
+sudo bash ~/upgrade-paas.sh
+```
+
+Run one upgrade at a time. Use Docker Compose v2 with support for `up --wait` and `pull --policy`. Keep the `paas` image pin in the installed Compose file in the production template's unquoted `image:` format. The script resolves the latest `main` commit through Git, validates the installed Compose configuration with the proposed image pin, and pulls that commit's image before changing the running service. Wait for [CI image publication](../docs/development.md#continuous-integration-and-image-publishing) and authenticate to GHCR as the user running the script if required.
+
+Compose replaces only `paas`. Envoy and application containers continue running on their existing networks. The installed Compose file is updated after the replacement passes its Docker health check, preserving the Envoy and network definitions. Verify logs, login, TLS and application routes using the [production checks](#start-and-verify).
+
+If validation or pull fails, correct the reported issue and retry. If replacement or health verification fails, inspect the PaaS logs. To restore the prior image, use the installed Compose file, which still references it. The old image may need to be pulled again if [Docker cleanup](../docs/reconciliation-and-deployments.md#docker-disk-cleanup) removed its local copy.
+
+```sh
+sudo docker compose -f /etc/homelab-paas/docker-compose.yaml logs --tail=100 paas
+sudo docker compose -f /etc/homelab-paas/docker-compose.yaml up -d --no-deps --wait --wait-timeout 120 paas
+```
+
+### Bootstrap or Envoy maintenance
+
+Schedule a maintenance window for changes to Compose service definitions, Envoy's image or bootstrap, or the platform network. Review the release's bootstrap requirements, merge the required changes into the installed Compose file, and validate it with `docker compose config --quiet` before applying it. For changes that require both containers, bring up the updated `paas` first and wait for it to generate a healthy bootstrap. Then recreate Envoy with `docker compose up -d --no-deps --force-recreate envoy` against the installed file. Envoy recreation interrupts ingress. For network changes, plan the required detach and reattach operations for existing endpoints before replacing the network. Follow the [socket rollout requirements](../docs/networking-and-auth.md#static-ingress-transport) when changing the static ingress transport, and repeat the [production checks](#start-and-verify) after maintenance.
