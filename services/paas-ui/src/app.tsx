@@ -27,7 +27,7 @@ type ViewResult<T> = ApiResult<T> & { refresh(): void };
 export const viewPaths = (route: Route): { snapshot?: string; events?: string } => ({
 	snapshot:
 		route.page === "cluster"
-			? route.tab === "auth"
+			? route.tab === "auth" || route.tab === "versions"
 				? undefined
 				: "/cluster"
 			: route.page === "services"

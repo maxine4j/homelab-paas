@@ -10,7 +10,10 @@ export const parseRoute = (hash: string): Route => {
 	if (
 		parts.length === 2
 		&& parts.at(0) === "cluster"
-		&& (clusterTab === "logs" || clusterTab === "ingress-logs" || clusterTab === "auth")
+		&& (clusterTab === "logs"
+			|| clusterTab === "ingress-logs"
+			|| clusterTab === "auth"
+			|| clusterTab === "versions")
 	)
 		return { page: "cluster", tab: clusterTab };
 	const serviceId = parts.at(1);

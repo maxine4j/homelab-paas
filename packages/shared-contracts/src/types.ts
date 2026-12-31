@@ -178,3 +178,19 @@ export interface UiSecretsUpdate {
 	revision: string;
 	changes: { name: string; value: string }[];
 }
+export type UiPaasVersions = {
+	installed: { version?: string; revision?: string };
+} & (
+	| {
+			status: "up-to-date" | "update-available" | "comparison-unavailable";
+			candidate: { version: string; image: string; release?: { title: string; url: string } };
+			unpublishedVersion?: string;
+	  }
+	| { status: "image-unpublished"; unpublishedVersion: string }
+	| { status: "no-releases" }
+	| {
+			status: "discovery-failed";
+			reason: "source-config" | "release-source" | "registry-access" | "registry-unavailable" | "registry-digest";
+			message: string;
+	  }
+);

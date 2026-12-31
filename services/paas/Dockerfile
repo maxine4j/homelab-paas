@@ -30,7 +30,9 @@ RUN --mount=type=cache,id=homelab-paas-pnpm,target=/pnpm/store \
 
 FROM base AS runner
 ARG BUILD_SHA=unknown
+ARG BUILD_VERSION
 ENV BUILD_SHA=$BUILD_SHA
+ENV BUILD_VERSION=$BUILD_VERSION
 LABEL homelab-paas.revision=$BUILD_SHA
 RUN apk add --no-cache git openssh-client openssl
 ENV NODE_ENV=production

@@ -14,6 +14,7 @@ import {
 	type IServiceLifecycle,
 	type IServiceRedeployer,
 } from "../reconciler/reconciler-service.ts";
+import type { IVersionDiscovery } from "../releases/version-discovery.ts";
 import { logger } from "../util/logger.ts";
 import { PaasUiError, type IPaasUiService } from "./paas-ui-service.ts";
 import {
@@ -46,6 +47,7 @@ export const createPaasUiRouter = (
 	secrets?: IServiceSecrets,
 	lifecycle?: IServiceLifecycle,
 	passkeys?: PasskeyEnrollmentDependencies,
+	versions?: IVersionDiscovery,
 ): Router<ManagementRequestState> => {
 	const router = new Router<ManagementRequestState>({ prefix: "/api/ui" });
 	router.use(async (context, next) => {
@@ -206,6 +208,11 @@ export const createPaasUiRouter = (
 	router.get("/cluster", async (context) => {
 		context.body = await service.getCluster();
 	});
+	if (versions) {
+		router.get("/cluster/versions", async (context) => {
+			context.body = await versions.discover();
+		});
+	}
 	router.get("/services/:serviceId/events", async (context) => {
 		context.body = await service.getEvents(context.params["serviceId"]!);
 	});

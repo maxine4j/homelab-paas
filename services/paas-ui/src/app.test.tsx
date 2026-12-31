@@ -4,6 +4,23 @@ import { afterEach, expect, test, vi } from "vitest";
 import { App, AppView, viewPaths } from "./app.tsx";
 import { parseRoute } from "./hooks/use-route.ts";
 
+test("Cluster Versions loads independently of the configuration snapshot", () => {
+	const route = parseRoute("#/cluster/versions");
+	expect(route).toEqual({ page: "cluster", tab: "versions" });
+	expect(viewPaths(route).snapshot).toBeUndefined();
+	const html = renderToStaticMarkup(
+		<AppView
+			route={route}
+			snapshot={{ error: "Config unavailable", refresh: () => {} }}
+			events={{ refresh: () => {} }}
+			logs={{}}
+		/>,
+	);
+	expect(html).toContain('href="#/cluster/versions" aria-current="page"');
+	expect(html).toContain("Checking for releases");
+	expect(html).not.toContain("Config unavailable");
+});
+
 test("direct navigation to Cluster Auth renders independently of the configuration snapshot", () => {
 	const route = parseRoute("#/cluster/auth");
 	expect(route).toEqual({ page: "cluster", tab: "auth" });

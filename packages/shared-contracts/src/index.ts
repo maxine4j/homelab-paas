@@ -44,4 +44,5 @@ export type {
 	UiConfigField,
 	UiConfigUpdate,
 	UiGitRefresh,
+	UiPaasVersions,
 } from "./types.ts";

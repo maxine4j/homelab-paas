@@ -1,4 +1,11 @@
-import type { UiAuthSettings, UiCluster, UiResource, UiService, UiServiceEvent } from "@homelab-paas/shared-contracts";
+import type {
+	UiAuthSettings,
+	UiCluster,
+	UiPaasVersions,
+	UiResource,
+	UiService,
+	UiServiceEvent,
+} from "@homelab-paas/shared-contracts";
 import type { Plugin } from "vite";
 
 const revision = "b7e92a43c0d851fa6e129b0d2c7a8e5409631fba";
@@ -247,6 +254,12 @@ export const mockApi = (): Plugin => ({
 			const path = request.url?.split("?").at(0);
 			let data: unknown;
 			if (path === "/cluster") data = cluster;
+			if (path === "/cluster/versions")
+				data = {
+					installed: { version: "v1.0.0", revision },
+					status: "update-available",
+					candidate: { version: "v1.1.0", image: `ghcr.io/example/paas@sha256:${"0".repeat(64)}` },
+				} satisfies UiPaasVersions;
 			if (path === "/auth/passkeys")
 				data = {
 					githubUsername: "octocat",

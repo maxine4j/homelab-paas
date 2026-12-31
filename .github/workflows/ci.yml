@@ -132,6 +132,7 @@ jobs:
                   tag="$GITHUB_SHA"
                   if [[ "$GITHUB_REF_TYPE" == tag ]]; then
                       tag="$GITHUB_REF_NAME"
+                      echo "version=$tag" >> "$GITHUB_OUTPUT"
                   fi
                   echo "ref=$image:$tag" >> "$GITHUB_OUTPUT"
                   echo "test-service-image=$image/test-service" >> "$GITHUB_OUTPUT"
@@ -139,10 +140,12 @@ jobs:
             - name: Build control-plane image
               env:
                   IMAGE_REF: ${{ steps.image.outputs.ref }}
+                  BUILD_VERSION: ${{ steps.image.outputs.version }}
               run: >-
                   docker buildx build --builder homelab-paas-build --platform linux/amd64
                   --file services/paas/Dockerfile --tag "$IMAGE_REF"
                   --build-arg "BUILD_SHA=$GITHUB_SHA"
+                  --build-arg "BUILD_VERSION=$BUILD_VERSION"
                   --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
                   --label "org.opencontainers.image.revision=$GITHUB_SHA" --load .
             - name: Build test-service image
@@ -190,6 +193,7 @@ jobs:
                   tag="$GITHUB_SHA"
                   if [[ "$GITHUB_REF_TYPE" == tag ]]; then
                       tag="$GITHUB_REF_NAME"
+                      echo "version=$tag" >> "$GITHUB_OUTPUT"
                   fi
                   echo "ref=$image:$tag" >> "$GITHUB_OUTPUT"
                   echo "test-service-image=$image/test-service" >> "$GITHUB_OUTPUT"
@@ -201,10 +205,12 @@ jobs:
             - name: Build and publish control-plane image
               env:
                   IMAGE_REF: ${{ steps.image.outputs.ref }}
+                  BUILD_VERSION: ${{ steps.image.outputs.version }}
               run: >-
                   docker buildx build --platform linux/amd64
                   --file services/paas/Dockerfile --tag "$IMAGE_REF"
                   --build-arg "BUILD_SHA=$GITHUB_SHA"
+                  --build-arg "BUILD_VERSION=$BUILD_VERSION"
                   --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
                   --label "org.opencontainers.image.revision=$GITHUB_SHA" --push .
             - name: Build and publish test-service image

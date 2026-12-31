@@ -1,3 +1,4 @@
+import type { UiPaasVersions } from "@homelab-paas/shared-contracts";
 import Koa from "koa";
 import { expect, test, vi } from "vitest";
 
@@ -65,6 +66,11 @@ const fixture = async (authenticated = true) => {
 		})),
 		update: vi.fn(async (_id: string, _update: unknown) => ({ revision: "r2", variables: [] })),
 	};
+	const discover = vi.fn(async (): Promise<UiPaasVersions> => ({
+		installed: { version: "v1.0.0" },
+		status: "image-unpublished",
+		unpublishedVersion: "v1.1.0",
+	}));
 	const router = createPaasUiRouter(
 		service,
 		{ refreshOne, refreshAll },
@@ -75,6 +81,8 @@ const fixture = async (authenticated = true) => {
 		},
 		secrets,
 		{ pause, resume },
+		undefined,
+		{ discover },
 	);
 	const server = await startTestApi(new Koa().use(router.routes()).use(router.allowedMethods()));
 	return {
@@ -88,8 +96,28 @@ const fixture = async (authenticated = true) => {
 		secrets,
 		pause,
 		resume,
+		discover,
 	};
 };
+
+test.each([true, false])(
+	"version discovery checks the session before reading releases (session valid: %s)",
+	async (authenticated) => {
+		const f = await fixture(authenticated);
+		try {
+			const response = await fetch(`${f.origin}/api/ui/cluster/versions`);
+			expect(response.status).toBe(authenticated ? 200 : 401);
+			expect(response.headers.get("cache-control")).toBe("no-store");
+			const data: unknown = await response.json();
+			expect(f.discover).toHaveBeenCalledTimes(authenticated ? 1 : 0);
+			if (authenticated)
+				expect(data).toMatchObject({ status: "image-unpublished", installed: { version: "v1.0.0" } });
+			expect(f.redeploy).not.toHaveBeenCalled();
+		} finally {
+			await f.close();
+		}
+	},
+);
 
 test.each(["pause", "resume"] as const)(
 	"%s requires a session and same-origin intent, maps errors and completes without a body",

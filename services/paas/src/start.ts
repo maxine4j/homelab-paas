@@ -98,6 +98,8 @@ import { WorkerResourceReconciler } from "./reconciler/resources/worker/worker-r
 import { ServiceEventStore } from "./reconciler/service-event-store.ts";
 import { ServicePauseService } from "./reconciler/service-pause-service.ts";
 import type { DescriptorDecoder } from "./reconciler/types.ts";
+import { GithubReleaseSource } from "./releases/github-release-source.ts";
+import { VersionDiscovery } from "./releases/version-discovery.ts";
 import { createStaticRouter } from "./static/static-router.ts";
 import { StaticService } from "./static/static-service.ts";
 import { StaticStore } from "./static/static-store.ts";
@@ -480,6 +482,11 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		secrets,
 		gitRefresh,
 		passkeyEnrollment,
+		new VersionDiscovery(
+			new GithubReleaseSource(process.env["PAAS_RELEASE_REPOSITORY"] ?? "maxine4j/homelab-paas", fetch),
+			process.env["BUILD_VERSION"],
+			config.getBuildRevision(),
+		),
 	);
 	app.use(ui.routes()).use(ui.allowedMethods());
 	app.use(createFrontendRouter(frontend, authAuthority).routes());

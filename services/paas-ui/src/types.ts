@@ -19,7 +19,7 @@ export type ResourceTab = "config" | "descriptor" | "logs";
 export type ServiceTab = "overview" | "resources" | "descriptor";
 export type Route =
 	| { page: "services" }
-	| { page: "cluster"; tab?: "config" | "logs" | "ingress-logs" | "auth" }
+	| { page: "cluster"; tab?: "config" | "logs" | "ingress-logs" | "auth" | "versions" }
 	| { page: "missing" }
 	| { page: "service"; serviceId: string; tab?: ServiceTab }
 	| { page: "events"; serviceId: string }
