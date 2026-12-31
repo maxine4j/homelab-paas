@@ -179,6 +179,20 @@ Discovery orders stable `vX.Y.Z` Git tags by numeric version and checks the corr
 
 `unpublishedVersion` identifies the highest tag when it has no manifest, including when an older published candidate exists. Failure responses omit candidates, credentials, provider response bodies and raw registry headers. The discovery service also exposes this contract to backend update orchestration, which can use the pinned image reference from `update-available`.
 
+## Control-plane update API
+
+`GET` and `POST /api/ui/cluster/update` use the existing management session checks and return `Cache-Control: no-store`. GET returns HTTP 200 with the latest persisted attempt or JSON `null` if there is none. An attempt exposes `attemptId`, `image`, `phase`, `startedAt`, `updatedAt` and an optional sanitized `failureCode`. Private recovery data stays on the host. The timestamps are ISO 8601 UTC. See the [control-plane update lifecycle](reconciliation-and-deployments.md#control-plane-updates) for terminal phases.
+
+POST requires an `Origin` matching the configured management origin, `X-Paas-Update: 1` and `Content-Type: application/json`. The JSON body is limited to 4 KiB and must contain exactly `{ "image": "ghcr.io/owner/repository@sha256:…" }`. The server checks release eligibility again when admitting the request. Clients can poll GET after management access returns and match the accepted `attemptId` to the persisted outcome.
+
+| Status | Meaning                                                                        |
+| ------ | ------------------------------------------------------------------------------ |
+| 202    | The updater launched. The response is `{ attemptId }`.                         |
+| 400    | The POST body or content type is invalid.                                      |
+| 403    | The POST origin or mutation header is missing or invalid.                      |
+| 409    | An attempt or unresolved recovery exists, or the selected image is ineligible. |
+| 503    | Discovery, storage or Docker is unavailable, or the bootstrap is unsupported.  |
+
 ## API and layers
 
 Inspection endpoints are `GET` (also supporting `HEAD`) under `/api/ui`. Responses use `Cache-Control: no-store`; unknown items return 404 and unavailable data 503. The API router independently verifies configured sessions and returns 401 for missing or invalid sessions on requests that reach it directly; external requests through authenticated management ingress redirect to login first. Unsupported methods are rejected. Unknown API paths never fall back to the SPA.
@@ -187,6 +201,7 @@ Inspection endpoints are `GET` (also supporting `HEAD`) under `/api/ui`. Respons
 | ------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | `/cluster`                                                                | Cluster identity, redacted configuration, revision and field metadata |
 | `/cluster/versions`                                                       | Installed version and release discovery                               |
+| `/cluster/update`                                                         | Latest control-plane update attempt or JSON `null`                    |
 | `/services`                                                               | Configured services with deployment summaries                         |
 | `/services/:serviceId`                                                    | Service source, descriptor status/revision and resources              |
 | `/services/:serviceId/events`                                             | Latest 200 safe service events, newest first                          |

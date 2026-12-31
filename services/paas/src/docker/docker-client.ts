@@ -5,7 +5,20 @@ import { DockerLogDecoder } from "./docker-log-decoder.ts";
 import type { IDockerTransport } from "./docker-transport.ts";
 import { DockerClientError } from "./errors.ts";
 export { DockerClientError } from "./errors.ts";
-import type { DockerContainer, DockerContainerDetails, DockerNetwork, DockerVolume, Labels } from "./types.ts";
+import type {
+	CreateControlPlaneReplacementOptions,
+	CreateControlPlaneUpdaterOptions,
+	DockerContainer,
+	DockerContainerDetails,
+	DockerControlPlaneConfig,
+	DockerControlPlaneContainer,
+	DockerControlPlaneHostConfig,
+	DockerControlPlaneImage,
+	DockerHealthcheck,
+	DockerNetwork,
+	DockerVolume,
+	Labels,
+} from "./types.ts";
 
 export interface CreateContainerOptions {
 	name: string;
@@ -37,7 +50,15 @@ export interface IDockerClient {
 	disconnectNetwork(networkId: string, containerId: string): Promise<void>;
 	removeNetwork(id: string): Promise<void>;
 	listContainers(options?: { all?: boolean; labels?: Labels }): Promise<DockerContainer[]>;
-	inspectContainer(id: string): Promise<DockerContainerDetails | null>;
+	inspectContainer(id: string, timeoutMs?: number): Promise<DockerContainerDetails | null>;
+	/** Private inspection for the updater. The optional deadline applies to this request only. */
+	inspectControlPlane(id: string, timeoutMs?: number): Promise<DockerControlPlaneContainer | null>;
+	inspectControlPlaneImage(reference: string): Promise<DockerControlPlaneImage | null>;
+	/** Creates a stopped replacement. Omitted overrides inherit from the selected image. */
+	createControlPlaneReplacement(options: CreateControlPlaneReplacementOptions): Promise<string>;
+	/** Reserves the helper name by creating a stopped container. Start it independently. */
+	createControlPlaneUpdater(options: CreateControlPlaneUpdaterOptions): Promise<string>;
+	renameContainer(id: string, name: string): Promise<void>;
 	/** Returns a completed tail; live follows use IDockerLogClient. */
 	readContainerLogs(id: string): Promise<string>;
 	/** Nonrecursively assigns source roots to owner (default 1000:1000) using a short-lived helper.
@@ -176,8 +197,14 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 		}));
 	}
 
-	async inspectContainer(id: string): Promise<DockerContainerDetails | null> {
-		const response = await this.request("GET", `/containers/${encodeURIComponent(id)}/json`, undefined, [200, 404]);
+	async inspectContainer(id: string, timeoutMs?: number): Promise<DockerContainerDetails | null> {
+		const response = await this.request(
+			"GET",
+			`/containers/${encodeURIComponent(id)}/json`,
+			undefined,
+			[200, 404],
+			timeoutMs,
+		);
 		if (response.status === 404) return null;
 		const data = decode(container, response.body);
 		return {
@@ -214,6 +241,143 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 				]),
 			),
 		};
+	}
+
+	async inspectControlPlane(id: string, timeoutMs?: number): Promise<DockerControlPlaneContainer | null> {
+		const response = await this.request(
+			"GET",
+			`/containers/${encodeURIComponent(id)}/json`,
+			undefined,
+			[200, 404],
+			timeoutMs,
+		);
+		if (response.status === 404) return null;
+		const data = decode(controlPlaneContainer, response.body);
+		const health = data.State.Health;
+		return {
+			id: data.Id,
+			name: data.Name.slice(1),
+			imageId: data.Image,
+			imageReference: data.Config.Image,
+			running: data.State.Running,
+			startedAt: data.State.StartedAt,
+			health: health
+				? {
+						status: health.Status,
+						probes: (health.Log ?? []).map((probe) => ({
+							completedAt: probe.End,
+							exitCode: probe.ExitCode,
+						})),
+					}
+				: undefined,
+			config: this.readControlPlaneConfig(data.Config),
+			host: this.readControlPlaneHost(data.HostConfig),
+			networks: Object.fromEntries(
+				Object.entries(data.NetworkSettings.Networks).map(([name, endpoint]) => [
+					name,
+					{
+						id: endpoint.NetworkID,
+						aliases: endpoint.Aliases ?? [],
+						ipam: endpoint.IPAMConfig
+							? {
+									ipv4Address: endpoint.IPAMConfig.IPv4Address,
+									ipv6Address: endpoint.IPAMConfig.IPv6Address,
+									linkLocalIps: endpoint.IPAMConfig.LinkLocalIPs,
+								}
+							: undefined,
+						gatewayPriority: endpoint.GwPriority,
+					},
+				]),
+			),
+		};
+	}
+
+	async inspectControlPlaneImage(reference: string): Promise<DockerControlPlaneImage | null> {
+		const response = await this.request(
+			"GET",
+			`/images/${encodeURIComponent(reference)}/json`,
+			undefined,
+			[200, 404],
+		);
+		if (response.status === 404) return null;
+		const data = decode(controlPlaneImage, response.body);
+		return { id: data.Id, config: this.readControlPlaneConfig(data.Config) };
+	}
+
+	async createControlPlaneReplacement(options: CreateControlPlaneReplacementOptions): Promise<string> {
+		const config = options.overrides;
+		const response = await this.request(
+			"POST",
+			`/containers/create?name=${encodeURIComponent(options.name)}`,
+			{
+				Image: options.image,
+				Entrypoint: config.entrypoint,
+				Cmd: config.command,
+				Env:
+					config.env
+					&& Object.entries(config.env).map(([key, value]) =>
+						value === undefined ? key : `${key}=${value}`,
+					),
+				Labels: config.labels,
+				Healthcheck: config.healthcheck && this.writeHealthcheck(config.healthcheck),
+				User: config.user,
+				WorkingDir: config.workingDirectory,
+				StopSignal: config.stopSignal,
+				StopTimeout: config.stopTimeout,
+				HostConfig: { ...this.writeControlPlaneHost(options.host), AutoRemove: false },
+				NetworkingConfig: {
+					EndpointsConfig: Object.fromEntries(
+						Object.entries(options.networks).map(([name, endpoint]) => [
+							name,
+							{
+								Aliases: endpoint.aliases,
+								IPAMConfig: endpoint.ipam
+									? {
+											IPv4Address: endpoint.ipam.ipv4Address,
+											IPv6Address: endpoint.ipam.ipv6Address,
+											LinkLocalIPs: endpoint.ipam.linkLocalIps,
+										}
+									: undefined,
+								GwPriority: endpoint.gatewayPriority,
+							},
+						]),
+					),
+				},
+			},
+			[201],
+		);
+		return decode(identity, response.body).Id;
+	}
+
+	async createControlPlaneUpdater(options: CreateControlPlaneUpdaterOptions): Promise<string> {
+		const response = await this.request(
+			"POST",
+			`/containers/create?name=${encodeURIComponent(options.name)}`,
+			{
+				Image: options.imageId,
+				Entrypoint: options.entrypoint,
+				Cmd: options.args,
+				Labels: options.labels,
+				Healthcheck: { Test: ["NONE"] },
+				HostConfig: {
+					...this.writeControlPlaneHost(options.host),
+					NetworkMode: "none",
+					AutoRemove: true,
+					RestartPolicy: { Name: "no" },
+				},
+			},
+			[201],
+		);
+		return decode(identity, response.body).Id;
+	}
+
+	async renameContainer(id: string, name: string): Promise<void> {
+		await this.request(
+			"POST",
+			`/containers/${encodeURIComponent(id)}/rename?name=${encodeURIComponent(name)}`,
+			undefined,
+			[204],
+		);
 	}
 
 	async createContainer(options: CreateContainerOptions): Promise<string> {
@@ -417,6 +581,109 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 		}
 		return reclaimedBytes;
 	}
+
+	private readControlPlaneConfig(config: z.infer<typeof controlPlaneConfig>): DockerControlPlaneConfig {
+		const health = config.Healthcheck;
+		return {
+			command: config.Cmd ?? undefined,
+			entrypoint: config.Entrypoint ?? undefined,
+			env: Object.fromEntries(
+				(config.Env ?? []).map((entry) => {
+					const index = entry.indexOf("=");
+					return index < 0 ? [entry, undefined] : [entry.slice(0, index), entry.slice(index + 1)];
+				}),
+			),
+			labels: config.Labels ?? {},
+			healthcheck: health
+				? {
+						test: health.Test ?? undefined,
+						interval: health.Interval,
+						timeout: health.Timeout,
+						startPeriod: health.StartPeriod,
+						startInterval: health.StartInterval,
+						retries: health.Retries,
+					}
+				: undefined,
+			user: config.User || undefined,
+			workingDirectory: config.WorkingDir || undefined,
+			stopSignal: config.StopSignal || undefined,
+			stopTimeout: config.StopTimeout ?? undefined,
+		};
+	}
+
+	private readControlPlaneHost(host: z.infer<typeof controlPlaneHost>): DockerControlPlaneHostConfig {
+		return {
+			binds: host.Binds ?? undefined,
+			mounts: host.Mounts?.map((mount) => ({
+				source: mount.Source,
+				target: mount.Target,
+				readOnly: mount.ReadOnly,
+				consistency: mount.Consistency,
+				propagation: mount.BindOptions?.Propagation,
+				createMountpoint: mount.BindOptions?.CreateMountpoint,
+				nonRecursive: mount.BindOptions?.NonRecursive,
+				readOnlyNonRecursive: mount.BindOptions?.ReadOnlyNonRecursive,
+				readOnlyForceRecursive: mount.BindOptions?.ReadOnlyForceRecursive,
+			})),
+			init: host.Init ?? undefined,
+			securityOptions: host.SecurityOpt ?? undefined,
+			restartPolicy: host.RestartPolicy
+				? {
+						name: host.RestartPolicy.Name,
+						maximumRetryCount: host.RestartPolicy.MaximumRetryCount,
+					}
+				: undefined,
+			networkMode: host.NetworkMode,
+			nanoCpus: host.NanoCpus,
+			memoryBytes: host.Memory,
+			readOnlyRoot: host.ReadonlyRootfs,
+			privileged: host.Privileged,
+		};
+	}
+
+	private writeControlPlaneHost(host: DockerControlPlaneHostConfig): object {
+		return {
+			Binds: host.binds,
+			Mounts: host.mounts?.map((mount) => ({
+				Type: "bind",
+				Source: mount.source,
+				Target: mount.target,
+				ReadOnly: mount.readOnly,
+				Consistency: mount.consistency,
+				BindOptions: {
+					Propagation: mount.propagation,
+					CreateMountpoint: mount.createMountpoint,
+					NonRecursive: mount.nonRecursive,
+					ReadOnlyNonRecursive: mount.readOnlyNonRecursive,
+					ReadOnlyForceRecursive: mount.readOnlyForceRecursive,
+				},
+			})),
+			Init: host.init,
+			SecurityOpt: host.securityOptions,
+			RestartPolicy: host.restartPolicy
+				? {
+						Name: host.restartPolicy.name,
+						MaximumRetryCount: host.restartPolicy.maximumRetryCount,
+					}
+				: undefined,
+			NetworkMode: host.networkMode,
+			NanoCpus: host.nanoCpus,
+			Memory: host.memoryBytes,
+			ReadonlyRootfs: host.readOnlyRoot,
+			Privileged: host.privileged,
+		};
+	}
+
+	private writeHealthcheck(health: DockerHealthcheck): object {
+		return {
+			Test: health.test,
+			Interval: health.interval,
+			Timeout: health.timeout,
+			StartPeriod: health.startPeriod,
+			StartInterval: health.startInterval,
+			Retries: health.retries,
+		};
+	}
 }
 
 const identity = z.object({ Id: z.string().min(1) });
@@ -463,6 +730,111 @@ const pullEvent = z.object({
 	error: z.string().optional(),
 	errorDetail: z.object({ message: z.string().optional() }).optional(),
 });
+
+const immutableImageId = z.string().regex(/^sha256:[0-9a-f]{64}$/);
+const timestamp = z.iso.datetime({ offset: true });
+const nonnegativeInteger = z.number().int().nonnegative();
+const strings = z.array(z.string());
+const healthcheckTest = strings.refine((test) => {
+	const kind = test.at(0);
+	return (
+		test.length === 0
+		|| (kind === "NONE" && test.length === 1)
+		|| (kind === "CMD" && test.length >= 2 && test.at(1) !== "")
+		|| (kind === "CMD-SHELL" && test.length === 2 && test.at(1) !== "")
+	);
+});
+const controlPlaneConfig = z.object({
+	Cmd: strings.nullish(),
+	Entrypoint: strings.nullish(),
+	Env: z.array(z.string().regex(/^[^=\0]+(?:=[\s\S]*)?$/)).nullish(),
+	Labels: labels.optional(),
+	User: z.string().optional(),
+	WorkingDir: z.string().optional(),
+	StopSignal: z.string().optional(),
+	StopTimeout: z.number().int().nullish(),
+	Healthcheck: z
+		.object({
+			Test: healthcheckTest.nullish(),
+			Interval: nonnegativeInteger.optional(),
+			Timeout: nonnegativeInteger.optional(),
+			StartPeriod: nonnegativeInteger.optional(),
+			StartInterval: nonnegativeInteger.optional(),
+			Retries: nonnegativeInteger.optional(),
+		})
+		.nullish(),
+});
+const controlPlaneHost = z.object({
+	Binds: z.array(z.string().regex(/^\/[^:]+:\/[^:]+(?::[^:]+)?$/)).nullish(),
+	Mounts: z
+		.array(
+			z.object({
+				Type: z.literal("bind"),
+				Source: z.string().startsWith("/"),
+				Target: z.string().startsWith("/"),
+				ReadOnly: z.boolean().optional(),
+				Consistency: z.string().optional(),
+				BindOptions: z
+					.object({
+						Propagation: z.string().optional(),
+						CreateMountpoint: z.boolean().optional(),
+						NonRecursive: z.boolean().optional(),
+						ReadOnlyNonRecursive: z.boolean().optional(),
+						ReadOnlyForceRecursive: z.boolean().optional(),
+					})
+					.nullish(),
+			}),
+		)
+		.nullish(),
+	Init: z.boolean().nullish(),
+	SecurityOpt: strings.nullish(),
+	RestartPolicy: z
+		.object({
+			Name: z.enum(["", "no", "always", "unless-stopped", "on-failure"]),
+			MaximumRetryCount: nonnegativeInteger,
+		})
+		.optional(),
+	NetworkMode: z.string().optional(),
+	NanoCpus: nonnegativeInteger.optional(),
+	Memory: nonnegativeInteger.optional(),
+	ReadonlyRootfs: z.boolean().optional(),
+	Privileged: z.boolean().optional(),
+});
+const controlPlaneContainer = z.object({
+	Id: z.string().regex(/^[0-9a-f]{64}$/),
+	Name: z.string().regex(/^\/[a-zA-Z0-9][a-zA-Z0-9_.-]*$/),
+	Image: immutableImageId,
+	Config: controlPlaneConfig.extend({ Image: z.string().min(1), Labels: labels }),
+	HostConfig: controlPlaneHost,
+	State: z.object({
+		Running: z.boolean(),
+		StartedAt: timestamp,
+		Health: z
+			.object({
+				Status: z.enum(["none", "starting", "healthy", "unhealthy"]),
+				Log: z.array(z.object({ End: timestamp, ExitCode: z.number().int() })).nullable(),
+			})
+			.nullish(),
+	}),
+	NetworkSettings: z.object({
+		Networks: z.record(
+			z.string(),
+			z.object({
+				NetworkID: z.string(),
+				Aliases: strings.nullish(),
+				IPAMConfig: z
+					.object({
+						IPv4Address: z.string().optional(),
+						IPv6Address: z.string().optional(),
+						LinkLocalIPs: strings.optional(),
+					})
+					.nullish(),
+				GwPriority: z.number().int().optional(),
+			}),
+		),
+	}),
+});
+const controlPlaneImage = z.object({ Id: immutableImageId, Config: controlPlaneConfig });
 
 function decode<T>(schema: z.ZodType<T>, body: string): T {
 	try {

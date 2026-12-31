@@ -194,3 +194,44 @@ export type UiPaasVersions = {
 			message: string;
 	  }
 );
+
+export const uiPaasUpdatePhases = [
+	"preparing",
+	"pulling",
+	"replacing",
+	"checking-health",
+	"rolling-back",
+	"succeeded",
+	"failed",
+	"rolled-back",
+	"rollback-failed",
+] as const;
+
+export const uiPaasUpdateFailureCodes = [
+	"bootstrap-unavailable",
+	"bootstrap-changed",
+	"bootstrap-write-failed",
+	"storage-failed",
+	"docker-unavailable",
+	"launch-failed",
+	"pull-failed",
+	"stop-failed",
+	"rename-failed",
+	"create-failed",
+	"start-failed",
+	"health-failed",
+	"health-timeout",
+	"restore-failed",
+] as const;
+
+export type UiPaasUpdatePhase = (typeof uiPaasUpdatePhases)[number];
+export type UiPaasUpdateFailureCode = (typeof uiPaasUpdateFailureCodes)[number];
+
+export interface UiPaasUpdateAttempt {
+	attemptId: string;
+	image: string;
+	phase: UiPaasUpdatePhase;
+	startedAt: string;
+	updatedAt: string;
+	failureCode?: UiPaasUpdateFailureCode;
+}

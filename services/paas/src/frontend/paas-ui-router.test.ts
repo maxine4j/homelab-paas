@@ -1,4 +1,7 @@
-import type { UiPaasVersions } from "@homelab-paas/shared-contracts";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { UiPaasUpdateAttempt, UiPaasVersions } from "@homelab-paas/shared-contracts";
 import Koa from "koa";
 import { expect, test, vi } from "vitest";
 
@@ -6,12 +9,21 @@ import { ConfigEditError } from "../config/paas-config.ts";
 import { SecretEditError } from "../config/secret-store.ts";
 import { GitRefreshError } from "../git/git-refresh-service.ts";
 import { RedeployError, ServiceLifecycleError } from "../reconciler/reconciler-service.ts";
+import { UpdateLaunchError } from "../update/update-launcher.ts";
+import { UpdateStore, type IUpdateStore } from "../update/update-store.ts";
+import * as files from "../util/file.ts";
 import { captureLogs } from "../util/test/logs.ts";
 import { startTestApi } from "../util/test/router.ts";
 import { createPaasUiRouter } from "./paas-ui-router.ts";
 import { PaasUiError, type IPaasUiService } from "./paas-ui-service.ts";
 
-const fixture = async (authenticated = true) => {
+const updatePath = "/api/ui/cluster/update";
+const updateOrigin = "https://management.example.test:8443";
+const updateImage = `ghcr.io/example/paas@sha256:${"a".repeat(64)}`;
+const updateHeaders = { origin: updateOrigin, "x-paas-update": "1", "content-type": "application/json" };
+const updateBody = JSON.stringify({ image: updateImage });
+
+const fixture = async (authenticated: boolean | "unconfigured" = true, updateStatus?: IUpdateStore["readLatest"]) => {
 	const calls: unknown[] = [];
 	const updateConfig = vi.fn(async (_update: unknown) => ({ config: {}, revision: "saved", fields: [] }));
 	const service: IPaasUiService = {
@@ -49,7 +61,7 @@ const fixture = async (authenticated = true) => {
 		},
 	};
 	const verifyManagementSession = vi.fn(() =>
-		authenticated ? { userId: "owner", canEnrollPasskeys: false } : undefined,
+		authenticated === true ? { userId: "owner", canEnrollPasskeys: false } : undefined,
 	);
 	const refreshOne = vi.fn(async (_id: string) => {});
 	const refreshAll = vi.fn(async () => [
@@ -71,11 +83,13 @@ const fixture = async (authenticated = true) => {
 		status: "image-unpublished",
 		unpublishedVersion: "v1.1.0",
 	}));
+	const launch = vi.fn(async (_image: string) => ({ attemptId: "update-test" }));
+	const readLatest = vi.fn(updateStatus ?? (async (): Promise<UiPaasUpdateAttempt | undefined> => undefined));
 	const router = createPaasUiRouter(
 		service,
 		{ refreshOne, refreshAll },
-		{ verifyManagementSession },
-		undefined,
+		authenticated === "unconfigured" ? undefined : { verifyManagementSession },
+		updateStatus ? () => updateOrigin : undefined,
 		{
 			redeploy,
 		},
@@ -83,6 +97,7 @@ const fixture = async (authenticated = true) => {
 		{ pause, resume },
 		undefined,
 		{ discover },
+		{ launch, readLatest },
 	);
 	const server = await startTestApi(new Koa().use(router.routes()).use(router.allowedMethods()));
 	return {
@@ -97,8 +112,149 @@ const fixture = async (authenticated = true) => {
 		pause,
 		resume,
 		discover,
+		launch,
+		readLatest,
 	};
 };
+
+test.each([false, "unconfigured"] as const)("update requires a management session (%s)", async (authenticated) => {
+	const f = await fixture(authenticated, async () => undefined);
+	try {
+		const path = f.origin + updatePath;
+		for (const response of [
+			await fetch(path),
+			await fetch(path, { method: "POST", headers: updateHeaders, body: updateBody }),
+		]) {
+			expect(response.status).toBe(401);
+			expect(response.headers.get("cache-control")).toBe("no-store");
+		}
+		expect(f.readLatest).not.toHaveBeenCalled();
+		expect(f.launch).not.toHaveBeenCalled();
+	} finally {
+		await f.close();
+	}
+});
+
+test("update rejects requests without configured origin, explicit intent and bounded JSON", async () => {
+	const f = await fixture(true, async () => undefined);
+	const send = (body: string, headers: Partial<typeof updateHeaders> = {}) =>
+		fetch(f.origin + updatePath, { method: "POST", body, headers: { ...updateHeaders, ...headers } });
+	try {
+		for (const headers of [{ origin: f.origin }, { origin: "" }, { "x-paas-update": "" }, { "x-paas-update": "2" }])
+			expect((await send(updateBody, headers)).status).toBe(403);
+		const wrongType = await send(updateBody, { "content-type": "text/plain" });
+		expect(wrongType.status).toBe(400);
+		for (const body of [
+			"",
+			"{",
+			"null",
+			"[]",
+			"{}",
+			'{"image":123}',
+			'{"image":" "}',
+			JSON.stringify({ image: updateImage, extra: true }),
+			JSON.stringify({ image: "a".repeat(8192) }),
+		])
+			expect((await send(body)).status).toBe(400);
+		expect(f.launch).not.toHaveBeenCalled();
+	} finally {
+		await f.close();
+	}
+});
+
+test("update maps admission failures to safe responses", async () => {
+	const f = await fixture(true, async () => undefined);
+	try {
+		for (const [code, status] of [
+			["ineligible", 409],
+			["unavailable", 503],
+		] as const) {
+			const image = code === "ineligible" ? `ghcr.io/example/paas@sha256:${"b".repeat(64)}` : updateImage;
+			f.launch.mockRejectedValueOnce(new UpdateLaunchError(code, { cause: new Error("private Docker error") }));
+			const response = await fetch(f.origin + updatePath, {
+				method: "POST",
+				headers: updateHeaders,
+				body: JSON.stringify({ image }),
+			});
+			expect(response.status).toBe(status);
+			expect(response.headers.get("cache-control")).toBe("no-store");
+			expect(await response.text()).not.toContain("private Docker error");
+			expect(f.launch).toHaveBeenLastCalledWith(image);
+		}
+		expect(f.discover).not.toHaveBeenCalled();
+	} finally {
+		await f.close();
+	}
+});
+
+test("update returns concurrent conflicts and accepts the first request only after launch", async () => {
+	const f = await fixture(true, async () => undefined);
+	const entered = Promise.withResolvers<void>();
+	const started = Promise.withResolvers<{ attemptId: string }>();
+	f.launch.mockImplementationOnce(() => {
+		entered.resolve();
+		return started.promise;
+	});
+	f.launch.mockRejectedValueOnce(new UpdateLaunchError("active"));
+	const send = () => fetch(f.origin + updatePath, { method: "POST", headers: updateHeaders, body: updateBody });
+	const first = send();
+	try {
+		await Promise.race([
+			entered.promise,
+			first.then((response) => {
+				throw new Error(`Request completed before launch with HTTP ${response.status}`);
+			}),
+		]);
+		expect((await send()).status).toBe(409);
+		started.resolve({ attemptId: "update-test" });
+		const response = await first;
+		expect(response.status).toBe(202);
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(await response.json()).toEqual({ attemptId: "update-test" });
+	} finally {
+		started.resolve({ attemptId: "update-test" });
+		await f.close();
+	}
+});
+
+test("update status reads persisted public fields through a fresh store", async () => {
+	const directory = await files.mkdtemp(join(tmpdir(), "paas-ui-update-"));
+	const writer = new UpdateStore(files, directory);
+	const reader = new UpdateStore(files, directory);
+	const f = await fixture(true, () => reader.readLatest());
+	const read = () => fetch(f.origin + updatePath);
+	try {
+		const empty = await read();
+		expect(empty.status).toBe(200);
+		expect(empty.headers.get("cache-control")).toBe("no-store");
+		expect(await empty.json()).toBeNull();
+		const attempt = {
+			attemptId: "update-test",
+			image: updateImage,
+			phase: "preparing",
+			startedAt: "2025-01-01T00:00:00.000Z",
+			updatedAt: "2025-01-01T00:00:00.000Z",
+		} satisfies UiPaasUpdateAttempt;
+		await writer.writeLatest(attempt);
+		expect(await (await read()).json()).toEqual(attempt);
+		await writer.writeRecovery(attempt.attemptId, {
+			priorContainerId: "b".repeat(64),
+			priorImageId: `sha256:${"c".repeat(64)}`,
+			priorContainerName: "previous",
+			bootstrapBytes: Buffer.from("private pin recovery"),
+		});
+		const terminal = { ...attempt, phase: "succeeded" } satisfies UiPaasUpdateAttempt;
+		await writer.writeLatest(terminal);
+		expect(await (await read()).json()).toEqual(terminal);
+		f.readLatest.mockRejectedValueOnce(new Error("private state path"));
+		const failed = await read();
+		expect(failed.status).toBe(503);
+		expect(await failed.text()).not.toContain("private state path");
+	} finally {
+		await f.close();
+		await files.rm(directory, { recursive: true, force: true });
+	}
+});
 
 test.each([true, false])(
 	"version discovery checks the session before reading releases (session valid: %s)",

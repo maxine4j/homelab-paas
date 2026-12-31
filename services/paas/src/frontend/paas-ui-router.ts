@@ -15,6 +15,8 @@ import {
 	type IServiceRedeployer,
 } from "../reconciler/reconciler-service.ts";
 import type { IVersionDiscovery } from "../releases/version-discovery.ts";
+import { UpdateLaunchError, type IUpdateLauncher } from "../update/update-launcher.ts";
+import type { IUpdateStore } from "../update/update-store.ts";
 import { logger } from "../util/logger.ts";
 import { PaasUiError, type IPaasUiService } from "./paas-ui-service.ts";
 import {
@@ -31,11 +33,17 @@ interface ManagementSessionVerifier {
 class UiRequestError extends Error {
 	constructor(
 		readonly status: 400 | 413,
+		message = "Invalid configuration request",
 		options?: ErrorOptions,
 	) {
-		super("Invalid configuration request", options);
+		super(message, options);
 	}
 }
+
+const updatePath = "/cluster/update";
+const updateRequest = z.strictObject({ image: z.string().regex(/^\S+$/) });
+const invalidUpdateRequest = "Invalid control-plane update request";
+const updateLaunchStatus = { active: 409, ineligible: 409, unavailable: 503 } as const;
 
 /** Management API; configured sessions are verified even behind Envoy. */
 export const createPaasUiRouter = (
@@ -48,6 +56,7 @@ export const createPaasUiRouter = (
 	lifecycle?: IServiceLifecycle,
 	passkeys?: PasskeyEnrollmentDependencies,
 	versions?: IVersionDiscovery,
+	update?: { launch: IUpdateLauncher["launch"]; readLatest: IUpdateStore["readLatest"] },
 ): Router<ManagementRequestState> => {
 	const router = new Router<ManagementRequestState>({ prefix: "/api/ui" });
 	router.use(async (context, next) => {
@@ -65,6 +74,11 @@ export const createPaasUiRouter = (
 			await next();
 		} catch (error) {
 			logger.error({ err: error }, "Management API request failed");
+			if (error instanceof UpdateLaunchError) {
+				context.status = updateLaunchStatus[error.code];
+				context.body = { message: error.message };
+				return;
+			}
 			context.status =
 				error instanceof UiRequestError
 					? error.status
@@ -213,6 +227,48 @@ export const createPaasUiRouter = (
 			context.body = await versions.discover();
 		});
 	}
+	if (update) {
+		router.use(updatePath, async (context, next) => {
+			if (!context.state.managementSession) {
+				context.status = 401;
+				context.body = { message: "A platform session is required" };
+				return;
+			}
+			await next();
+		});
+		router.get(updatePath, async (context) => {
+			const attempt = await update.readLatest();
+			// Koa treats a null body as no content.
+			context.type = "application/json";
+			context.body = attempt ?? "null";
+		});
+		router.post(
+			updatePath,
+			async (context, next) => {
+				const origin = managementOrigin?.();
+				if (!origin || context.get("origin") !== origin || context.get("x-paas-update") !== "1") {
+					context.status = 403;
+					context.body = { message: "Control-plane updates require a same-origin request" };
+					return;
+				}
+				if (!context.is("application/json")) throw new UiRequestError(400, invalidUpdateRequest);
+				await next();
+			},
+			bodyParser({
+				enableTypes: ["json"],
+				jsonLimit: "4kb",
+				onError(cause) {
+					throw new UiRequestError(400, invalidUpdateRequest, { cause });
+				},
+			}),
+			async (context) => {
+				const result = updateRequest.safeParse(context.request.body);
+				if (!result.success) throw new UiRequestError(400, invalidUpdateRequest);
+				context.body = await update.launch(result.data.image);
+				context.status = 202;
+			},
+		);
+	}
 	router.get("/services/:serviceId/events", async (context) => {
 		context.body = await service.getEvents(context.params["serviceId"]!);
 	});
@@ -238,7 +294,9 @@ export const createPaasUiRouter = (
 			enableTypes: ["json"],
 			jsonLimit: "64kb",
 			onError(error) {
-				throw new UiRequestError("status" in error && error.status === 413 ? 413 : 400, { cause: error });
+				throw new UiRequestError("status" in error && error.status === 413 ? 413 : 400, undefined, {
+					cause: error,
+				});
 			},
 		}),
 		async (context) => {

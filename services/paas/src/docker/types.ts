@@ -5,6 +5,100 @@ export type DockerVolume = Omit<ResourceVolume, "hostPath" | "name"> & { hostPat
 
 export type Labels = Record<string, string>;
 
+/** Raw Docker nanosecond durations. Omitted fields inherit the selected image's settings. */
+export interface DockerHealthcheck {
+	test?: string[];
+	interval?: number;
+	timeout?: number;
+	startPeriod?: number;
+	startInterval?: number;
+	retries?: number;
+}
+
+/** Private update inputs. Environment and other runtime settings may contain secrets. */
+export interface DockerControlPlaneConfig {
+	command?: string[];
+	entrypoint?: string[];
+	env?: Record<string, string | undefined>;
+	labels?: Labels;
+	healthcheck?: DockerHealthcheck;
+	user?: string;
+	workingDirectory?: string;
+	stopSignal?: string;
+	stopTimeout?: number;
+}
+
+export interface DockerControlPlaneHostConfig {
+	/** Docker short bind syntax, including SELinux and propagation flags. */
+	binds?: string[];
+	mounts?: {
+		source: string;
+		target: string;
+		readOnly?: boolean;
+		consistency?: string;
+		propagation?: string;
+		createMountpoint?: boolean;
+		nonRecursive?: boolean;
+		readOnlyNonRecursive?: boolean;
+		readOnlyForceRecursive?: boolean;
+	}[];
+	init?: boolean;
+	securityOptions?: string[];
+	restartPolicy?: { name: "" | "no" | "always" | "unless-stopped" | "on-failure"; maximumRetryCount: number };
+	networkMode?: string;
+	nanoCpus?: number;
+	memoryBytes?: number;
+	readOnlyRoot?: boolean;
+	privileged?: boolean;
+}
+
+export interface DockerControlPlaneEndpoint {
+	id: string;
+	aliases: string[];
+	ipam?: { ipv4Address?: string; ipv6Address?: string; linkLocalIps?: string[] };
+	gatewayPriority?: number;
+}
+
+export interface DockerControlPlaneContainer {
+	id: string;
+	name: string;
+	imageId: string;
+	imageReference: string;
+	running: boolean;
+	/** Docker RFC3339 timestamps with original fractional precision. */
+	startedAt: string;
+	health?: {
+		status: "none" | "starting" | "healthy" | "unhealthy";
+		probes: { completedAt: string; exitCode: number }[];
+	};
+	config: DockerControlPlaneConfig;
+	host: DockerControlPlaneHostConfig;
+	networks: Record<string, DockerControlPlaneEndpoint>;
+}
+
+export interface DockerControlPlaneImage {
+	id: string;
+	config: DockerControlPlaneConfig;
+}
+
+export interface CreateControlPlaneReplacementOptions {
+	name: string;
+	/** Pre-pulled immutable image ID or registry digest. */
+	image: string;
+	overrides: DockerControlPlaneConfig;
+	host: DockerControlPlaneHostConfig;
+	networks: Record<string, DockerControlPlaneEndpoint>;
+}
+
+export interface CreateControlPlaneUpdaterOptions {
+	name: string;
+	imageId: string;
+	entrypoint: string[];
+	args: string[];
+	host: DockerControlPlaneHostConfig;
+	labels: Labels;
+}
+
 export interface ClusterWorkload {
 	id: string;
 	serviceId: string;

@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
 import { request as httpsRequest } from "node:https";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import type { PlatformConfig } from "../../src/config/types.ts";
 import { JwtClient } from "../../src/ingress/auth/jwt-client.ts";
-import { mkdir, readFile, writeFile } from "../../src/util/file.ts";
+import { mkdir, readFile, rm, writeFile } from "../../src/util/file.ts";
 import { testConfig } from "../../src/util/test/config.ts";
 import { parseYaml, stringifyYaml } from "../../src/util/yaml.ts";
 import { MockGitHub } from "../mocks/github.ts";
@@ -19,6 +20,16 @@ import { waitFor } from "./wait.ts";
 const execute = promisify(execFile);
 const fixtures = resolve(import.meta.dirname, "../fixtures");
 const root = resolve(import.meta.dirname, "../../../..");
+const registryHost = "ghcr.io";
+const registryTrust = `/etc/docker/certs.d/${registryHost}`;
+
+interface UpdateFixture {
+	image: string;
+	previousImageId: string;
+	replacementImageId: string;
+	registry: string;
+	bootstrapPath: string;
+}
 
 /** One test owns one cluster, bare Git remote, state directory and OAuth server. */
 export class ContainerEnvironment {
@@ -34,8 +45,20 @@ export class ContainerEnvironment {
 	private composeEnvironment: NodeJS.ProcessEnv = {};
 	private readonly descriptions: Record<string, string> = {};
 	private browserContainer: string | undefined;
+	private installedBootstrap: string | undefined;
+	private originalHosts: string | undefined;
+	private registryTrustCreated = false;
 
-	async start(production = false): Promise<void> {
+	async start(mode: "update", candidate?: "unstartable"): Promise<UpdateFixture>;
+	async start(mode?: boolean): Promise<void>;
+	async start(mode: boolean | "update" = false, candidate?: "unstartable"): Promise<UpdateFixture | void> {
+		if (
+			mode === "update"
+			&& (process.env["PAAS_PRIVATE_TEST_ENGINE"] !== "1"
+				|| process.env["DOCKER_HOST"]
+				|| process.env["DOCKER_CONTEXT"])
+		)
+			throw new Error("The update fixture requires the disposable local Engine");
 		this.directory = await artifactDirectory(this.cluster);
 		this.git = new TestGit(this.directory);
 		await this.git.init();
@@ -78,7 +101,10 @@ export class ContainerEnvironment {
 			TEST_HTTP_PORT: String(this.config.ingress.httpPort),
 			TEST_HTTPS_PORT: String(this.config.ingress.httpsPort),
 		};
-		if (!production) {
+		let update: UpdateFixture | undefined;
+		if (mode === "update") {
+			update = await this.prepareUpdate(candidate);
+		} else if (!mode) {
 			const origin = this.github.server.url.replace("127.0.0.1", "host.docker.internal");
 			await writeFile(
 				`${this.directory}/override.yaml`,
@@ -103,6 +129,7 @@ export class ContainerEnvironment {
 				`${service} ready checkpoint`,
 				async () => (await this.checkpoint(service))?.phase === "ready",
 			);
+		return update;
 	}
 
 	url(service: string, path = "/"): string {
@@ -173,13 +200,13 @@ export class ContainerEnvironment {
 	request(
 		url: string,
 		cookie = "",
-		options: { method?: "GET" | "POST"; headers?: Record<string, string> } = {},
+		options: { method?: "GET" | "POST"; headers?: Record<string, string>; body?: string; ca?: string } = {},
 	): Promise<Response> {
 		return new Promise((resolve, reject) => {
 			const req = httpsRequest(
 				url,
 				{
-					ca: this.ca,
+					ca: options.ca ?? this.ca,
 					method: options.method ?? "GET",
 					family: 4,
 					lookup: (_host, _options, callback) => callback(null, "127.0.0.1", 4),
@@ -201,7 +228,7 @@ export class ContainerEnvironment {
 			);
 			req.on("timeout", () => req.destroy(new Error(`HTTPS observation timed out: ${url}`)));
 			req.on("error", reject);
-			req.end();
+			req.end(options.body);
 		});
 	}
 
@@ -222,8 +249,9 @@ export class ContainerEnvironment {
 	}
 
 	async compose(args: string[]): Promise<string> {
-		const files = ["-f", join(fixtures, "compose.yaml")];
-		if (await readFile(`${this.directory}/override.yaml`)) files.push("-f", `${this.directory}/override.yaml`);
+		const files = ["-f", this.installedBootstrap ?? join(fixtures, "compose.yaml")];
+		if (!this.installedBootstrap && (await readFile(`${this.directory}/override.yaml`)))
+			files.push("-f", `${this.directory}/override.yaml`);
 		return this.docker(["compose", "-p", this.cluster, ...files, ...args], this.composeEnvironment);
 	}
 
@@ -328,6 +356,89 @@ export class ContainerEnvironment {
 		if (networks.length) await attempt(() => this.docker(["network", "rm", ...networks]));
 		// Image IDs are shared test inputs; keep their bytes available for later tests.
 		await attempt(() => this.github.server.close());
+		const hosts = this.originalHosts;
+		if (hosts !== undefined) await attempt(() => writeFile("/etc/hosts", hosts));
+		if (this.registryTrustCreated) await attempt(() => rm(registryTrust, { recursive: true }));
 		if (failures.length) throw new AggregateError(failures, "Test cluster cleanup failed");
+	}
+
+	private async prepareUpdate(candidateTarget = "replacement"): Promise<UpdateFixture> {
+		// Docker resolves the production-shaped reference entirely within this disposable runner.
+		const tlsDirectory = join(this.directory, "registry-tls");
+		const tls = await createTls(tlsDirectory, registryHost);
+		await mkdir("/etc/docker/certs.d", { recursive: true });
+		await mkdir(registryTrust);
+		this.registryTrustCreated = true;
+		await writeFile(join(registryTrust, "ca.crt"), tls.ca);
+		this.originalHosts = await readFile("/etc/hosts");
+		if (this.originalHosts === undefined) throw new Error("The private Engine's hosts file is missing");
+		await writeFile("/etc/hosts", `${this.originalHosts}\n127.0.0.1 ${registryHost}\n`);
+		if (!(await lookup(registryHost, { all: true })).every(({ address }) => address === "127.0.0.1"))
+			throw new Error("The fixture registry must resolve to loopback");
+
+		const registry = `${this.cluster}-registry`;
+		await this.docker([
+			"run",
+			"-d",
+			"--name",
+			registry,
+			"--label",
+			`homelab-paas.cluster=${this.cluster}`,
+			"-p",
+			"127.0.0.1:443:5000",
+			"-v",
+			`${tlsDirectory}:/tls:ro`,
+			"-e",
+			"REGISTRY_HTTP_TLS_CERTIFICATE=/tls/leaf.pem",
+			"-e",
+			"REGISTRY_HTTP_TLS_KEY=/tls/leaf.key",
+			"registry:2",
+		]);
+		await waitFor(
+			"fixture registry",
+			async () => (await this.request(`https://${registryHost}/v2/`, "", { ca: tls.ca })).status === 200,
+		);
+
+		const base = `${this.cluster}-paas-base:fixture`;
+		const previous = `${this.cluster}-paas:previous`;
+		const candidate = `${registryHost}/fixture/${this.cluster}:replacement`;
+		await this.docker(["tag", this.paasImage, base]);
+		for (const [tag, version, target] of [
+			[previous, "v1.0.0", "fixture"],
+			[candidate, "v2.0.0", candidateTarget],
+		] as const) {
+			await this.docker([
+				"build",
+				"-f",
+				join(fixtures, "update.Dockerfile"),
+				"--target",
+				target,
+				"-t",
+				tag,
+				"--build-arg",
+				`PAAS_BASE_IMAGE=${base}`,
+				"--build-arg",
+				`FIXTURE_VERSION=${version}`,
+				"--build-arg",
+				`FIXTURE_CLUSTER=${this.cluster}`,
+				".",
+			]);
+		}
+		const [previousImageId, replacementImageId] = await new ImageRetention(this.cluster, (args) =>
+			this.docker(args),
+		).resolve([previous, candidate]);
+		if (!previousImageId || !replacementImageId) throw new Error("Both fixture images must be built");
+		const push = await this.docker(["push", candidate]);
+		const digest = /digest: (sha256:[a-f0-9]{64})/.exec(push)?.at(1);
+		if (!digest) throw new Error("The fixture registry did not report a manifest digest");
+		const image = `${candidate.split(":").at(0)}@${digest}`;
+		await this.docker(["image", "rm", replacementImageId]);
+
+		await writeFile(join(this.directory, "etc/update-candidate"), image, { mode: 0o600 });
+		this.composeEnvironment["PAAS_IMAGE"] = previousImageId;
+		const bootstrapPath = join(this.directory, "etc/docker-compose.yaml");
+		await writeFile(bootstrapPath, await this.compose(["config"]), { mode: 0o600 });
+		this.installedBootstrap = bootstrapPath;
+		return { image, previousImageId, replacementImageId, registry, bootstrapPath };
 	}
 }

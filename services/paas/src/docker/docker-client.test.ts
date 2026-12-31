@@ -3,6 +3,161 @@ import { expect, test } from "vitest";
 import { DockerClient, DockerClientError } from "./docker-client.ts";
 import type { IDockerTransport } from "./docker-transport.ts";
 
+const previousImage = `sha256:${"a".repeat(64)}`;
+const startedAt = "2026-01-01T00:00:00.123456789Z";
+const completedAt = "2026-01-01T00:00:01.123456789Z";
+const controlPlaneInspect = {
+	Id: "b".repeat(64),
+	Name: "/bootstrap-paas-1",
+	Image: previousImage,
+	Config: { Image: "registry/paas:old", Labels: { owner: "test" }, Env: ["SETTING=x=y"] },
+	HostConfig: {
+		Binds: ["/config:/config:ro,z,rslave"],
+		Mounts: [{ Type: "bind", Source: "/state", Target: "/state", BindOptions: { CreateMountpoint: true } }],
+		Init: true,
+		SecurityOpt: ["label=type:spc_t"],
+		RestartPolicy: { Name: "on-failure", MaximumRetryCount: 3 },
+		NetworkMode: "platform",
+	},
+	NetworkSettings: {
+		Networks: {
+			platform: { NetworkID: "platform-id", Aliases: ["paas"], IPAddress: "172.20.0.2" },
+			worker: {
+				NetworkID: "worker-id",
+				Aliases: ["control-plane.paas.internal"],
+				IPAMConfig: { IPv4Address: "172.21.0.4" },
+				IPAddress: "172.21.0.4",
+				GwPriority: -1,
+			},
+		},
+	},
+	State: {
+		Running: true,
+		StartedAt: startedAt,
+		Health: { Status: "healthy", Log: [{ End: completedAt, ExitCode: 0 }] },
+	},
+};
+
+test("inspects replacement identity, runtime configuration and Docker health with a per-call timeout", async () => {
+	const client = new DockerClient({
+		async request(method, path, body, timeoutMs) {
+			expect([method, path, body, timeoutMs]).toEqual(["GET", "/containers/paas%2F1/json", undefined, 47]);
+			return { status: 200, body: JSON.stringify(controlPlaneInspect) };
+		},
+	});
+	expect(await client.inspectControlPlane("paas/1", 47)).toMatchObject({
+		name: "bootstrap-paas-1",
+		imageId: previousImage,
+		imageReference: "registry/paas:old",
+		startedAt,
+		health: { status: "healthy", probes: [{ completedAt, exitCode: 0 }] },
+		config: { env: { SETTING: "x=y" } },
+		host: { binds: ["/config:/config:ro,z,rslave"], init: true },
+		networks: { platform: { id: "platform-id", aliases: ["paas"] } },
+	});
+});
+
+test.each([
+	{ Image: "registry/paas:latest" },
+	{ Name: "missing-leading-slash" },
+	{ HostConfig: { ...controlPlaneInspect.HostConfig, Binds: [42] } },
+	{ Config: { ...controlPlaneInspect.Config, Healthcheck: { Test: ["CMD-SHELL"] } } },
+	{ State: { ...controlPlaneInspect.State, StartedAt: "yesterday" } },
+	{ State: { ...controlPlaneInspect.State, Health: { Status: "ready", Log: [] } } },
+	{ State: { ...controlPlaneInspect.State, Health: { Status: "healthy", Log: [{ End: "now", ExitCode: 0 }] } } },
+])("rejects malformed replacement inspection %j", async (fields) => {
+	await expect(
+		fixture(200, { ...controlPlaneInspect, ...fields }).client.inspectControlPlane("paas"),
+	).rejects.toMatchObject({ kind: "invalid-response" });
+});
+
+test("reads image defaults and rejects invalid image metadata", async () => {
+	const config = { Cmd: ["node", "main.js"], Env: ["BUILD_SHA=old"], Labels: null };
+	expect(
+		await fixture(200, { Id: previousImage, Config: config }).client.inspectControlPlaneImage(previousImage),
+	).toMatchObject({ id: previousImage, config: { command: config.Cmd, env: { BUILD_SHA: "old" }, labels: {} } });
+	await expect(
+		fixture(200, { Id: previousImage, Config: { Env: [42] } }).client.inspectControlPlaneImage(previousImage),
+	).rejects.toMatchObject({ kind: "invalid-response" });
+});
+
+test("creates the replacement with inspected binds and endpoints and leaves absent image overrides out", async () => {
+	const inspected = await fixture(200, controlPlaneInspect).client.inspectControlPlane("paas");
+	if (!inspected) throw new Error("missing fixture container");
+	const f = fixture(201, { Id: "created" });
+	await f.client.createControlPlaneReplacement({
+		name: inspected.name,
+		image: previousImage,
+		host: inspected.host,
+		networks: inspected.networks,
+		overrides: {
+			env: { SETTING: "x=y", REMOVED: undefined },
+			healthcheck: {
+				test: ["CMD", "probe"],
+				interval: 5e9,
+				timeout: 3e9,
+				startPeriod: 2e9,
+				startInterval: 1e9,
+				retries: 10,
+			},
+		},
+	});
+	const body = f.calls.at(0)?.body;
+	expect(JSON.parse(JSON.stringify(body))).toEqual({
+		Image: previousImage,
+		Env: ["SETTING=x=y", "REMOVED"],
+		Healthcheck: {
+			Test: ["CMD", "probe"],
+			Interval: 5e9,
+			Timeout: 3e9,
+			StartPeriod: 2e9,
+			StartInterval: 1e9,
+			Retries: 10,
+		},
+		HostConfig: { ...controlPlaneInspect.HostConfig, AutoRemove: false },
+		NetworkingConfig: {
+			EndpointsConfig: {
+				platform: { Aliases: ["paas"] },
+				worker: {
+					Aliases: ["control-plane.paas.internal"],
+					IPAMConfig: { IPv4Address: "172.21.0.4" },
+					GwPriority: -1,
+				},
+			},
+		},
+	});
+});
+
+test("creates an independent auto-removed helper and renames Docker containers", async () => {
+	const f = fixture(201, { Id: "helper" });
+	expect(
+		await f.client.createControlPlaneUpdater({
+			name: "paas-test-updater",
+			imageId: previousImage,
+			entrypoint: ["node", "dist/updater.js"],
+			args: ["attempt"],
+			host: { binds: ["/state:/state:z"], restartPolicy: { name: "always", maximumRetryCount: 0 } },
+			labels: { owner: "test" },
+		}),
+	).toBe("helper");
+	expect(f.calls.at(0)).toMatchObject({
+		path: "/containers/create?name=paas-test-updater",
+		body: {
+			Image: previousImage,
+			Entrypoint: ["node", "dist/updater.js"],
+			Cmd: ["attempt"],
+			Healthcheck: { Test: ["NONE"] },
+			HostConfig: { Binds: ["/state:/state:z"], AutoRemove: true, RestartPolicy: { Name: "no" } },
+		},
+	});
+	const rename = fixture(204);
+	await rename.client.renameContainer("old/id", "prior+name");
+	expect(rename.calls.at(0)).toMatchObject({
+		method: "POST",
+		path: "/containers/old%2Fid/rename?name=prior%2Bname",
+	});
+});
+
 test("network inventory validates Engine identities without assuming endpoint membership is present", async () => {
 	const client = new DockerClient({
 		async request(method, path) {

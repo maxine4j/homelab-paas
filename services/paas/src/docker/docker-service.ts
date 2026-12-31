@@ -1,4 +1,5 @@
 import { posix } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import type { ResourceDevice, ResourceHostPort, ResourceLimits, ResourceVolume } from "@homelab-paas/shared-contracts";
 
@@ -7,7 +8,18 @@ import { DockerClientError } from "./docker-client.ts";
 import type { IDockerClient } from "./docker-client.ts";
 import type { IHostPathResolver } from "./docker-host-path-resolver.ts";
 import { telemetryClientDirectory, telemetryResourceId, telemetryServiceId } from "./docker-telemetry-certificates.ts";
-import type { ClusterWorkload, DockerContainerDetails, DockerNetwork, Labels, ServiceContainer } from "./types.ts";
+import type {
+	ClusterWorkload,
+	CreateControlPlaneUpdaterOptions,
+	DockerContainerDetails,
+	DockerControlPlaneConfig,
+	DockerControlPlaneContainer,
+	DockerControlPlaneImage,
+	DockerHealthcheck,
+	DockerNetwork,
+	Labels,
+	ServiceContainer,
+} from "./types.ts";
 
 /** Reserved control-plane configuration directory holding published Grafana dashboard JSON; descriptors reference it as the volume hostPath. */
 export const DASHBOARD_DIRECTORY = "/etc/homelab-paas/grafana";
@@ -60,6 +72,21 @@ export interface IDockerInfrastructure {
 	inspectServiceInfrastructure(serviceId: string): Promise<boolean>;
 }
 
+export interface IDockerControlPlaneReplacement {
+	controlPlaneUpdaterName(): string;
+	/** Creates the reservation. The caller must start the helper and handle launch failures. */
+	createControlPlaneUpdater(options: Omit<CreateControlPlaneUpdaterOptions, "name" | "labels">): Promise<string>;
+	/** Creates a stopped replacement using a snapshot of this cluster's control plane.
+	 * Explicit bootstrap overrides preserve settings that happen to equal old image defaults.
+	 */
+	createControlPlaneReplacement(
+		previous: DockerControlPlaneContainer,
+		oldImage: DockerControlPlaneImage,
+		image: string,
+		explicit?: DockerControlPlaneConfig,
+	): Promise<string>;
+}
+
 export interface IClusterWorkloads {
 	/** Includes stopped workloads with complete deployment identity; excludes infrastructure and other clusters.
 	 * Metrics-only inventory selects running workloads with deployed metrics opt-in labels.
@@ -76,7 +103,9 @@ export class DockerServiceError extends Error {
 }
 
 /** Platform conventions and scoped Docker helpers; rollout decisions belong to reconcilers. */
-export class DockerService implements IDockerService, IDockerInfrastructure, IClusterWorkloads {
+export class DockerService
+	implements IDockerService, IDockerInfrastructure, IDockerControlPlaneReplacement, IClusterWorkloads
+{
 	constructor(
 		private readonly client: IDockerClient,
 		private readonly config: IPaasConfig,
@@ -155,6 +184,45 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 
 	async inspectControlPlaneContainer(): Promise<DockerContainerDetails> {
 		return this.inspectInfrastructureContainer("control-plane");
+	}
+
+	controlPlaneUpdaterName(): string {
+		return `paas-${this.config.getClusterId()}-control-plane-updater`;
+	}
+
+	async createControlPlaneUpdater(
+		options: Omit<CreateControlPlaneUpdaterOptions, "name" | "labels">,
+	): Promise<string> {
+		return this.client.createControlPlaneUpdater({
+			...options,
+			name: this.controlPlaneUpdaterName(),
+			labels: {
+				"homelab-paas.cluster": this.config.getClusterId(),
+				"homelab-paas.role": "control-plane-updater",
+			},
+		});
+	}
+
+	async createControlPlaneReplacement(
+		previous: DockerControlPlaneContainer,
+		oldImage: DockerControlPlaneImage,
+		image: string,
+		explicit: DockerControlPlaneConfig = {},
+	): Promise<string> {
+		const identity = { "homelab-paas.cluster": this.config.getClusterId(), "homelab-paas.role": "control-plane" };
+		if (
+			previous.imageId !== oldImage.id
+			|| Object.entries(identity).some(([key, value]) => previous.config.labels?.[key] !== value)
+		) {
+			throw new DockerServiceError("invalid-identity");
+		}
+		return this.client.createControlPlaneReplacement({
+			name: previous.name,
+			image,
+			host: previous.host,
+			networks: previous.networks,
+			overrides: this.controlPlaneOverrides(previous.config, oldImage.config, explicit, identity),
+		});
 	}
 
 	async inspectEnvoyContainer(): Promise<DockerContainerDetails> {
@@ -440,5 +508,56 @@ export class DockerService implements IDockerService, IDockerInfrastructure, ICl
 		)
 			throw new DockerServiceError("infrastructure");
 		return container;
+	}
+
+	private controlPlaneOverrides(
+		effective: DockerControlPlaneConfig,
+		defaults: DockerControlPlaneConfig,
+		explicit: DockerControlPlaneConfig,
+		identity: Labels,
+	): DockerControlPlaneConfig {
+		const env = this.changedSettings(effective.env, defaults.env, explicit.env);
+		for (const key of Object.keys(defaults.env ?? {})) {
+			if (!Object.hasOwn(effective.env ?? {}, key) && !Object.hasOwn(explicit.env ?? {}, key)) {
+				env[key] = undefined;
+			}
+		}
+		delete env["BUILD_SHA"];
+		delete env["BUILD_VERSION"];
+
+		const labels = { ...this.changedSettings(effective.labels, defaults.labels, explicit.labels), ...identity };
+		delete labels["homelab-paas.revision"];
+		delete labels["com.docker.compose.image"];
+		delete labels["com.docker.compose.config-hash"];
+		delete labels["com.docker.compose.replace"];
+
+		const healthcheck = this.changedSettings<DockerHealthcheck>(
+			effective.healthcheck,
+			defaults.healthcheck,
+			explicit.healthcheck,
+		);
+		const {
+			env: _env,
+			labels: _labels,
+			healthcheck: _healthcheck,
+			...settings
+		} = this.changedSettings(effective, defaults, explicit);
+		return {
+			...settings,
+			env,
+			labels,
+			...(Object.keys(healthcheck).length > 0 ? { healthcheck } : {}),
+		};
+	}
+
+	private changedSettings<T extends object>(effective?: T, defaults?: T, explicit?: T): T {
+		return {
+			...Object.fromEntries(
+				Object.entries(effective ?? {}).filter(
+					([key, value]) => !isDeepStrictEqual(value, defaults?.[key as keyof T]),
+				),
+			),
+			...explicit,
+		} as T;
 	}
 }

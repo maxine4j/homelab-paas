@@ -73,6 +73,12 @@ Retain `/var/homelab-paas`, configuration and secret files, generated credential
 
 ### Host-side control-plane upgrade and recovery
 
+During a [control-plane update](../docs/reconciliation-and-deployments.md#control-plane-updates), avoid editing the installed Compose file, running another upgrade or pruning Docker resources. The management endpoint may be temporarily unavailable. From the host, check for `paas-<clusterId>-control-plane-updater` with `sudo docker ps -a`. While it exists, let the attempt finish. Use `sudo docker logs <updater-container>` to observe progress if needed.
+
+Once the updater is gone, read `/var/homelab-paas/_paas/update/latest.yaml` if management remains unavailable. A `rollback-failed` outcome or an interrupted attempt can leave `recovery-<attemptId>.yaml` in the same directory. This private file contains the original container name, container and image IDs, and the original Compose file bytes in base64. Preserve it and keep it accessible only to trusted operators.
+
+For an incomplete restore, inspect the saved container ID and image ID, any attempt-labelled replacement, and the current `services.paas.image` pin. Compare the installed bootstrap with the saved bytes before editing it, preserving intervening operator changes. Restore the prior pin or choose a known-good pinned release. If the original container still exists under a retired name, resolve any name conflict with the failed replacement, rename the prior container back and start it. If the original is unavailable, use the Compose recovery command below to recreate only `paas`. Preserve mounts, state and credentials, and verify Docker health, login and routes. Once recovery is verified and the updater is absent, archive the matching status and recovery files outside the update directory with restricted permissions to clear the unresolved recovery block.
+
 Copy [upgrade-paas.sh](upgrade-paas.sh) to `~/upgrade-paas.sh` on the Docker host and run it over host access, including when the management UI is unavailable.
 
 ```sh

@@ -7,7 +7,87 @@ import { DockerHostPathResolver } from "./docker-host-path-resolver.ts";
 import type { IHostPathResolver } from "./docker-host-path-resolver.ts";
 import { DASHBOARD_DIRECTORY, DockerService, DockerServiceError } from "./docker-service.ts";
 import { telemetryClientDirectory } from "./docker-telemetry-certificates.ts";
-import type { DockerContainer, DockerContainerDetails, DockerNetwork } from "./types.ts";
+import type { DockerContainer, DockerContainerDetails, DockerControlPlaneContainer, DockerNetwork } from "./types.ts";
+
+test("recreates the control plane with operator overrides and lets Docker merge the selected image defaults", async () => {
+	const f = fixture();
+	const imageId = `sha256:${"a".repeat(64)}`;
+	const config = {
+		command: ["node", "old.js"],
+		user: "1000",
+		env: { BUILD_SHA: "old", BUILD_VERSION: "1", NODE_ENV: "production", REMOVED: "old" },
+		labels: { "homelab-paas.revision": "old", vendor: "old" },
+		healthcheck: { test: ["CMD", "old"], interval: 100, timeout: 25 },
+	};
+	const previous: DockerControlPlaneContainer = {
+		id: "old",
+		name: "bootstrap-paas-1",
+		imageId,
+		imageReference: "registry/paas:old",
+		running: true,
+		startedAt: "2026-01-01T00:00:00Z",
+		host: { binds: ["/config:/config:z"] },
+		networks: { platform: { id: "network", aliases: ["paas"] } },
+		config: {
+			...config,
+			env: { ...config.env, BUILD_SHA: "stale", EXTRA: "configured", REMOVED: undefined },
+			labels: {
+				...config.labels,
+				...controlPlaneLabels,
+				"homelab-paas.revision": "stale",
+				"com.docker.compose.service": "paas",
+				"com.docker.compose.image": imageId,
+				"com.docker.compose.config-hash": "old",
+			},
+			healthcheck: { ...config.healthcheck, timeout: 50 },
+		},
+	};
+	const image = `registry/paas@sha256:${"b".repeat(64)}`;
+	await expect(
+		f.service.createControlPlaneReplacement(previous, { id: imageId, config }, image, {
+			user: "1000",
+			env: { NODE_ENV: "production" },
+			healthcheck: { test: ["CMD", "old"] },
+		}),
+	).resolves.toBe("replacement");
+	expect(f.calls.at(0)).toEqual({
+		operation: "createControlPlaneReplacement",
+		args: [
+			{
+				image,
+				name: previous.name,
+				host: previous.host,
+				networks: previous.networks,
+				overrides: {
+					user: "1000",
+					env: { EXTRA: "configured", NODE_ENV: "production", REMOVED: undefined },
+					labels: { ...controlPlaneLabels, "com.docker.compose.service": "paas" },
+					healthcheck: { test: ["CMD", "old"], timeout: 50 },
+				},
+			},
+		],
+	});
+});
+
+test("uses one updater name per cluster and labels the helper separately from the control plane", async () => {
+	const f = fixture();
+	const imageId = `sha256:${"a".repeat(64)}`;
+	const options = { imageId, entrypoint: ["node", "updater.js"], args: ["attempt"], host: {} };
+	expect(f.service.controlPlaneUpdaterName()).toBe("paas-local-control-plane-updater");
+	await expect(f.service.createControlPlaneUpdater(options)).resolves.toBe("updater");
+	expect(f.calls.at(0)).toEqual({
+		operation: "createControlPlaneUpdater",
+		args: [
+			{
+				...options,
+				name: "paas-local-control-plane-updater",
+				labels: { "homelab-paas.cluster": "local", "homelab-paas.role": "control-plane-updater" },
+			},
+		],
+	});
+});
+
+const controlPlaneLabels = { "homelab-paas.cluster": "local", "homelab-paas.role": "control-plane" };
 
 const ownership = { "homelab-paas.cluster": "local", "homelab-paas.service": "demo" };
 
@@ -423,6 +503,23 @@ function fixture(
 		calls.push({ operation, args });
 	}
 	const client: IDockerClient = {
+		async inspectControlPlane() {
+			return null;
+		},
+		async inspectControlPlaneImage() {
+			return null;
+		},
+		async renameContainer(...args) {
+			record("renameContainer", ...args);
+		},
+		async createControlPlaneReplacement(options) {
+			record("createControlPlaneReplacement", options);
+			return "replacement";
+		},
+		async createControlPlaneUpdater(options) {
+			record("createControlPlaneUpdater", options);
+			return "updater";
+		},
 		async prepareVolumeOwnership(...args) {
 			record("prepareVolumeOwnership", ...args);
 		},

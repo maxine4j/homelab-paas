@@ -1,5 +1,6 @@
 FROM node:24-alpine AS node
 FROM docker:28.0.1-dind
+ENV PAAS_PRIVATE_TEST_ENGINE=1
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN apk add --no-cache bash git openssl libstdc++ python3 make g++ \

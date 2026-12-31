@@ -115,6 +115,9 @@ import {
 import { ServiceStorage } from "./store/service-storage.ts";
 import { PeriodicTaskRunner } from "./task/periodic.ts";
 import type { StartOptions } from "./types.ts";
+import { BootstrapStore } from "./update/bootstrap-store.ts";
+import { UpdateLauncher } from "./update/update-launcher.ts";
+import { UpdateStore } from "./update/update-store.ts";
 import * as staticFiles from "./util/file.ts";
 import { atomicWriteFile, chmod, lstat, mkdir, readFileBytes, readFile, rm, type FileWriter } from "./util/file.ts";
 import { createHealthCheckRouter, probe } from "./util/healthcheck.ts";
@@ -473,6 +476,22 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		new SecretStore(secretDirectory, readFile, writeSecrets),
 		changes,
 	);
+	const versions = new VersionDiscovery(
+		new GithubReleaseSource(process.env["PAAS_RELEASE_REPOSITORY"] ?? "maxine4j/homelab-paas", fetch),
+		process.env["BUILD_VERSION"],
+		config.getBuildRevision(),
+	);
+	const updateStore = new UpdateStore(staticFiles);
+	const updateLauncher = new UpdateLauncher(
+		dockerClient,
+		docker,
+		updateStore,
+		new BootstrapStore(staticFiles),
+		versions,
+		config.getClusterId(),
+		() => `update-${nanoid()}`,
+		Date.now,
+	);
 	const ui = createPaasUiRouter(
 		uiService,
 		gitRefresh,
@@ -482,11 +501,11 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		secrets,
 		gitRefresh,
 		passkeyEnrollment,
-		new VersionDiscovery(
-			new GithubReleaseSource(process.env["PAAS_RELEASE_REPOSITORY"] ?? "maxine4j/homelab-paas", fetch),
-			process.env["BUILD_VERSION"],
-			config.getBuildRevision(),
-		),
+		versions,
+		{
+			launch: (image) => updateLauncher.launch(image),
+			readLatest: () => updateStore.readLatest(),
+		},
 	);
 	app.use(ui.routes()).use(ui.allowedMethods());
 	app.use(createFrontendRouter(frontend, authAuthority).routes());
@@ -592,9 +611,11 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			task: {
 				run: async () => {
 					const results = await Promise.allSettled([
-						dockerClient
-							.pruneUnused()
-							.then((reclaimedBytes) => logger.info({ reclaimedBytes }, "Docker cleanup completed")),
+						updateLauncher.pruneUnused().then((reclaimedBytes) => {
+							if (reclaimedBytes === undefined)
+								logger.info("Docker cleanup deferred for control-plane update");
+							else logger.info({ reclaimedBytes }, "Docker cleanup completed");
+						}),
 						internalCleanup.run().then(() => logger.info("Internal platform cleanup completed")),
 						dashboards
 							.pruneRemoved((id) => Object.hasOwn(config.getServices(), id))
