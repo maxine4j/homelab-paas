@@ -3,12 +3,43 @@ import type {
 	UiEditableConfig,
 	UiGitRefresh,
 	UiAuthSettings,
+	UiPaasUpdateConflict,
+	UiPaasUpdateHistory,
 	UiSecrets,
 	UiSecretsUpdate,
 } from "@homelab-paas/shared-contracts";
 import type { PublicKeyCredentialCreationOptionsJSON, RegistrationResponseJSON } from "@simplewebauthn/browser";
 
 const passkeyPath = "/auth/passkeys";
+const updatePath = "/api/ui/cluster/update";
+
+export const readPaasUpdateHistory = async (signal: AbortSignal): Promise<UiPaasUpdateHistory | undefined> => {
+	const response = await fetch(`${updatePath}/history`, {
+		cache: "no-store",
+		credentials: "same-origin",
+		signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+	});
+	if (response.status === 401 || response.status === 404) return undefined;
+	if (!response.ok) throw new Error("Update status is unavailable.");
+	return response.json();
+};
+
+export const submitPaasUpdate = async (
+	image: string,
+	signal: AbortSignal,
+): Promise<{ attemptId: string } | UiPaasUpdateConflict> => {
+	const response = await fetch(updatePath, {
+		method: "POST",
+		cache: "no-store",
+		credentials: "same-origin",
+		redirect: "error",
+		headers: { "content-type": "application/json", "x-paas-update": "1" },
+		body: JSON.stringify({ image }),
+		signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+	});
+	if (response.status === 409 || response.status === 202) return response.json();
+	throw new Error("Could not confirm the update request.");
+};
 
 export const fetchAuthSettings = (signal: AbortSignal): Promise<UiAuthSettings> =>
 	fetchUi<UiAuthSettings>(passkeyPath, signal, (url, options) => fetch(url, { ...options, redirect: "error" }));

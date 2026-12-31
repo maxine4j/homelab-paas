@@ -2,7 +2,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { UiPaasUpdateAttempt } from "@homelab-paas/shared-contracts";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import * as files from "../util/file.ts";
 import { stringifyYaml } from "../util/yaml.ts";
@@ -57,9 +57,42 @@ it("projects only sanctioned public fields when reading and writing", async () =
 	const additional = { ...attempt, ...recovery, diagnostics: "private-text" };
 	await store.writeLatest(additional);
 	const path = join(directory, "latest.yaml");
-	expect(await files.readFile(path)).toBe(stringifyYaml(attempt));
+	expect(await files.readFile(path)).toBe(stringifyYaml({ ...attempt, recent: [] }));
 	await files.atomicWriteFile(path, stringifyYaml({ ...attempt, diagnostics: "private-text" }));
 	expect(await store.readLatest()).toEqual(attempt);
+	expect((await store.readHistory()).recent).toEqual([]);
+});
+
+it("archives only terminal attempts, newest first, with bounded history and atomic upserts", async () => {
+	for (let index = 0; index < 22; index++) {
+		const next = { ...attempt, attemptId: `attempt-${index}` };
+		await store.writeLatest(next);
+		await store.writeLatest({ ...next, phase: "succeeded" });
+	}
+	const reopened = new UpdateStore(files, directory);
+	const history = await reopened.readHistory();
+	expect(history.latest).toMatchObject({ attemptId: "attempt-21", phase: "succeeded" });
+	expect(history.recent.map(({ attemptId }) => attemptId)).toEqual(
+		Array.from({ length: 20 }, (_, index) => `attempt-${20 - index}`),
+	);
+	const failing = new UpdateStore(
+		{ ...files, atomicWriteFile: vi.fn().mockRejectedValue(new Error("disk full")) },
+		directory,
+	);
+	await expect(failing.writeLatest(attempt)).rejects.toThrow("Cannot write latest update status");
+	expect(await reopened.readHistory()).toEqual(history);
+});
+
+it("ignores a late release for a previous attempt", async () => {
+	await store.writeLatest(attempt);
+	await store.release(attempt.attemptId);
+	expect(await new UpdateStore(files, directory).isReleased(attempt.attemptId)).toBe(true);
+	await store.removeRelease(attempt.attemptId);
+	await store.writeLatest({ ...attempt, phase: "failed", failureCode: "launch-failed" });
+	await store.writeLatest({ ...attempt, attemptId: "next-attempt" });
+	await store.release(attempt.attemptId);
+	expect(await store.isReleased("next-attempt")).toBe(false);
+	expect(await store.isReleased(attempt.attemptId)).toBe(false);
 });
 
 it.each([

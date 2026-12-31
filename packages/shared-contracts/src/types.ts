@@ -227,11 +227,30 @@ export const uiPaasUpdateFailureCodes = [
 export type UiPaasUpdatePhase = (typeof uiPaasUpdatePhases)[number];
 export type UiPaasUpdateFailureCode = (typeof uiPaasUpdateFailureCodes)[number];
 
+export const isTerminalPaasUpdate = (phase: UiPaasUpdatePhase): boolean =>
+	phase === "succeeded" || phase === "failed" || phase === "rolled-back" || phase === "rollback-failed";
+
 export interface UiPaasUpdateAttempt {
 	attemptId: string;
 	image: string;
+	targetVersion?: string;
 	phase: UiPaasUpdatePhase;
 	startedAt: string;
 	updatedAt: string;
 	failureCode?: UiPaasUpdateFailureCode;
+}
+
+export type UiPaasUpdateAdmission = "idle" | "active" | "recovery-required";
+
+export interface UiPaasUpdateHistory {
+	latest: UiPaasUpdateAttempt | null;
+	recent: UiPaasUpdateAttempt[];
+	admission: UiPaasUpdateAdmission;
+	attemptId?: string;
+}
+
+export interface UiPaasUpdateConflict {
+	code: Exclude<UiPaasUpdateAdmission, "idle"> | "ineligible";
+	message: string;
+	attemptId?: string;
 }

@@ -505,6 +505,8 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		{
 			launch: (image) => updateLauncher.launch(image),
 			readLatest: () => updateStore.readLatest(),
+			history: () => updateLauncher.history(),
+			release: (attemptId) => updateStore.release(attemptId),
 		},
 	);
 	app.use(ui.routes()).use(ui.allowedMethods());

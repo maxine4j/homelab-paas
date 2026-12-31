@@ -3,6 +3,26 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import { App, AppView, viewPaths } from "./app.tsx";
 import { parseRoute } from "./hooks/use-route.ts";
+import { PaasUpdateAttempt } from "./pages/paas-versions.tsx";
+
+test("Versions renders an unverified rollback as a distinct outcome with a digest fallback", () => {
+	const digest = `sha256:${"a".repeat(64)}`;
+	const html = renderToStaticMarkup(
+		<PaasUpdateAttempt
+			attempt={{
+				attemptId: "attempt-1",
+				image: `ghcr.io/example/paas@${digest}`,
+				phase: "rollback-failed",
+				failureCode: "restore-failed",
+				startedAt: "2026-01-01T00:00:00.000Z",
+				updatedAt: "2026-01-01T00:01:00.000Z",
+			}}
+		/>,
+	);
+	expect(html).toContain("Automatic rollback failed. Host recovery is required.");
+	expect(html).toContain(digest);
+	expect(html).toContain("attempt-1");
+});
 
 test("Cluster Versions loads independently of the configuration snapshot", () => {
 	const route = parseRoute("#/cluster/versions");

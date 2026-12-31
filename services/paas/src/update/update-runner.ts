@@ -8,6 +8,7 @@ import type {
 	DockerControlPlaneImage,
 } from "../docker/types.ts";
 import { createLogger } from "../util/logger.ts";
+import type { ISleep } from "../util/sleep.ts";
 import { parseYaml } from "../util/yaml.ts";
 import { BootstrapStoreError, type IBootstrapStore } from "./bootstrap-store.ts";
 import type { IContainerHealth } from "./container-health.ts";
@@ -82,10 +83,14 @@ export class UpdateRunner implements IUpdateRunner {
 			clusterId: string,
 			prior: DockerControlPlaneContainer,
 		) => Promise<IReplacement>,
-		private readonly store: IUpdateStore,
+		private readonly store: Pick<
+			IUpdateStore,
+			"readLatest" | "writeLatest" | "writeRecovery" | "removeRecovery" | "isReleased" | "removeRelease"
+		>,
 		private readonly bootstrap: IBootstrapStore,
 		private readonly health: IContainerHealth,
 		private readonly now: () => number,
+		private readonly sleep: ISleep,
 	) {}
 
 	async run(reservation: Reservation): Promise<UiPaasUpdatePhase> {
@@ -105,8 +110,10 @@ export class UpdateRunner implements IUpdateRunner {
 
 		let replacement: Replacement | undefined;
 		let recoveryWritten = false;
-		let failure: UiPaasUpdateFailureCode = "docker-unavailable";
+		let failure: UiPaasUpdateFailureCode = "launch-failed";
 		try {
+			await this.waitForRelease(attempt.attemptId);
+			failure = "docker-unavailable";
 			const prior = await this.inspectPrior(reservation, helper.imageId);
 			const oldImage = await this.docker.inspectControlPlaneImage(prior.imageId);
 			if (oldImage?.id !== prior.imageId) throw new Error("Prior control-plane image is unavailable");
@@ -178,6 +185,7 @@ export class UpdateRunner implements IUpdateRunner {
 			this.log.error({ err, attemptId: attempt.attemptId, failure }, "Control-plane update failed");
 			if (replacement) return this.rollback(attempt, replacement, failure);
 			await this.record(attempt, "failed", failure);
+			if (failure === "launch-failed") await this.store.removeRelease(attempt.attemptId);
 			if (recoveryWritten) await this.cleanRecovery(attempt);
 			return "failed";
 		}
@@ -190,6 +198,19 @@ export class UpdateRunner implements IUpdateRunner {
 			this.log.error({ err, attemptId: attempt.attemptId }, "Could not remove retired control plane");
 		}
 		return "succeeded";
+	}
+
+	private async waitForRelease(attemptId: string): Promise<void> {
+		const deadline = this.now() + 30_000;
+		while (this.now() < deadline) {
+			if ((await this.store.isReleased(attemptId)) && this.now() < deadline) {
+				await this.store.removeRelease(attemptId);
+				return;
+			}
+			const remaining = deadline - this.now();
+			if (remaining > 0) await this.sleep(Math.min(100, remaining));
+		}
+		throw new Error("Update acceptance was not released before the deadline");
 	}
 
 	private async rollback(

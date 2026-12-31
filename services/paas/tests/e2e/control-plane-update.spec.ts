@@ -1,5 +1,5 @@
 import type { UiPaasUpdateAttempt } from "@homelab-paas/shared-contracts";
-import { expect, test } from "@playwright/test";
+import { type Browser, type Page, chromium, expect, test } from "@playwright/test";
 
 import { UpdateStore } from "../../src/update/update-store.ts";
 import * as files from "../../src/util/file.ts";
@@ -34,6 +34,56 @@ const submitUpdate = (env: ContainerEnvironment, endpoint: string, cookie: strin
 		},
 		body,
 	});
+};
+
+const installedVersion = (page: Page) =>
+	page.locator("dl > div").filter({ has: page.getByText("Installed version", { exact: true }) });
+
+const openVersions = async (env: ContainerEnvironment, browser: Browser) => {
+	const context = await browser.newContext();
+	await context.addCookies([
+		{
+			name: "__Secure-paas_session",
+			value: env.session(),
+			url: env.url(""),
+			secure: true,
+		},
+	]);
+	const page = await context.newPage();
+	await page.goto(env.url("", "/#/cluster/versions"));
+	await expect(page.getByRole("button", { name: "Update now" })).toBeEnabled();
+	await expect(installedVersion(page)).toContainText("v1.0.0");
+	await expect(page.getByText("v2.0.0", { exact: true })).toBeVisible();
+	await expect(
+		page.getByText("New ingress requests may briefly fail while the control plane restarts."),
+	).toBeVisible();
+	return page;
+};
+
+const clickUpdate = async (page: Page): Promise<string> => {
+	const accepted = page.waitForResponse(
+		(response) => response.url().endsWith("/api/ui/cluster/update") && response.request().method() === "POST",
+	);
+	await page.getByRole("button", { name: "Update now" }).click();
+	const response = await accepted;
+	expect(response.status()).toBe(202);
+	const { attemptId } = await response.json();
+	expect(attemptId).toEqual(expect.any(String));
+	await expect.poll(() => page.evaluate(() => sessionStorage.getItem("paas-update-attempt"))).toBe(attemptId);
+	return attemptId;
+};
+
+const expectBrowserOutcome = async (page: Page, id: string, version: string, outcome: string) => {
+	const verify = async () => {
+		const latest = page.getByRole("region", { name: "Latest update" });
+		await expect(latest).toContainText(id, { timeout: 20_000 });
+		await expect(latest).toContainText(outcome);
+		await expect(page.getByText("Running version unverified")).toHaveCount(0);
+		await expect(installedVersion(page)).toContainText(version);
+	};
+	await verify();
+	await page.reload();
+	await verify();
 };
 
 const mounts = (container: ContainerInspection) =>
@@ -125,6 +175,7 @@ test("a single updater replaces the control plane while Envoy and workloads keep
 		expect(final.attempt).toEqual({
 			attemptId,
 			image: fixture.image,
+			targetVersion: "v2.0.0",
 			phase: "succeeded",
 			startedAt: expect.any(String),
 			updatedAt: expect.any(String),
@@ -160,6 +211,56 @@ test("a single updater replaces the control plane while Envoy and workloads keep
 	}
 });
 
+test("control-plane update succeeds from Versions and resumes in both tabs", async () => {
+	test.skip(process.env["PAAS_PRIVATE_TEST_ENGINE"] !== "1", "Requires the disposable local Engine");
+	test.setTimeout(180_000);
+	const env = new ContainerEnvironment();
+	let browser: Browser | undefined;
+	try {
+		const fixture = await env.start("update");
+		const store = new UpdateStore(files, `${env.directory}/var/_paas/update`);
+		const time = new Date().toISOString();
+		await store.writeLatest({
+			attemptId: "previous-attempt",
+			image: fixture.image,
+			phase: "failed",
+			failureCode: "pull-failed",
+			startedAt: time,
+			updatedAt: time,
+		});
+		browser = await chromium.connect(await env.startBrowser());
+		const page = await openVersions(env, browser);
+		await env.docker(["pause", fixture.registry]);
+		let id: string;
+		let otherTab: Page;
+		try {
+			id = await clickUpdate(page);
+			otherTab = await page.context().newPage();
+			await otherTab.goto(env.url("", "/#/cluster/versions"));
+			await expect(otherTab.getByRole("region", { name: "Latest update" })).toContainText(id);
+			await expect(otherTab.getByRole("button", { name: "Update now" })).toBeDisabled();
+		} finally {
+			await env.docker(["unpause", fixture.registry]);
+		}
+		await expect(page.getByText(/Reconnecting to the control plane/)).toBeVisible({ timeout: 30_000 });
+		await writeFile(`${env.directory}/etc/allow-replacement`, "ready");
+		await expectBrowserOutcome(page, id, "v2.0.0", "The replacement passed Docker health.");
+		await expectBrowserOutcome(otherTab, id, "v2.0.0", "The replacement passed Docker health.");
+		await expect(page.getByRole("region", { name: "Recent updates" })).toContainText("previous-attempt");
+		expect(await store.readHistory()).toMatchObject({
+			latest: { attemptId: id, phase: "succeeded" },
+			recent: [{ attemptId: "previous-attempt", phase: "failed" }],
+		});
+	} finally {
+		try {
+			await browser?.close();
+			await captureDiagnostics(env);
+		} finally {
+			await env.close();
+		}
+	}
+});
+
 for (const { scenario, phase, failureCode } of [
 	{ scenario: "unavailable digest", phase: "failed", failureCode: "pull-failed" },
 	{ scenario: "unstartable replacement", phase: "rolled-back", failureCode: "start-failed" },
@@ -171,6 +272,8 @@ for (const { scenario, phase, failureCode } of [
 		test.setTimeout(180_000);
 		const info = test.info();
 		const env = new ContainerEnvironment();
+		let browser: Browser | undefined;
+		let page: Page | undefined;
 		const inspect = async (id: string): Promise<ContainerInspection> =>
 			JSON.parse(await env.docker(["container", "inspect", id])).at(0);
 		const composeId = async (service: string) => (await env.compose(["ps", "-q", service])).trim();
@@ -202,10 +305,20 @@ for (const { scenario, phase, failureCode } of [
 
 			const endpoint = env.url("", "/api/ui/cluster/update");
 			const cookie = `__Secure-paas_session=${env.session()}`;
-			const response = await submitUpdate(env, endpoint, cookie, image);
-			expect(response.status).toBe(202);
-			const { attemptId } = await response.json();
-			expect(attemptId).toEqual(expect.any(String));
+			const attemptId = await (async () => {
+				if (scenario === "replacement health deadline") {
+					browser = await chromium.connect(await env.startBrowser());
+					page = await openVersions(env, browser);
+					return clickUpdate(page);
+				}
+				const response = await submitUpdate(env, endpoint, cookie, image);
+				expect(response.status).toBe(202);
+				const { attemptId } = await response.json();
+				expect(attemptId).toEqual(expect.any(String));
+				return attemptId as string;
+			})();
+			if (page)
+				await expect(page.getByText(/Reconnecting to the control plane/)).toBeVisible({ timeout: 30_000 });
 
 			const candidateIds = async () =>
 				(
@@ -281,6 +394,16 @@ for (const { scenario, phase, failureCode } of [
 				expect(status.headers.get("cache-control")).toBe("no-store");
 				expect(await status.json()).toEqual(terminal);
 			}
+			if (page) {
+				await expectBrowserOutcome(
+					page,
+					attemptId,
+					"v1.0.0",
+					"Automatic rollback restored the previous control plane.",
+				);
+				await expect(page.getByText(/missed its 60-second Docker health deadline/)).toBeVisible();
+				expect(await store.readHistory()).toMatchObject({ latest: { attemptId, phase } });
+			}
 
 			if (candidate || cannotStart) {
 				const events = (
@@ -322,6 +445,7 @@ for (const { scenario, phase, failureCode } of [
 			}
 		} finally {
 			try {
+				await browser?.close();
 				await captureDiagnostics(env);
 				await info.attach("cluster", { body: env.directory, contentType: "text/plain" });
 			} finally {

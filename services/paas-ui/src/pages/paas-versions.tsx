@@ -1,7 +1,6 @@
-import type { UiPaasVersions } from "@homelab-paas/shared-contracts";
-import { useEffect, useState } from "react";
+import type { UiPaasUpdateAttempt, UiPaasVersions } from "@homelab-paas/shared-contracts";
 
-import { fetchUi } from "../api.ts";
+import { usePaasUpdate } from "../hooks/use-paas-update.ts";
 
 const statusMessages = {
 	"up-to-date": "Up to date",
@@ -12,30 +11,64 @@ const statusMessages = {
 	"discovery-failed": "Version discovery failed.",
 } satisfies Record<UiPaasVersions["status"], string>;
 
-export const PaasVersions = () => {
-	const [request, setRequest] = useState(0);
-	const [result, setResult] = useState<{ request: number; data?: UiPaasVersions; error?: string }>();
-	useEffect(() => {
-		const controller = new AbortController();
-		void fetchUi<UiPaasVersions>("/cluster/versions", controller.signal).then(
-			(data) => {
-				if (!controller.signal.aborted) setResult({ request, data });
-			},
-			(error: unknown) => {
-				if (!controller.signal.aborted)
-					setResult({ request, error: error instanceof Error ? error.message : "Try refreshing again." });
-			},
-		);
-		return () => controller.abort();
-	}, [request]);
+const phaseMessages = {
+	preparing: "Preparing update",
+	pulling: "Pulling release image",
+	replacing: "Replacing control plane",
+	"checking-health": "Checking Docker health",
+	"rolling-back": "Restoring previous control plane",
+	succeeded: "Update succeeded. The replacement passed Docker health.",
+	failed: "Update failed before replacement.",
+	"rolled-back": "Automatic rollback restored the previous control plane.",
+	"rollback-failed": "Automatic rollback failed. Host recovery is required.",
+} satisfies Record<UiPaasUpdateAttempt["phase"], string>;
 
-	const pending = result?.request !== request;
-	const data = result?.data;
+export const PaasUpdateAttempt = ({ attempt }: { attempt: UiPaasUpdateAttempt }) => (
+	<dl className='summary update-attempt'>
+		<div>
+			<dt>Operation ID</dt>
+			<dd>
+				<code>{attempt.attemptId}</code>
+			</dd>
+		</div>
+		<div>
+			<dt>Target</dt>
+			<dd>{attempt.targetVersion ?? attempt.image.split("@").at(-1)}</dd>
+		</div>
+		<div>
+			<dt>Last updated</dt>
+			<dd>
+				<time dateTime={attempt.updatedAt}>{new Date(attempt.updatedAt).toLocaleString()}</time>
+			</dd>
+		</div>
+		<div>
+			<dt>Phase</dt>
+			<dd>{phaseMessages[attempt.phase]}</dd>
+			{attempt.failureCode && (
+				<dd>
+					{attempt.failureCode === "health-timeout"
+						? "The replacement missed its 60-second Docker health deadline."
+						: attempt.failureCode}
+				</dd>
+			)}
+		</div>
+	</dl>
+);
+
+export const PaasVersions = () => {
+	const update = usePaasUpdate();
+	const { versions: data, history, loading: pending, acceptedId } = update;
+	const accepted =
+		acceptedId === history?.latest?.attemptId || history?.recent.some(({ attemptId }) => attemptId === acceptedId);
 	return (
 		<section className='card' aria-labelledby='paas-versions-heading'>
 			<div className='page-heading'>
 				<h2 id='paas-versions-heading'>PaaS versions</h2>
-				<button type='button' disabled={pending} onClick={() => setRequest((current) => current + 1)}>
+				<button
+					type='button'
+					disabled={pending || update.submitting || update.checkingAdmission}
+					onClick={update.refresh}
+				>
 					Refresh
 				</button>
 			</div>
@@ -49,8 +82,9 @@ export const PaasVersions = () => {
 									? `Build ${data.installed.revision.slice(0, 12)}`
 									: "Unknown")}
 						</dd>
+						{update.unverified && <dd>Running version unverified</dd>}
 					</div>
-					{!pending && "candidate" in data && (
+					{"candidate" in data && (
 						<div>
 							<dt>Latest published version</dt>
 							<dd>{data.candidate.version}</dd>
@@ -67,8 +101,8 @@ export const PaasVersions = () => {
 			)}
 			{pending ? (
 				<p role='status'>Checking for releases…</p>
-			) : result?.error ? (
-				<p role='alert'>Version discovery failed. {result.error}</p>
+			) : update.versionError ? (
+				<p role='alert'>Version discovery failed. {update.versionError}</p>
 			) : data?.status === "discovery-failed" ? (
 				<p role='alert'>
 					{statusMessages[data.status]} {data.message}
@@ -82,6 +116,64 @@ export const PaasVersions = () => {
 						)}
 					</div>
 				)
+			)}
+			{history && (
+				<>
+					<p>New ingress requests may briefly fail while the control plane restarts.</p>
+					<button
+						type='button'
+						disabled={!update.canSubmit}
+						onClick={() => {
+							if (data?.status === "update-available") update.submit(data.candidate.image);
+						}}
+					>
+						Update now
+					</button>
+					{history.admission === "recovery-required" && (
+						<p role='alert'>Updates are blocked until host recovery is complete.</p>
+					)}
+					{history.admission === "active"
+						&& history.attemptId
+						&& history.attemptId !== history.latest?.attemptId && (
+							<p role='status'>
+								Preparing operation <code>{history.attemptId}</code>.
+							</p>
+						)}
+				</>
+			)}
+			{update.reconnecting && (
+				<p role='status'>
+					Reconnecting to the control plane. If management stays unavailable, check the control-plane and
+					updater logs on the host and follow the cluster recovery procedure.
+				</p>
+			)}
+			{update.updateMessage && <p role='status'>{update.updateMessage}</p>}
+			{acceptedId && !accepted && (
+				<p role='status'>
+					{history?.admission === "idle" && !update.unverified ? (
+						<>
+							Operation <code>{acceptedId}</code> is outside the available update history.
+						</>
+					) : (
+						<>
+							Checking saved status for operation <code>{acceptedId}</code>.
+						</>
+					)}
+				</p>
+			)}
+			{history?.latest && (
+				<section aria-labelledby='latest-update-heading'>
+					<h3 id='latest-update-heading'>Latest update</h3>
+					<PaasUpdateAttempt attempt={history.latest} />
+				</section>
+			)}
+			{history && history.recent.length > 0 && (
+				<section aria-labelledby='recent-update-heading'>
+					<h3 id='recent-update-heading'>Recent updates</h3>
+					{history.recent.map((attempt) => (
+						<PaasUpdateAttempt key={attempt.attemptId} attempt={attempt} />
+					))}
+				</section>
 			)}
 		</section>
 	);

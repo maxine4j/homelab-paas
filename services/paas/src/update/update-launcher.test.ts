@@ -20,6 +20,7 @@ const selected: UiPaasVersions = {
 const preparing: UiPaasUpdateAttempt = {
 	attemptId: "attempt",
 	image,
+	targetVersion: "v2.0.0",
 	phase: "preparing",
 	startedAt: time,
 	updatedAt: time,
@@ -66,24 +67,24 @@ const fixture = () => {
 	const infrastructure = {
 		controlPlaneUpdaterName: () => helperName,
 		inspectControlPlaneContainer: vi.fn(async () => ({ id: priorId })),
-		createControlPlaneUpdater: vi.fn(
-			async (_options: Omit<CreateControlPlaneUpdaterOptions, "name" | "labels">) => {
-				helper = {
-					...prior,
-					id: helperId,
-					name: helperName,
-					running: false,
-					startedAt: "0001-01-01T00:00:00Z",
-					config: {
-						labels: { "homelab-paas.cluster": "test", "homelab-paas.role": "control-plane-updater" },
-					},
-				};
-				return helperId;
-			},
-		),
+		createControlPlaneUpdater: vi.fn(async (options: Omit<CreateControlPlaneUpdaterOptions, "name" | "labels">) => {
+			helper = {
+				...prior,
+				id: helperId,
+				name: helperName,
+				running: false,
+				startedAt: "0001-01-01T00:00:00Z",
+				config: {
+					command: options.args,
+					labels: { "homelab-paas.cluster": "test", "homelab-paas.role": "control-plane-updater" },
+				},
+			};
+			return helperId;
+		}),
 	};
 	const store = {
 		readLatest: vi.fn(async () => latest),
+		readHistory: vi.fn(async () => ({ latest: latest ?? null, recent: [] })),
 		writeLatest: vi.fn(async (attempt: UiPaasUpdateAttempt) => {
 			latest = attempt;
 		}),
@@ -110,7 +111,12 @@ it("serializes concurrent admissions and reserves the helper before writing and 
 	const first = launcher.launch(image);
 	const second = launcher.launch(image);
 	await expect(first).resolves.toEqual({ attemptId: "attempt" });
-	await expect(second).rejects.toMatchObject({ code: "active" });
+	await expect(second).rejects.toMatchObject({ code: "active", attemptId: "attempt" });
+	await expect(launcher.history()).resolves.toMatchObject({
+		admission: "active",
+		latest: preparing,
+		attemptId: "attempt",
+	});
 	expect(infrastructure.createControlPlaneUpdater).toHaveBeenCalledExactlyOnceWith({
 		imageId: oldImage,
 		entrypoint: ["node", "dist/update/updater-main.js"],
@@ -238,8 +244,17 @@ it("defers prune when the finished helper left a recovery snapshot", async () =>
 		bootstrapBytes: Buffer.from("bootstrap"),
 	});
 	await expect(launcher.pruneUnused()).resolves.toBeUndefined();
-	await expect(launcher.launch(image)).rejects.toMatchObject({ code: "active" });
+	await expect(launcher.launch(image)).rejects.toMatchObject({ code: "recovery-required", attemptId: "attempt" });
 	expect(docker.pruneUnused).not.toHaveBeenCalled();
+});
+
+it("reports admission unavailable when the reservation cannot be inspected", async () => {
+	const { launcher, docker } = fixture();
+	docker.inspectControlPlane.mockRejectedValueOnce(new Error("private Docker failure"));
+	await expect(launcher.history()).rejects.toMatchObject({
+		code: "unavailable",
+		message: "Control-plane update is unavailable",
+	});
 });
 
 it.each(["replacing", "checking-health", "rolling-back", "rollback-failed"] as const)(
@@ -248,7 +263,7 @@ it.each(["replacing", "checking-health", "rolling-back", "rollback-failed"] as c
 		const { launcher, store, docker, infrastructure } = fixture();
 		await store.writeLatest({ ...preparing, phase });
 		await expect(launcher.pruneUnused()).resolves.toBeUndefined();
-		await expect(launcher.launch(image)).rejects.toMatchObject({ code: "active" });
+		await expect(launcher.launch(image)).rejects.toMatchObject({ code: "recovery-required", attemptId: "attempt" });
 		expect(docker.pruneUnused).not.toHaveBeenCalled();
 		expect(infrastructure.createControlPlaneUpdater).not.toHaveBeenCalled();
 		expect(await store.readLatest()).toMatchObject({ phase });

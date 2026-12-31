@@ -181,17 +181,21 @@ Discovery orders stable `vX.Y.Z` Git tags by numeric version and checks the corr
 
 ## Control-plane update API
 
-`GET` and `POST /api/ui/cluster/update` use the existing management session checks and return `Cache-Control: no-store`. GET returns HTTP 200 with the latest persisted attempt or JSON `null` if there is none. An attempt exposes `attemptId`, `image`, `phase`, `startedAt`, `updatedAt` and an optional sanitized `failureCode`. Private recovery data stays on the host. The timestamps are ISO 8601 UTC. See the [control-plane update lifecycle](reconciliation-and-deployments.md#control-plane-updates) for terminal phases.
+In **Cluster → Versions**, an allowlisted operator can select **Update now** when discovery reports an eligible release and admission is idle. New ingress requests may briefly fail while the control plane restarts. Keep Versions open to reconnect automatically, or reload once ingress is reachable. Another tab can follow the same operation ID. Versions checks status every two seconds during an update or reconnection and every ten seconds while idle. After an interrupted submission it checks persisted status before enabling another submission.
+
+Versions shows the installed version and the latest attempt, plus up to 20 previous terminal outcomes. Each entry shows the operation ID, target version or digest, phase, update time and outcome. A successful update passed Docker health. A pre-replacement failure leaves the original control plane running. An automatic rollback restores and verifies the previous version, with the reason displayed, including a missed 60-second Docker health deadline. Rollback failure blocks further updates and becomes visible once management is reachable. During a prolonged outage the page retains the last observed status, marks the running version unverified and directs the operator to host recovery. Both the original and replacement images need this Versions workflow for full page reloads on either image.
+
+`GET` and `POST /api/ui/cluster/update` and `GET /api/ui/cluster/update/history` require an allowlisted management session and return `Cache-Control: no-store`. The latest-attempt GET returns HTTP 200 with the persisted attempt or JSON `null`. The history GET returns `{ latest, recent, admission, attemptId? }`, with previous terminal attempts newest first. Admission is `idle`, `active`, or `recovery-required`. The admission attempt ID is included when known. An attempt exposes `attemptId`, `image`, optional `targetVersion`, `phase`, `startedAt`, `updatedAt` and an optional sanitized `failureCode`. The timestamps are ISO 8601 UTC. See the [control-plane update lifecycle](reconciliation-and-deployments.md#control-plane-updates) for persistence and recovery.
 
 POST requires an `Origin` matching the configured management origin, `X-Paas-Update: 1` and `Content-Type: application/json`. The JSON body is limited to 4 KiB and must contain exactly `{ "image": "ghcr.io/owner/repository@sha256:…" }`. The server checks release eligibility again when admitting the request. Clients can poll GET after management access returns and match the accepted `attemptId` to the persisted outcome.
 
-| Status | Meaning                                                                        |
-| ------ | ------------------------------------------------------------------------------ |
-| 202    | The updater launched. The response is `{ attemptId }`.                         |
-| 400    | The POST body or content type is invalid.                                      |
-| 403    | The POST origin or mutation header is missing or invalid.                      |
-| 409    | An attempt or unresolved recovery exists, or the selected image is ineligible. |
-| 503    | Discovery, storage or Docker is unavailable, or the bootstrap is unsupported.  |
+| Status | Meaning                                                                                                                               |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| 202    | The updater launched. It can proceed after the server finishes sending `{ attemptId }`.                                               |
+| 400    | The POST body or content type is invalid.                                                                                             |
+| 403    | The POST origin or mutation header is missing or invalid.                                                                             |
+| 409    | The response includes `code` (`active`, `recovery-required` or `ineligible`), a safe message and the blocking `attemptId` when known. |
+| 503    | Discovery, storage or Docker is unavailable, or the bootstrap is unsupported.                                                         |
 
 ## API and layers
 
@@ -202,6 +206,7 @@ Inspection endpoints are `GET` (also supporting `HEAD`) under `/api/ui`. Respons
 | `/cluster`                                                                | Cluster identity, redacted configuration, revision and field metadata |
 | `/cluster/versions`                                                       | Installed version and release discovery                               |
 | `/cluster/update`                                                         | Latest control-plane update attempt or JSON `null`                    |
+| `/cluster/update/history`                                                 | Latest attempt, recent outcomes and current update admission          |
 | `/services`                                                               | Configured services with deployment summaries                         |
 | `/services/:serviceId`                                                    | Service source, descriptor status/revision and resources              |
 | `/services/:serviceId/events`                                             | Latest 200 safe service events, newest first                          |

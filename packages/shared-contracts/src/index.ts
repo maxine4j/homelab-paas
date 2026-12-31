@@ -1,6 +1,6 @@
 export { parseDescriptor, serviceDescriptorSchema } from "./service-descriptor.ts";
 export { uiLiveTargetSchema, uiLiveClientSchema, uiLiveServerSchema, uiLiveTargetFromPath } from "./ui-live.ts";
-export { uiPaasUpdatePhases, uiPaasUpdateFailureCodes } from "./types.ts";
+export { isTerminalPaasUpdate, uiPaasUpdatePhases, uiPaasUpdateFailureCodes } from "./types.ts";
 
 export const maxPasskeyDestinationLength = 4096;
 
@@ -47,6 +47,9 @@ export type {
 	UiGitRefresh,
 	UiPaasVersions,
 	UiPaasUpdateAttempt,
+	UiPaasUpdateAdmission,
+	UiPaasUpdateConflict,
+	UiPaasUpdateHistory,
 	UiPaasUpdatePhase,
 	UiPaasUpdateFailureCode,
 } from "./types.ts";

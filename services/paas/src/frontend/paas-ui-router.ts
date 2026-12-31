@@ -43,7 +43,7 @@ class UiRequestError extends Error {
 const updatePath = "/cluster/update";
 const updateRequest = z.strictObject({ image: z.string().regex(/^\S+$/) });
 const invalidUpdateRequest = "Invalid control-plane update request";
-const updateLaunchStatus = { active: 409, ineligible: 409, unavailable: 503 } as const;
+const updateLaunchStatus = { active: 409, "recovery-required": 409, ineligible: 409, unavailable: 503 } as const;
 
 /** Management API; configured sessions are verified even behind Envoy. */
 export const createPaasUiRouter = (
@@ -56,7 +56,7 @@ export const createPaasUiRouter = (
 	lifecycle?: IServiceLifecycle,
 	passkeys?: PasskeyEnrollmentDependencies,
 	versions?: IVersionDiscovery,
-	update?: { launch: IUpdateLauncher["launch"]; readLatest: IUpdateStore["readLatest"] },
+	update?: Pick<IUpdateLauncher, "launch" | "history"> & Pick<IUpdateStore, "readLatest" | "release">,
 ): Router<ManagementRequestState> => {
 	const router = new Router<ManagementRequestState>({ prefix: "/api/ui" });
 	router.use(async (context, next) => {
@@ -76,7 +76,10 @@ export const createPaasUiRouter = (
 			logger.error({ err: error }, "Management API request failed");
 			if (error instanceof UpdateLaunchError) {
 				context.status = updateLaunchStatus[error.code];
-				context.body = { message: error.message };
+				context.body =
+					error.code === "unavailable"
+						? { message: error.message }
+						: { code: error.code, message: error.message, attemptId: error.attemptId };
 				return;
 			}
 			context.status =
@@ -228,7 +231,7 @@ export const createPaasUiRouter = (
 		});
 	}
 	if (update) {
-		router.use(updatePath, async (context, next) => {
+		router.use([updatePath, `${updatePath}/history`], async (context, next) => {
 			if (!context.state.managementSession) {
 				context.status = 401;
 				context.body = { message: "A platform session is required" };
@@ -241,6 +244,9 @@ export const createPaasUiRouter = (
 			// Koa treats a null body as no content.
 			context.type = "application/json";
 			context.body = attempt ?? "null";
+		});
+		router.get(`${updatePath}/history`, async (context) => {
+			context.body = await update.history();
 		});
 		router.post(
 			updatePath,
@@ -264,8 +270,14 @@ export const createPaasUiRouter = (
 			async (context) => {
 				const result = updateRequest.safeParse(context.request.body);
 				if (!result.success) throw new UiRequestError(400, invalidUpdateRequest);
-				context.body = await update.launch(result.data.image);
+				const accepted = await update.launch(result.data.image);
+				context.body = accepted;
 				context.status = 202;
+				context.res.once("finish", () => {
+					void update.release(accepted.attemptId).catch((err: unknown) => {
+						logger.error({ err, attemptId: accepted.attemptId }, "Could not release update helper");
+					});
+				});
 			},
 		);
 	}

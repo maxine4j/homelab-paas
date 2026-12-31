@@ -1,17 +1,27 @@
 import { join } from "node:path";
 
-import { type UiPaasUpdateAttempt, uiPaasUpdateFailureCodes, uiPaasUpdatePhases } from "@homelab-paas/shared-contracts";
+import {
+	isTerminalPaasUpdate,
+	type UiPaasUpdateAttempt,
+	uiPaasUpdateFailureCodes,
+	uiPaasUpdatePhases,
+} from "@homelab-paas/shared-contracts";
 import { z } from "zod";
 
 import type * as files from "../util/file.ts";
 import { parseYaml, stringifyYaml } from "../util/yaml.ts";
-import { type UpdateRecovery, updateImagePattern } from "./types.ts";
+import { type UpdateRecovery, updateAttemptIdPattern, updateImagePattern } from "./types.ts";
 
-const attemptIdSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/);
+const attemptIdSchema = z.string().regex(updateAttemptIdPattern);
 const attemptSchema = z
 	.object({
 		attemptId: attemptIdSchema,
 		image: z.string().regex(updateImagePattern),
+		targetVersion: z
+			.string()
+			.max(128)
+			.regex(/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/)
+			.optional(),
 		phase: z.enum(uiPaasUpdatePhases),
 		startedAt: z.iso.datetime(),
 		updatedAt: z.iso.datetime(),
@@ -23,6 +33,22 @@ const attemptSchema = z
 		const failed = phase === "failed" || phase === "rolled-back" || phase === "rollback-failed";
 		return failed === (failureCode !== undefined);
 	});
+
+const historyLimit = 20;
+const recordSchema = z
+	.intersection(
+		attemptSchema,
+		z.object({
+			recent: z
+				.array(attemptSchema.refine(({ phase }) => isTerminalPaasUpdate(phase)))
+				.max(historyLimit)
+				.default([]),
+		}),
+	)
+	.refine(
+		({ attemptId, recent }) =>
+			new Set([attemptId, ...recent.map((item) => item.attemptId)]).size === recent.length + 1,
+	);
 
 const recoverySchema = z.object({
 	priorContainerId: z.string().regex(/^[a-f0-9]{64}$/),
@@ -37,11 +63,15 @@ const recoverySchema = z.object({
 export interface IUpdateStore {
 	/** Returns validated public fields only. Absence means no attempt has been recorded. */
 	readLatest(): Promise<UiPaasUpdateAttempt | undefined>;
+	readHistory(): Promise<{ latest: UiPaasUpdateAttempt | null; recent: UiPaasUpdateAttempt[] }>;
 	/** The caller must hold the updater reservation when writing status or recovery. */
 	writeLatest(attempt: UiPaasUpdateAttempt): Promise<void>;
 	readRecovery(attemptId: string): Promise<UpdateRecovery | undefined>;
 	writeRecovery(attemptId: string, recovery: UpdateRecovery): Promise<void>;
 	removeRecovery(attemptId: string): Promise<void>;
+	release(attemptId: string): Promise<void>;
+	isReleased(attemptId: string): Promise<boolean>;
+	removeRelease(attemptId: string): Promise<void>;
 }
 
 export class UpdateStore implements IUpdateStore {
@@ -51,10 +81,16 @@ export class UpdateStore implements IUpdateStore {
 	) {}
 
 	async readLatest(): Promise<UiPaasUpdateAttempt | undefined> {
+		return (await this.readHistory()).latest ?? undefined;
+	}
+
+	async readHistory(): Promise<{ latest: UiPaasUpdateAttempt | null; recent: UiPaasUpdateAttempt[] }> {
 		try {
 			const path = join(this.directory, "latest.yaml");
 			const source = await this.read(path);
-			return source === undefined ? undefined : attemptSchema.parse(parseYaml(source, path));
+			if (source === undefined) return { latest: null, recent: [] };
+			const { recent, ...latest } = recordSchema.parse(parseYaml(source, path));
+			return { latest, recent };
 		} catch (cause) {
 			throw new Error("Cannot read latest update status", { cause });
 		}
@@ -62,10 +98,39 @@ export class UpdateStore implements IUpdateStore {
 
 	async writeLatest(attempt: UiPaasUpdateAttempt): Promise<void> {
 		try {
-			await this.write(join(this.directory, "latest.yaml"), attemptSchema.parse(attempt));
+			const { latest, recent } = await this.readHistory();
+			const history =
+				latest && latest.attemptId !== attempt.attemptId && isTerminalPaasUpdate(latest.phase)
+					? [latest, ...recent].slice(0, historyLimit)
+					: recent;
+			await this.write(
+				join(this.directory, "latest.yaml"),
+				recordSchema.parse({
+					...attemptSchema.parse(attempt),
+					recent: history,
+				}),
+			);
 		} catch (cause) {
 			throw new Error("Cannot write latest update status", { cause });
 		}
+	}
+
+	async release(attemptId: string): Promise<void> {
+		const latest = await this.readLatest();
+		if (latest?.attemptId !== attemptId || latest.phase !== "preparing") return;
+		await this.write(this.releasePath(attemptId), attemptId);
+		const current = await this.readLatest();
+		if (current?.attemptId !== attemptId || current.phase !== "preparing") await this.removeRelease(attemptId);
+	}
+
+	async isReleased(attemptId: string): Promise<boolean> {
+		const path = this.releasePath(attemptId);
+		const source = await this.read(path);
+		return source !== undefined && parseYaml(source, path) === attemptId;
+	}
+
+	async removeRelease(attemptId: string): Promise<void> {
+		if (await this.directoryExists()) await this.fs.rm(this.releasePath(attemptId), { force: true });
 	}
 
 	async readRecovery(attemptId: string): Promise<UpdateRecovery | undefined> {
@@ -100,6 +165,10 @@ export class UpdateStore implements IUpdateStore {
 		} catch (cause) {
 			throw new Error("Cannot remove update recovery record", { cause });
 		}
+	}
+
+	private releasePath(attemptId: string): string {
+		return join(this.directory, `release-${attemptIdSchema.parse(attemptId)}.yaml`);
 	}
 
 	private recoveryPath(attemptId: string): string {

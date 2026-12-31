@@ -10,6 +10,7 @@ import { createLogger } from "../util/logger.ts";
 import { sleep } from "../util/sleep.ts";
 import { BootstrapStore } from "./bootstrap-store.ts";
 import { ContainerHealth } from "./container-health.ts";
+import { updateAttemptIdPattern } from "./types.ts";
 import { UpdateRunner } from "./update-runner.ts";
 import { UpdateStore } from "./update-store.ts";
 
@@ -20,7 +21,7 @@ try {
 	const [attemptId, clusterId, priorId, ...extra] = process.argv.slice(2);
 	if (
 		!attemptId
-		|| !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(attemptId)
+		|| !updateAttemptIdPattern.test(attemptId)
 		|| !clusterId
 		|| clusterId.length > 63
 		|| !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(clusterId)
@@ -48,6 +49,7 @@ try {
 		new BootstrapStore(files),
 		new ContainerHealth(docker, Date.now, sleep),
 		Date.now,
+		sleep,
 	);
 	const outcome = await runner.run({ attemptId, clusterId, priorId, helperHostname: hostname() });
 	process.exitCode = outcome === "succeeded" ? 0 : 1;

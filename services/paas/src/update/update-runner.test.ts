@@ -79,6 +79,8 @@ const fixture = () => {
 			events.push(attempt.phase);
 		}),
 		readRecovery: vi.fn(async () => undefined),
+		isReleased: vi.fn(async (_id: string) => true),
+		removeRelease: vi.fn(async (_id: string) => {}),
 		writeRecovery: vi.fn(async () => {
 			events.push("snapshot");
 		}),
@@ -105,16 +107,47 @@ const fixture = () => {
 			return undefined;
 		}),
 	};
+	let now = Date.parse(time);
+	const sleep = vi.fn(async (ms: number) => {
+		now += ms;
+	});
 	const runner = new UpdateRunner(
 		docker,
 		async () => ({ createControlPlaneReplacement: create }),
 		store,
 		bootstrap,
 		health,
-		() => Date.parse(time),
+		() => now,
+		sleep,
 	);
-	return { runner, events, docker, store, bootstrap, health, create };
+	return { runner, events, docker, store, bootstrap, health, create, sleep };
 };
+
+it("does no replacement work while waiting for the matching response release", async () => {
+	const { runner, store, events, sleep } = fixture();
+	const sleeping = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	store.isReleased.mockResolvedValueOnce(false);
+	sleep.mockImplementationOnce(async () => {
+		sleeping.resolve();
+		await release.promise;
+	});
+	const run = runner.run(reservation);
+	await sleeping.promise;
+	expect(events).toEqual([]);
+	expect(store.isReleased).toHaveBeenCalledWith(reservation.attemptId);
+	release.resolve();
+	await expect(run).resolves.toBe("succeeded");
+});
+
+it("records a pre-replacement launch failure after 30 seconds without a release", async () => {
+	const { runner, store, events, sleep } = fixture();
+	store.isReleased.mockResolvedValue(false);
+	await expect(runner.run(reservation)).resolves.toBe("failed");
+	expect(sleep.mock.calls.flat().reduce((total, ms) => total + ms, 0)).toBe(30_000);
+	expect(events).toEqual(["failed"]);
+	expect(store.writeLatest).toHaveBeenCalledWith(expect.objectContaining({ failureCode: "launch-failed" }));
+});
 
 it("snapshots before pulling and commits the pin only after candidate health", async () => {
 	const { runner, events, create } = fixture();

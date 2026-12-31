@@ -85,6 +85,12 @@ const fixture = async (authenticated: boolean | "unconfigured" = true, updateSta
 	}));
 	const launch = vi.fn(async (_image: string) => ({ attemptId: "update-test" }));
 	const readLatest = vi.fn(updateStatus ?? (async (): Promise<UiPaasUpdateAttempt | undefined> => undefined));
+	const history = vi.fn(async () => ({
+		latest: (await readLatest()) ?? null,
+		recent: [],
+		admission: "idle" as const,
+	}));
+	const release = vi.fn(async (_id: string) => {});
 	const router = createPaasUiRouter(
 		service,
 		{ refreshOne, refreshAll },
@@ -97,9 +103,20 @@ const fixture = async (authenticated: boolean | "unconfigured" = true, updateSta
 		{ pause, resume },
 		undefined,
 		{ discover },
-		{ launch, readLatest },
+		{ launch, readLatest, history, release },
 	);
-	const server = await startTestApi(new Koa().use(router.routes()).use(router.allowedMethods()));
+	const responseClosed = Promise.withResolvers<void>();
+	const requestHandled = Promise.withResolvers<void>();
+	const app = new Koa().use(async (context, next) => {
+		if (context.path !== updatePath || context.method !== "POST") return next();
+		context.res.once("close", () => responseClosed.resolve());
+		try {
+			await next();
+		} finally {
+			requestHandled.resolve();
+		}
+	});
+	const server = await startTestApi(app.use(router.routes()).use(router.allowedMethods()));
 	return {
 		...server,
 		calls,
@@ -114,6 +131,10 @@ const fixture = async (authenticated: boolean | "unconfigured" = true, updateSta
 		discover,
 		launch,
 		readLatest,
+		history,
+		release,
+		responseClosed: responseClosed.promise,
+		requestHandled: requestHandled.promise,
 	};
 };
 
@@ -123,6 +144,7 @@ test.each([false, "unconfigured"] as const)("update requires a management sessio
 		const path = f.origin + updatePath;
 		for (const response of [
 			await fetch(path),
+			await fetch(`${path}/history`),
 			await fetch(path, { method: "POST", headers: updateHeaders, body: updateBody }),
 		]) {
 			expect(response.status).toBe(401);
@@ -195,7 +217,7 @@ test("update returns concurrent conflicts and accepts the first request only aft
 		entered.resolve();
 		return started.promise;
 	});
-	f.launch.mockRejectedValueOnce(new UpdateLaunchError("active"));
+	f.launch.mockRejectedValueOnce(new UpdateLaunchError("active", undefined, "update-test"));
 	const send = () => fetch(f.origin + updatePath, { method: "POST", headers: updateHeaders, body: updateBody });
 	const first = send();
 	try {
@@ -205,12 +227,16 @@ test("update returns concurrent conflicts and accepts the first request only aft
 				throw new Error(`Request completed before launch with HTTP ${response.status}`);
 			}),
 		]);
-		expect((await send()).status).toBe(409);
+		const conflict = await send();
+		expect(conflict.status).toBe(409);
+		expect(await conflict.json()).toMatchObject({ code: "active", attemptId: "update-test" });
+		expect(f.release).not.toHaveBeenCalled();
 		started.resolve({ attemptId: "update-test" });
 		const response = await first;
 		expect(response.status).toBe(202);
 		expect(response.headers.get("cache-control")).toBe("no-store");
 		expect(await response.json()).toEqual({ attemptId: "update-test" });
+		expect(f.release).toHaveBeenCalledExactlyOnceWith("update-test");
 	} finally {
 		started.resolve({ attemptId: "update-test" });
 		await f.close();
@@ -246,6 +272,9 @@ test("update status reads persisted public fields through a fresh store", async 
 		const terminal = { ...attempt, phase: "succeeded" } satisfies UiPaasUpdateAttempt;
 		await writer.writeLatest(terminal);
 		expect(await (await read()).json()).toEqual(terminal);
+		const history = await fetch(`${f.origin}${updatePath}/history`);
+		expect(history.headers.get("cache-control")).toBe("no-store");
+		expect(await history.json()).toEqual({ latest: terminal, recent: [], admission: "idle" });
 		f.readLatest.mockRejectedValueOnce(new Error("private state path"));
 		const failed = await read();
 		expect(failed.status).toBe(503);
@@ -253,6 +282,35 @@ test("update status reads persisted public fields through a fresh store", async 
 	} finally {
 		await f.close();
 		await files.rm(directory, { recursive: true, force: true });
+	}
+});
+
+test("a client disconnect before the accepted response finishes leaves the helper unreleased", async () => {
+	const f = await fixture(true, async () => undefined);
+	const entered = Promise.withResolvers<void>();
+	const started = Promise.withResolvers<{ attemptId: string }>();
+	f.launch.mockImplementationOnce(() => {
+		entered.resolve();
+		return started.promise;
+	});
+	const controller = new AbortController();
+	const send = fetch(f.origin + updatePath, {
+		method: "POST",
+		headers: updateHeaders,
+		body: updateBody,
+		signal: controller.signal,
+	});
+	try {
+		await entered.promise;
+		controller.abort();
+		await expect(send).rejects.toMatchObject({ name: "AbortError" });
+		await f.responseClosed;
+		started.resolve({ attemptId: "update-test" });
+		await f.requestHandled;
+		expect(f.release).not.toHaveBeenCalled();
+	} finally {
+		started.resolve({ attemptId: "update-test" });
+		await f.close();
 	}
 });
 

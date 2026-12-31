@@ -1,4 +1,4 @@
-import type { UiPaasUpdateAttempt } from "@homelab-paas/shared-contracts";
+import type { UiPaasUpdateAttempt, UiPaasUpdateHistory } from "@homelab-paas/shared-contracts";
 
 import { DockerClientError } from "../docker/docker-client.ts";
 import type {
@@ -10,7 +10,8 @@ import type {
 import type { IVersionDiscovery } from "../releases/version-discovery.ts";
 import { createLogger } from "../util/logger.ts";
 import type { BootstrapSnapshot, UpdateRecovery } from "./types.ts";
-import { updateImagePattern } from "./types.ts";
+import { updateAttemptIdPattern, updateImagePattern } from "./types.ts";
+import type { IUpdateStore } from "./update-store.ts";
 
 interface ILaunchDocker {
 	inspectControlPlane(id: string): Promise<DockerControlPlaneContainer | null>;
@@ -29,17 +30,20 @@ interface ILaunchInfrastructure {
 
 interface ILaunchStore {
 	readLatest(): Promise<UiPaasUpdateAttempt | undefined>;
+	readHistory(): ReturnType<IUpdateStore["readHistory"]>;
 	writeLatest(attempt: UiPaasUpdateAttempt): Promise<void>;
 	readRecovery(attemptId: string): Promise<UpdateRecovery | undefined>;
 }
 
 export class UpdateLaunchError extends Error {
 	constructor(
-		readonly code: "active" | "ineligible" | "unavailable",
+		readonly code: "active" | "recovery-required" | "ineligible" | "unavailable",
 		options?: ErrorOptions,
+		readonly attemptId?: string,
 	) {
 		const messages = {
-			active: "An update reservation or unresolved recovery already exists",
+			active: "A control-plane update is active",
+			"recovery-required": "Host recovery is required before another update",
 			ineligible: "The selected image is not the current eligible update",
 			unavailable: "Control-plane update is unavailable",
 		};
@@ -51,6 +55,7 @@ export class UpdateLaunchError extends Error {
 export interface IUpdateLauncher {
 	/** Reserves and starts an independent helper for the currently eligible image. */
 	launch(image: string): Promise<{ attemptId: string }>;
+	history(): Promise<UiPaasUpdateHistory>;
 	/** Serializes host-wide Docker cleanup with admission. Undefined means cleanup was deferred. */
 	pruneUnused(): Promise<number | undefined>;
 }
@@ -76,8 +81,9 @@ export class UpdateLauncher implements IUpdateLauncher {
 	async launch(image: string): Promise<{ attemptId: string }> {
 		try {
 			return await this.serialize(async () => {
-				if (await this.hasReservationOrRecovery()) throw new UpdateLaunchError("active");
-				await this.checkSelection(image);
+				const { admission, attemptId: blockedId } = await this.inspectAdmission();
+				if (admission !== "idle") throw new UpdateLaunchError(admission, undefined, blockedId);
+				const targetVersion = await this.checkSelection(image);
 				const { id } = await this.infrastructure.inspectControlPlaneContainer();
 				const prior = await this.preflight(id);
 				const host = this.helperHost(prior.host);
@@ -86,6 +92,7 @@ export class UpdateLauncher implements IUpdateLauncher {
 				const attempt: UiPaasUpdateAttempt = {
 					attemptId,
 					image,
+					targetVersion,
 					phase: "preparing",
 					startedAt,
 					updatedAt: startedAt,
@@ -120,9 +127,17 @@ export class UpdateLauncher implements IUpdateLauncher {
 		}
 	}
 
+	async history(): Promise<UiPaasUpdateHistory> {
+		try {
+			return await this.serialize(() => this.inspectAdmission());
+		} catch (cause) {
+			throw new UpdateLaunchError("unavailable", { cause });
+		}
+	}
+
 	async pruneUnused(): Promise<number | undefined> {
 		return this.serialize(async () => {
-			if (await this.hasReservationOrRecovery()) return undefined;
+			if ((await this.inspectAdmission()).admission !== "idle") return undefined;
 			return this.docker.pruneUnused();
 		});
 	}
@@ -136,22 +151,36 @@ export class UpdateLauncher implements IUpdateLauncher {
 		return result;
 	}
 
-	private async hasReservationOrRecovery(): Promise<boolean> {
+	private async inspectAdmission(): Promise<UiPaasUpdateHistory> {
 		// The name is the Docker reservation, including while create/start or auto-removal is in progress.
-		if (await this.docker.inspectControlPlane(this.infrastructure.controlPlaneUpdaterName())) return true;
+		const helper = await this.docker.inspectControlPlane(this.infrastructure.controlPlaneUpdaterName());
 		// Read status after observing Docker absence so a helper that just exited cannot hide its last write.
-		const latest = await this.store.readLatest();
-		if (!latest) return false;
-		if (["replacing", "checking-health", "rolling-back", "rollback-failed"].includes(latest.phase)) return true;
-		return (await this.store.readRecovery(latest.attemptId)) !== undefined;
+		const history = await this.store.readHistory();
+		const { latest } = history;
+		if (helper) {
+			const id = this.hasRole(helper, "control-plane-updater") ? helper.config.command?.at(0) : undefined;
+			return {
+				...history,
+				admission: "active",
+				attemptId: id && updateAttemptIdPattern.test(id) ? id : undefined,
+			};
+		}
+		if (
+			latest
+			&& (["replacing", "checking-health", "rolling-back", "rollback-failed"].includes(latest.phase)
+				|| (await this.store.readRecovery(latest.attemptId)) !== undefined)
+		)
+			return { ...history, admission: "recovery-required", attemptId: latest.attemptId };
+		return { ...history, admission: "idle" };
 	}
 
-	private async checkSelection(image: string): Promise<void> {
+	private async checkSelection(image: string): Promise<string> {
 		if (!updateImagePattern.test(image)) throw new UpdateLaunchError("ineligible");
 		const release = await this.versions.discover();
 		if (release.status === "discovery-failed") throw new UpdateLaunchError("unavailable");
 		if (release.status !== "update-available" || release.candidate.image !== image)
 			throw new UpdateLaunchError("ineligible");
+		return release.candidate.version;
 	}
 
 	private async preflight(id: string): Promise<DockerControlPlaneContainer> {
@@ -211,8 +240,10 @@ export class UpdateLauncher implements IUpdateLauncher {
 				host,
 			});
 		} catch (cause) {
-			if (cause instanceof DockerClientError && cause.kind === "conflict")
-				throw new UpdateLaunchError("active", { cause });
+			if (cause instanceof DockerClientError && cause.kind === "conflict") {
+				const { admission, attemptId } = await this.inspectAdmission();
+				throw new UpdateLaunchError(admission === "idle" ? "active" : admission, { cause }, attemptId);
+			}
 			throw cause;
 		}
 	}
