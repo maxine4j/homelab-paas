@@ -1,0 +1,28 @@
+{
+	"title": "Home",
+	"schemaVersion": 41,
+	"editable": false,
+	"timepicker": {
+		"hidden": true
+	},
+	"panels": [
+		{
+			"id": 1,
+			"title": "Dashboards",
+			"type": "dashlist",
+			"gridPos": {
+				"h": 15,
+				"w": 24,
+				"x": 0,
+				"y": 0
+			},
+			"options": {
+				"showStarred": true,
+				"showRecentlyViewed": true,
+				"showSearch": true,
+				"showHeadings": true,
+				"maxItems": 30
+			}
+		}
+	]
+}

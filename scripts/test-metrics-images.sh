@@ -88,7 +88,7 @@ docker run -d --name victorialogs --network paas-fixture-metrics -v logs-data:/s
     --label homelab-paas.spec=fixture --label homelab-paas.metrics.scrape=true \
     --label homelab-paas.metrics.port=9428 --label homelab-paas.metrics.path=/metrics \
     victoriametrics/victoria-logs:v1.53.0 -storageDataPath=/storage >/dev/null
-# The image must not bake dashboard JSON; only the published directory feeds Grafana.
+# Only the published directory feeds provisioned dashboards.
 docker run --rm --entrypoint sh homelab-paas/metrics-grafana:ci -c \
     'test ! -e /etc/homelab-paas && test ! -e /etc/grafana/dashboards &&
      test -z "$(find /etc /usr/share/grafana /opt \( -name docker-overview.json -o -name paas-control-plane.json \) 2>/dev/null)"'
@@ -120,11 +120,19 @@ await_gone() {
     echo "Expected HTTP failure for: $*" >&2
     return 1
 }
-await_contains 'VictoriaMetrics' http://localhost:3000/api/datasources
-await_contains 'VictoriaLogs' http://localhost:3000/api/datasources
-await_contains 'victoriametrics-logs-datasource' http://localhost:3000/api/plugins/victoriametrics-logs-datasource/settings
-await_contains 'Docker overview' http://localhost:3000/api/dashboards/uid/"$docker_uid"
-await_contains 'PaaS control plane' http://localhost:3000/api/dashboards/uid/"$cp_uid"
+await_grafana_contains() {
+    expected=$1
+    shift
+    await_contains "$expected" -H 'X-WEBAUTH-USER: metrics-smoke' "$@"
+}
+await_grafana_contains '"login":"metrics-smoke"' http://localhost:3000/api/user
+[ "$(docker exec grafana curl --max-time 5 -sS -o /dev/null -w '%{http_code}' \
+    http://localhost:3000/api/user)" = 401 ]
+await_grafana_contains 'VictoriaMetrics' http://localhost:3000/api/datasources
+await_grafana_contains 'VictoriaLogs' http://localhost:3000/api/datasources
+await_grafana_contains 'victoriametrics-logs-datasource' http://localhost:3000/api/plugins/victoriametrics-logs-datasource/settings
+await_grafana_contains 'Docker overview' http://localhost:3000/api/dashboards/uid/"$docker_uid"
+await_grafana_contains 'PaaS control plane' http://localhost:3000/api/dashboards/uid/"$cp_uid"
 docker exec paas-control-plane node validate-dashboards.mjs
 await_contains 'abcdef0' -G http://victoriametrics:8428/api/v1/query \
     --data-urlencode 'query=paas_service_health{serviceId="demo",revision="abcdef0",health="Healthy"}'
@@ -261,10 +269,10 @@ docker stats --no-stream telegraf
 grafana_started=$(docker inspect grafana --format '{{.State.StartedAt}}')
 publishes=$(publish_dashboards update-title)
 [ "$(uid_of "$publishes" docker-overview)" = "$docker_uid" ]
-await_contains 'Docker overview updated' http://localhost:3000/api/dashboards/uid/"$docker_uid"
+await_grafana_contains 'Docker overview updated' http://localhost:3000/api/dashboards/uid/"$docker_uid"
 publishes=$(publish_dashboards remove-resource)
 [ "$(uid_of "$publishes" paas-control-plane)" = "$cp_uid" ]
-await_gone http://localhost:3000/api/dashboards/uid/"$docker_uid"
-await_contains 'PaaS control plane' http://localhost:3000/api/dashboards/uid/"$cp_uid"
+await_gone -H 'X-WEBAUTH-USER: metrics-smoke' http://localhost:3000/api/dashboards/uid/"$docker_uid"
+await_grafana_contains 'PaaS control plane' http://localhost:3000/api/dashboards/uid/"$cp_uid"
 [ "$grafana_started" = "$(docker inspect grafana --format '{{.State.StartedAt}}')" ]
 echo 'Metrics image smoke checks passed'

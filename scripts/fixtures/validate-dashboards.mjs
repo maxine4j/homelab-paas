@@ -2,13 +2,24 @@ import assert from "node:assert/strict";
 
 import { dashboardUid } from "./dist/reconciler/resources/dashboard/dashboard-reconciler.js";
 
+const grafanaHeaders = { "X-WEBAUTH-USER": "metrics-smoke" };
+const home = await fetch("http://grafana:3000/api/dashboards/home", { headers: grafanaHeaders });
+assert.equal(home.status, 200);
+const { dashboard: homeDashboard } = await home.json();
+assert.deepEqual(
+	homeDashboard.panels.map((panel) => panel.type),
+	["dashlist"],
+);
+
 const identities = [
 	["docker-overview", "services/metrics/dashboards/docker-overview.json"],
 	["paas-control-plane", "services/metrics/dashboards/paas-control-plane.json"],
 ];
 for (const [resourceId, path] of identities) {
 	const uid = dashboardUid("metrics", resourceId, path);
-	const response = await fetch(`http://grafana:3000/api/dashboards/uid/${uid}`);
+	const response = await fetch(`http://grafana:3000/api/dashboards/uid/${uid}`, {
+		headers: grafanaHeaders,
+	});
 	assert.equal(response.status, 200);
 	const { dashboard } = await response.json();
 	for (const panel of dashboard.panels) {
