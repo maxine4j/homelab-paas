@@ -100,3 +100,71 @@ describe("VersionDiscovery", () => {
 		expect(result).not.toHaveProperty("candidate.release.title");
 	});
 });
+
+describe("Latest version discovery", () => {
+	const installed = "a".repeat(40);
+	const newest = "b".repeat(40);
+	const previous = "c".repeat(40);
+
+	const latestFixture = (revision: string, unpublished = false, comparison = "ahead") => {
+		const request = vi.fn<typeof fetch>(async (input) => {
+			const url = new URL(String(input));
+			if (url.pathname === "/repos/example/paas/commits") {
+				expect(url.searchParams.get("sha")).toBe("main");
+				expect(url.searchParams.get("per_page")).toBe("10");
+				return Response.json([{ sha: newest }, { sha: previous }]);
+			}
+			if (url.pathname === "/token") return Response.json({ token: "private-token" });
+			if (url.pathname.includes("/manifests/"))
+				return unpublished && url.pathname.endsWith(newest)
+					? new Response(null, { status: 404 })
+					: new Response(null, { headers: { "docker-content-digest": digest } });
+			if (url.pathname === `/repos/example/paas/compare/${installed}...${unpublished ? previous : newest}`)
+				return Response.json({ status: comparison });
+			throw new Error(`Unexpected request: ${url.pathname}`);
+		});
+		return {
+			discovery: new VersionDiscovery(new GithubReleaseSource(repository, request), "v1.1.0", revision),
+			paths: () => request.mock.calls.map(([url]) => new URL(String(url)).pathname),
+		};
+	};
+
+	it.each([false, true])("offers the newest published commit (tip unpublished: %s)", async (unpublished) => {
+		const { discovery, paths } = latestFixture(installed, unpublished);
+		expect(await discovery.discover("latest")).toMatchObject({
+			status: "update-available",
+			candidate: { version: unpublished ? previous : newest, image: `ghcr.io/${repository}@${digest}` },
+			unpublishedVersion: unpublished ? newest : undefined,
+		});
+		expect(paths().filter((path) => path.includes("/manifests/"))).toEqual(
+			(unpublished ? [newest, previous] : [newest]).map((sha) => `/v2/${repository}/manifests/${sha}`),
+		);
+	});
+
+	it("recognizes the installed commit as the newest published build", async () => {
+		const { discovery, paths } = latestFixture(previous, true);
+		expect(await discovery.discover("latest")).toMatchObject({
+			status: "up-to-date",
+			candidate: { version: previous },
+		});
+		expect(paths().some((path) => path.includes("/compare/"))).toBe(false);
+	});
+
+	it("reports comparison unavailable without an installed build revision", async () => {
+		const { discovery, paths } = latestFixture("unknown");
+		expect(await discovery.discover("latest")).toMatchObject({
+			status: "comparison-unavailable",
+			candidate: { version: newest },
+		});
+		expect(paths().some((path) => path.includes("/compare/"))).toBe(false);
+	});
+
+	it.each([
+		["behind", "up-to-date"],
+		["diverged", "comparison-unavailable"],
+		["invalid", "comparison-unavailable"],
+	])("reports a GitHub comparison of %s as %s", async (comparison, status) => {
+		const { discovery } = latestFixture(installed, false, comparison);
+		expect(await discovery.discover("latest")).toMatchObject({ status, candidate: { version: newest } });
+	});
+});

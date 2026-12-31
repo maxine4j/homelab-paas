@@ -1,9 +1,12 @@
 import type { UiPaasVersions } from "@homelab-paas/shared-contracts";
 import { z } from "zod";
 
-import type { ReleaseCandidate, ReleaseDetails } from "./types.ts";
+import { buildRevisionPattern, type CommitComparison, type ReleaseCandidate, type ReleaseDetails } from "./types.ts";
 
 const tagList = z.array(z.object({ name: z.string() })).max(100);
+const recentCommitLimit = 10;
+const commitList = z.array(z.object({ sha: z.string().regex(buildRevisionPattern) })).max(recentCommitLimit);
+const comparisonResponse = z.object({ status: z.enum(["ahead", "behind", "identical", "diverged"]) });
 const tokenResponse = z.object({ token: z.string().regex(/^[a-zA-Z0-9._~+/-]+=*$/) });
 const releaseResponse = z.object({
 	tag_name: z.string(),
@@ -23,7 +26,7 @@ const failureMessages: Record<Failure, string> = {
 	"source-config":
 		"Set PAAS_RELEASE_REPOSITORY to the trusted GitHub owner/repository and restart the control plane.",
 	"release-source":
-		"Could not list GitHub release tags. Check repository visibility, API rate limits, and control-plane connectivity.",
+		"Could not list GitHub tags or commits. Check repository visibility, API rate limits, and control-plane connectivity.",
 	"registry-access":
 		"GHCR denied access. Check that the configured control-plane image package allows anonymous pulls.",
 	"registry-unavailable":
@@ -42,7 +45,10 @@ export class ReleaseSourceError extends Error {
 
 export interface IGithubReleaseSource {
 	listTags(signal: AbortSignal): Promise<string[]>;
-	/** Resolves the first published tag in caller-supplied order. Registry failures abort the search. */
+	listMainCommits(signal: AbortSignal): Promise<string[]>;
+	/** Compares head to base. Returns undefined when GitHub cannot establish a comparison. */
+	compareCommits(base: string, head: string, signal: AbortSignal): Promise<CommitComparison | undefined>;
+	/** Resolves the first published image tag in caller-supplied order. Registry failures abort the search. */
 	findPublished(versions: readonly string[], signal: AbortSignal): Promise<ReleaseCandidate | undefined>;
 	getRelease(version: string, signal: AbortSignal): Promise<ReleaseDetails | undefined>;
 }
@@ -54,8 +60,7 @@ export class GithubReleaseSource implements IGithubReleaseSource {
 	) {}
 
 	async listTags(signal: AbortSignal): Promise<string[]> {
-		if (!/^[a-z0-9]+(?:-[a-z0-9]+)*\/[a-z0-9_.-]+$/i.test(this.repository) || /\/\.{1,2}$/.test(this.repository))
-			throw new ReleaseSourceError("source-config");
+		this.checkRepository();
 		try {
 			const tags: string[] = [];
 			for (let page = 1; page <= 10; page++) {
@@ -74,6 +79,39 @@ export class GithubReleaseSource implements IGithubReleaseSource {
 			throw new Error("GitHub tag pagination limit exceeded");
 		} catch (cause) {
 			throw new ReleaseSourceError("release-source", { cause });
+		}
+	}
+
+	async listMainCommits(signal: AbortSignal): Promise<string[]> {
+		this.checkRepository();
+		try {
+			const response = await this.request(
+				`https://api.github.com/repos/${this.repository}/commits?sha=main&per_page=${recentCommitLimit}`,
+				{ signal, redirect: "error" },
+			);
+			if (!response.ok) {
+				await response.body?.cancel();
+				throw new Error(`GitHub commits returned HTTP ${response.status}`);
+			}
+			return commitList.parse(await response.json()).map(({ sha }) => sha);
+		} catch (cause) {
+			throw new ReleaseSourceError("release-source", { cause });
+		}
+	}
+
+	async compareCommits(base: string, head: string, signal: AbortSignal): Promise<CommitComparison | undefined> {
+		try {
+			const response = await this.request(
+				`https://api.github.com/repos/${this.repository}/compare/${base}...${head}?per_page=1`,
+				{ signal, redirect: "error" },
+			);
+			if (!response.ok) {
+				await response.body?.cancel();
+				return undefined;
+			}
+			return comparisonResponse.parse(await response.json()).status;
+		} catch {
+			return undefined;
 		}
 	}
 
@@ -131,6 +169,11 @@ export class GithubReleaseSource implements IGithubReleaseSource {
 		} catch {
 			return undefined;
 		}
+	}
+
+	private checkRepository(): void {
+		if (!/^[a-z0-9]+(?:-[a-z0-9]+)*\/[a-z0-9_.-]+$/i.test(this.repository) || /\/\.{1,2}$/.test(this.repository))
+			throw new ReleaseSourceError("source-config");
 	}
 
 	private checkRegistryResponse(response: Response): void {

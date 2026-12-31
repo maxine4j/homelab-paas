@@ -31,7 +31,7 @@ const binds = [
 	"/var/run/docker.sock:/var/run/docker.sock",
 ];
 
-const fixture = () => {
+const fixture = (targetVersion = preparing.targetVersion) => {
 	let latest: UiPaasUpdateAttempt | undefined;
 	let helper: DockerControlPlaneContainer | null = null;
 	const prior: DockerControlPlaneContainer = {
@@ -56,7 +56,7 @@ const fixture = () => {
 		inspectControlPlane: vi.fn(async (id: string) => (id === priorId ? prior : helper)),
 		inspectControlPlaneImage: vi.fn(async () => ({ id: oldImage, config: {} })),
 		startContainer: vi.fn(async () => {
-			expect(latest).toEqual(preparing);
+			expect(latest).toEqual({ ...preparing, targetVersion });
 			if (helper) helper.running = true;
 		}),
 		removeContainer: vi.fn(async () => {
@@ -131,6 +131,15 @@ it.each(["ghcr.io/example/paas:v2.0.0", image.replace(/a$/, "b")])("rejects inel
 	const { launcher, infrastructure } = fixture();
 	await expect(launcher.launch(input)).rejects.toMatchObject({ code: "ineligible" });
 	expect(infrastructure.createControlPlaneUpdater).not.toHaveBeenCalled();
+});
+
+it("rechecks Latest eligibility and records the selected commit", async () => {
+	const version = "b".repeat(40);
+	const { launcher, discovery, store } = fixture(version);
+	discovery.discover.mockResolvedValueOnce({ ...selected, candidate: { version, image } });
+	await expect(launcher.launch(image, "latest")).resolves.toEqual({ attemptId: "attempt" });
+	expect(discovery.discover).toHaveBeenCalledExactlyOnceWith("latest");
+	expect(store.writeLatest).toHaveBeenCalledExactlyOnceWith({ ...preparing, targetVersion: version });
 });
 
 it("reports unavailable discovery and declines a candidate with no version comparison", async () => {

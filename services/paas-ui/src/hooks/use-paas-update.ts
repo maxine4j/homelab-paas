@@ -1,4 +1,9 @@
-import { isTerminalPaasUpdate, type UiPaasUpdateHistory, type UiPaasVersions } from "@homelab-paas/shared-contracts";
+import {
+	isTerminalPaasUpdate,
+	type UiPaasReleaseTrack,
+	type UiPaasUpdateHistory,
+	type UiPaasVersions,
+} from "@homelab-paas/shared-contracts";
 import { useEffect, useRef, useState } from "react";
 
 import { fetchUi, readPaasUpdateHistory, submitPaasUpdate } from "../api.ts";
@@ -22,6 +27,7 @@ const rememberAcceptedId = (attemptId: string): void => {
 };
 
 interface UpdateView {
+	track: UiPaasReleaseTrack;
 	versions?: UiPaasVersions;
 	history?: UiPaasUpdateHistory;
 	acceptedId?: string;
@@ -35,6 +41,7 @@ interface UpdateView {
 }
 
 const initialView: UpdateView = {
+	track: "stable",
 	loading: true,
 	reconnecting: false,
 	submitting: false,
@@ -43,7 +50,8 @@ const initialView: UpdateView = {
 
 const browserUpdate = {
 	readHistory: readPaasUpdateHistory,
-	readVersions: (signal: AbortSignal) => fetchUi<UiPaasVersions>("/cluster/versions", signal),
+	readVersions: (signal: AbortSignal, track: UiPaasReleaseTrack) =>
+		fetchUi<UiPaasVersions>(`/cluster/versions?track=${track}`, signal),
 	submit: submitPaasUpdate,
 	readAcceptedId,
 	rememberAcceptedId,
@@ -67,6 +75,7 @@ export const watchPaasUpdate = (setView: (view: UpdateView) => void, api = brows
 	const poll = async () => {
 		if (signal.aborted || current.checkingAdmission || current.submitting) return;
 		clearTimeout(timer);
+		let checkedTrack = current.track;
 		publish({ checkingAdmission: true });
 		try {
 			const history = await api.readHistory(signal);
@@ -89,13 +98,15 @@ export const watchPaasUpdate = (setView: (view: UpdateView) => void, api = brows
 					&& Date.now() - candidateCheckedAt >= candidateFreshnessMs);
 			publish({ history, unverified: verifyVersion || inProgress });
 			if (verifyVersion) {
+				checkedTrack = current.track;
 				refreshVersions = false;
 				try {
-					const versions = await api.readVersions(signal);
-					if (signal.aborted) return;
+					const versions = await api.readVersions(signal, checkedTrack);
+					if (signal.aborted || checkedTrack !== current.track) return;
 					candidateCheckedAt = Date.now();
 					publish({ versions, versionError: undefined, unverified: inProgress });
 				} catch (error) {
+					if (signal.aborted || checkedTrack !== current.track) return;
 					refreshVersions = true;
 					if (history || current.acceptedId) throw error;
 					publish({
@@ -110,8 +121,12 @@ export const watchPaasUpdate = (setView: (view: UpdateView) => void, api = brows
 		} finally {
 			publish({ checkingAdmission: false });
 			if (!signal.aborted && !current.submitting) {
-				const fast = current.reconnecting || current.history?.admission === "active";
-				timer = setTimeout(() => void poll(), fast ? 2_000 : 10_000);
+				if (checkedTrack !== current.track) {
+					void poll();
+				} else {
+					const fast = current.reconnecting || current.history?.admission === "active";
+					timer = setTimeout(() => void poll(), fast ? 2_000 : 10_000);
+				}
 			}
 		}
 	};
@@ -119,6 +134,12 @@ export const watchPaasUpdate = (setView: (view: UpdateView) => void, api = brows
 	const refresh = () => {
 		refreshVersions = true;
 		publish({ loading: true });
+		void poll();
+	};
+	const selectTrack = (track: UiPaasReleaseTrack) => {
+		if (current.submitting || current.track === track || signal.aborted) return;
+		refreshVersions = true;
+		publish({ track, versions: undefined, versionError: undefined, loading: true });
 		void poll();
 	};
 	const submit = async (image: string) => {
@@ -130,7 +151,7 @@ export const watchPaasUpdate = (setView: (view: UpdateView) => void, api = brows
 		clearTimeout(timer);
 		publish({ submitting: true, updateMessage: undefined });
 		try {
-			const result = await api.submit(image, signal);
+			const result = await api.submit(image, signal, current.track);
 			if ("code" in result) publish({ updateMessage: result.message });
 			if (result.attemptId) {
 				api.rememberAcceptedId(result.attemptId);
@@ -147,6 +168,7 @@ export const watchPaasUpdate = (setView: (view: UpdateView) => void, api = brows
 	void poll();
 	return {
 		refresh,
+		selectTrack,
 		submit,
 		stop: () => {
 			controller.abort();
@@ -171,6 +193,7 @@ export const usePaasUpdate = () => {
 		...view,
 		canSubmit: canSubmitPaasUpdate(view),
 		refresh: () => actions.current?.refresh(),
+		selectTrack: (track: UiPaasReleaseTrack) => actions.current?.selectTrack(track),
 		submit: (image: string) => void actions.current?.submit(image),
 	};
 };

@@ -178,6 +178,9 @@ export interface UiSecretsUpdate {
 	revision: string;
 	changes: { name: string; value: string }[];
 }
+export const uiPaasReleaseTracks = ["stable", "latest"] as const;
+export type UiPaasReleaseTrack = (typeof uiPaasReleaseTracks)[number];
+
 export type UiPaasVersions = {
 	installed: { version?: string; revision?: string };
 } & (

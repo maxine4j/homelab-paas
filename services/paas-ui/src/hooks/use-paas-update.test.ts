@@ -101,3 +101,25 @@ test("requires idle admission and rediscovers an ineligible candidate", async ()
 	expect(canSubmitPaasUpdate(view())).toBe(true);
 	watcher.stop();
 });
+
+test("switches tracks during discovery and refreshes and submits the selected track", async () => {
+	const { api, setView, view } = fixture();
+	const latest = { ...versions, candidate: { version: "b".repeat(40), image } };
+	api.readVersions
+		.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve(versions), 1)))
+		.mockResolvedValue(latest);
+	const watcher = watchPaasUpdate(setView, api);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(api.readVersions).toHaveBeenLastCalledWith(expect.any(AbortSignal), "stable");
+	watcher.selectTrack("latest");
+	expect(view()).toMatchObject({ track: "latest", loading: true });
+	await vi.advanceTimersByTimeAsync(1);
+	expect(view().versions).toEqual(latest);
+	expect(setView.mock.calls.some(([state]) => state.versions === versions)).toBe(false);
+	watcher.refresh();
+	await vi.advanceTimersByTimeAsync(0);
+	expect(api.readVersions).toHaveBeenLastCalledWith(expect.any(AbortSignal), "latest");
+	await watcher.submit(image);
+	expect(api.submit).toHaveBeenCalledWith(image, expect.any(AbortSignal), "latest");
+	watcher.stop();
+});

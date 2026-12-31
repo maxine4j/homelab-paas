@@ -57,7 +57,7 @@ export const PaasUpdateAttempt = ({ attempt }: { attempt: UiPaasUpdateAttempt })
 
 export const PaasVersions = () => {
 	const update = usePaasUpdate();
-	const { versions: data, history, loading: pending, acceptedId } = update;
+	const { versions: data, history, loading: pending, acceptedId, track } = update;
 	const accepted =
 		acceptedId === history?.latest?.attemptId || history?.recent.some(({ attemptId }) => attemptId === acceptedId);
 	return (
@@ -72,6 +72,19 @@ export const PaasVersions = () => {
 					Refresh
 				</button>
 			</div>
+			<label>
+				Release track{" "}
+				<select
+					value={track}
+					disabled={update.submitting}
+					onChange={(event) =>
+						update.selectTrack(event.currentTarget.value === "latest" ? "latest" : "stable")
+					}
+				>
+					<option value='stable'>Stable</option>
+					<option value='latest'>Latest</option>
+				</select>
+			</label>
 			{data && (
 				<dl className='summary'>
 					<div>
@@ -79,15 +92,22 @@ export const PaasVersions = () => {
 						<dd>
 							{data.installed.version
 								?? (data.installed.revision
-									? `Build ${data.installed.revision.slice(0, 12)}`
+									? `Build ${track === "latest" ? data.installed.revision : data.installed.revision.slice(0, 12)}`
 									: "Unknown")}
 						</dd>
+						{track === "latest" && data.installed.version && data.installed.revision && (
+							<dd>
+								<code>{data.installed.revision}</code>
+							</dd>
+						)}
 						{update.unverified && <dd>Running version unverified</dd>}
 					</div>
 					{"candidate" in data && (
 						<div>
-							<dt>Latest published version</dt>
-							<dd>{data.candidate.version}</dd>
+							<dt>{track === "latest" ? "Latest published commit" : "Latest published version"}</dt>
+							<dd>
+								{track === "latest" ? <code>{data.candidate.version}</code> : data.candidate.version}
+							</dd>
 							{data.candidate.release && (
 								<dd>
 									<a href={data.candidate.release.url} target='_blank' rel='noreferrer'>
@@ -100,7 +120,7 @@ export const PaasVersions = () => {
 				</dl>
 			)}
 			{pending ? (
-				<p role='status'>Checking for releases…</p>
+				<p role='status'>{track === "latest" ? "Checking main builds…" : "Checking for releases…"}</p>
 			) : update.versionError ? (
 				<p role='alert'>Version discovery failed. {update.versionError}</p>
 			) : data?.status === "discovery-failed" ? (
@@ -110,7 +130,11 @@ export const PaasVersions = () => {
 			) : (
 				data && (
 					<div role='status'>
-						<p>{statusMessages[data.status]}</p>
+						<p>
+							{track === "latest" && data.status === "no-releases"
+								? "No recent commits found on main."
+								: statusMessages[data.status]}
+						</p>
 						{"unpublishedVersion" in data && data.unpublishedVersion && (
 							<p>{data.unpublishedVersion} has no published image yet.</p>
 						)}

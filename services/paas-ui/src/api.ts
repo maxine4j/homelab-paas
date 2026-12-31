@@ -3,6 +3,7 @@ import type {
 	UiEditableConfig,
 	UiGitRefresh,
 	UiAuthSettings,
+	UiPaasReleaseTrack,
 	UiPaasUpdateConflict,
 	UiPaasUpdateHistory,
 	UiSecrets,
@@ -27,6 +28,7 @@ export const readPaasUpdateHistory = async (signal: AbortSignal): Promise<UiPaas
 export const submitPaasUpdate = async (
 	image: string,
 	signal: AbortSignal,
+	track: UiPaasReleaseTrack,
 ): Promise<{ attemptId: string } | UiPaasUpdateConflict> => {
 	const response = await fetch(updatePath, {
 		method: "POST",
@@ -34,7 +36,7 @@ export const submitPaasUpdate = async (
 		credentials: "same-origin",
 		redirect: "error",
 		headers: { "content-type": "application/json", "x-paas-update": "1" },
-		body: JSON.stringify({ image }),
+		body: JSON.stringify({ image, track }),
 		signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
 	});
 	if (response.status === 409 || response.status === 202) return response.json();

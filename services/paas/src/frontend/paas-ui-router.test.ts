@@ -201,7 +201,7 @@ test("update maps admission failures to safe responses", async () => {
 			expect(response.status).toBe(status);
 			expect(response.headers.get("cache-control")).toBe("no-store");
 			expect(await response.text()).not.toContain("private Docker error");
-			expect(f.launch).toHaveBeenLastCalledWith(image);
+			expect(f.launch).toHaveBeenLastCalledWith(image, "stable");
 		}
 		expect(f.discover).not.toHaveBeenCalled();
 	} finally {
@@ -218,7 +218,12 @@ test("update returns concurrent conflicts and accepts the first request only aft
 		return started.promise;
 	});
 	f.launch.mockRejectedValueOnce(new UpdateLaunchError("active", undefined, "update-test"));
-	const send = () => fetch(f.origin + updatePath, { method: "POST", headers: updateHeaders, body: updateBody });
+	const send = () =>
+		fetch(f.origin + updatePath, {
+			method: "POST",
+			headers: updateHeaders,
+			body: JSON.stringify({ image: updateImage, track: "latest" }),
+		});
 	const first = send();
 	try {
 		await Promise.race([
@@ -236,6 +241,7 @@ test("update returns concurrent conflicts and accepts the first request only aft
 		expect(response.status).toBe(202);
 		expect(response.headers.get("cache-control")).toBe("no-store");
 		expect(await response.json()).toEqual({ attemptId: "update-test" });
+		expect(f.launch).toHaveBeenLastCalledWith(updateImage, "latest");
 		expect(f.release).toHaveBeenCalledExactlyOnceWith("update-test");
 	} finally {
 		started.resolve({ attemptId: "update-test" });
@@ -257,6 +263,7 @@ test("update status reads persisted public fields through a fresh store", async 
 		const attempt = {
 			attemptId: "update-test",
 			image: updateImage,
+			targetVersion: "b".repeat(40),
 			phase: "preparing",
 			startedAt: "2025-01-01T00:00:00.000Z",
 			updatedAt: "2025-01-01T00:00:00.000Z",
@@ -324,8 +331,14 @@ test.each([true, false])(
 			expect(response.headers.get("cache-control")).toBe("no-store");
 			const data: unknown = await response.json();
 			expect(f.discover).toHaveBeenCalledTimes(authenticated ? 1 : 0);
-			if (authenticated)
+			if (authenticated) {
 				expect(data).toMatchObject({ status: "image-unpublished", installed: { version: "v1.0.0" } });
+				expect(f.discover).toHaveBeenLastCalledWith("stable");
+				expect((await fetch(`${f.origin}/api/ui/cluster/versions?track=latest`)).status).toBe(200);
+				expect(f.discover).toHaveBeenLastCalledWith("latest");
+				expect((await fetch(`${f.origin}/api/ui/cluster/versions?track=invalid`)).status).toBe(400);
+				expect(f.discover).toHaveBeenCalledTimes(2);
+			}
 			expect(f.redeploy).not.toHaveBeenCalled();
 		} finally {
 			await f.close();

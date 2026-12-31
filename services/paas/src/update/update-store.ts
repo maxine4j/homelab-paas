@@ -8,6 +8,7 @@ import {
 } from "@homelab-paas/shared-contracts";
 import { z } from "zod";
 
+import { buildRevisionPattern, stableVersionPattern } from "../releases/types.ts";
 import type * as files from "../util/file.ts";
 import { parseYaml, stringifyYaml } from "../util/yaml.ts";
 import { type UpdateRecovery, updateAttemptIdPattern, updateImagePattern } from "./types.ts";
@@ -20,7 +21,7 @@ const attemptSchema = z
 		targetVersion: z
 			.string()
 			.max(128)
-			.regex(/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/)
+			.refine((version) => stableVersionPattern.test(version) || buildRevisionPattern.test(version))
 			.optional(),
 		phase: z.enum(uiPaasUpdatePhases),
 		startedAt: z.iso.datetime(),

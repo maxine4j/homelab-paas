@@ -1,4 +1,4 @@
-import type { UiGitRefresh } from "@homelab-paas/shared-contracts";
+import { uiPaasReleaseTracks, type UiGitRefresh } from "@homelab-paas/shared-contracts";
 import { bodyParser } from "@koa/bodyparser";
 import Router from "@koa/router";
 import { z } from "zod";
@@ -41,7 +41,8 @@ class UiRequestError extends Error {
 }
 
 const updatePath = "/cluster/update";
-const updateRequest = z.strictObject({ image: z.string().regex(/^\S+$/) });
+const releaseTrack = z.enum(uiPaasReleaseTracks).default("stable");
+const updateRequest = z.strictObject({ image: z.string().regex(/^\S+$/), track: releaseTrack });
 const invalidUpdateRequest = "Invalid control-plane update request";
 const updateLaunchStatus = { active: 409, "recovery-required": 409, ineligible: 409, unavailable: 503 } as const;
 
@@ -227,7 +228,9 @@ export const createPaasUiRouter = (
 	});
 	if (versions) {
 		router.get("/cluster/versions", async (context) => {
-			context.body = await versions.discover();
+			const track = releaseTrack.safeParse(context.query["track"]);
+			if (!track.success) throw new UiRequestError(400, "Invalid release track");
+			context.body = await versions.discover(track.data);
 		});
 	}
 	if (update) {
@@ -270,7 +273,7 @@ export const createPaasUiRouter = (
 			async (context) => {
 				const result = updateRequest.safeParse(context.request.body);
 				if (!result.success) throw new UiRequestError(400, invalidUpdateRequest);
-				const accepted = await update.launch(result.data.image);
+				const accepted = await update.launch(result.data.image, result.data.track);
 				context.body = accepted;
 				context.status = 202;
 				context.res.once("finish", () => {

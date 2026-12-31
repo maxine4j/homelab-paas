@@ -158,26 +158,30 @@ All event cards share a first row with the severity pill on the left and timesta
 
 ## PaaS version discovery
 
-Cluster → Versions (`#/cluster/versions`) shows the installed control-plane version, the latest published stable version, and a link to the corresponding GitHub release when details are available. Opening the tab checks for releases. **Refresh** checks again without pulling an image or starting an update.
+Cluster → Versions (`#/cluster/versions`) shows the installed control-plane version and the newest published build for the selected **Release track**. Opening the tab defaults to **Stable**. Selecting **Latest** or switching back checks that track immediately. **Refresh** checks the selected track again without pulling an image or starting an update.
 
-The installed version comes from the running image's `BUILD_VERSION`, set by [CI](development.md#continuous-integration-and-image-publishing) to the exact release tag. Development and commit builds without release metadata display their build revision when available and report comparison unavailable.
+The installed release version comes from the running image's `BUILD_VERSION`, set by [CI](development.md#continuous-integration-and-image-publishing) to the exact release tag. The installed revision comes from `BUILD_SHA`. Builds without release metadata display their revision when available.
 
 The trusted source is the public GitHub repository configured by the control plane's startup environment variable `PAAS_RELEASE_REPOSITORY` (default `maxine4j/homelab-paas`). Set it to a GitHub `owner/repository` with a matching public `ghcr.io/owner/repository` control-plane package. Discovery uses anonymous read access and fixed GitHub and GHCR hosts. The browser cannot override the repository or provide a tag, registry URL, or credentials.
 
-Discovery orders stable `vX.Y.Z` Git tags by numeric version and checks the corresponding image manifests from highest to lowest. A missing manifest allows discovery to continue to an older published tag. A registry access, availability, or digest failure stops discovery. A successful manifest check supplies a validated SHA-256 digest for the candidate's immutable `ghcr.io/owner/repository@sha256:…` reference. Optional release metadata is matched by tag and can be absent independently of image publication. [OCI registry manifest contract](https://github.com/opencontainers/distribution-spec/blob/main/spec.md#pulling-manifests) · [GitHub release metadata API](https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name)
+**Stable** orders stable `vX.Y.Z` Git tags by numeric version and checks the corresponding image manifests from highest to lowest. It offers the newest published version if it exceeds the installed release version. Optional release metadata is matched by tag and can be absent independently of image publication. [GitHub release metadata API](https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name)
 
-`GET /api/ui/cluster/versions` uses the existing management session check and `Cache-Control: no-store`. Each request checks current data, sharing an in-flight check with concurrent requests. HTTP 200 returns the shared `UiPaasVersions` contract, including `installed` and a `status`:
+**Latest** reads one page of up to ten recent commits on `main` through GitHub's HTTP API and checks GHCR image tags by full commit SHA, newest first. The candidate is displayed by full SHA. An update is available when GitHub confirms the published candidate is a descendant of the installed revision. An identical revision or a published ancestor is up to date. A missing installed revision, divergent history, or unavailable comparison is shown as comparison unavailable. [GitHub commits API](https://docs.github.com/en/rest/commits/commits)
+
+Both tracks skip missing manifests and stop on registry access, availability, or digest failures. The manifest check supplies a validated SHA-256 digest for the candidate's immutable `ghcr.io/owner/repository@sha256:…` reference. [OCI registry manifest contract](https://github.com/opencontainers/distribution-spec/blob/main/spec.md#pulling-manifests)
+
+`GET /api/ui/cluster/versions` uses the existing management session check and `Cache-Control: no-store`. The optional `track` query parameter accepts `stable` (default) or `latest`. Each request checks current data, sharing an in-flight check with concurrent requests for the same track. HTTP 200 returns the shared `UiPaasVersions` contract, including `installed` and a `status`:
 
 | Status                   | Meaning                                                                                                                                               |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `update-available`       | The published candidate is newer than the installed release. The update workflow can use `candidate.image` directly as its immutable image reference. |
 | `up-to-date`             | The latest published candidate is equal to or older than the installed release.                                                                       |
-| `comparison-unavailable` | A published candidate exists and the installed build has no known stable release version.                                                             |
-| `image-unpublished`      | Stable tags exist and none has a published image.                                                                                                     |
-| `no-releases`            | The source has no stable release tags.                                                                                                                |
+| `comparison-unavailable` | A published candidate exists and the selected track cannot establish its order relative to the installed build.                                       |
+| `image-unpublished`      | The track found tags or commits and none has a published image.                                                                                       |
+| `no-releases`            | The track found no stable tags or recent commits, respectively.                                                                                       |
 | `discovery-failed`       | Discovery failed. A safe `reason` and actionable `message` identify the problem.                                                                      |
 
-`unpublishedVersion` identifies the highest tag when it has no manifest, including when an older published candidate exists. Failure responses omit candidates, credentials, provider response bodies and raw registry headers. The discovery service also exposes this contract to backend update orchestration, which can use the pinned image reference from `update-available`.
+`candidate.version` and `unpublishedVersion` identify a stable tag or full commit SHA according to the track. `unpublishedVersion` identifies the newest entry when it has no manifest, including when an older published candidate exists. Failure responses omit candidates, credentials, provider response bodies and raw registry headers.
 
 ## Control-plane update API
 
@@ -187,7 +191,7 @@ Versions shows the installed version and the latest attempt, plus up to 20 previ
 
 `GET` and `POST /api/ui/cluster/update` and `GET /api/ui/cluster/update/history` require an allowlisted management session and return `Cache-Control: no-store`. The latest-attempt GET returns HTTP 200 with the persisted attempt or JSON `null`. The history GET returns `{ latest, recent, admission, attemptId? }`, with previous terminal attempts newest first. Admission is `idle`, `active`, or `recovery-required`. The admission attempt ID is included when known. An attempt exposes `attemptId`, `image`, optional `targetVersion`, `phase`, `startedAt`, `updatedAt` and an optional sanitized `failureCode`. The timestamps are ISO 8601 UTC. See the [control-plane update lifecycle](reconciliation-and-deployments.md#control-plane-updates) for persistence and recovery.
 
-POST requires an `Origin` matching the configured management origin, `X-Paas-Update: 1` and `Content-Type: application/json`. The JSON body is limited to 4 KiB and must contain exactly `{ "image": "ghcr.io/owner/repository@sha256:…" }`. The server checks release eligibility again when admitting the request. Clients can poll GET after management access returns and match the accepted `attemptId` to the persisted outcome.
+POST requires an `Origin` matching the configured management origin, `X-Paas-Update: 1` and `Content-Type: application/json`. The JSON body is limited to 4 KiB and accepts `{ "image": "ghcr.io/owner/repository@sha256:…", "track": "latest" }`. The optional `track` defaults to `stable`. The server checks eligibility for that track again when admitting the request. The attempt's `targetVersion` records the stable tag or the full commit SHA. Clients can poll GET after management access returns and match the accepted `attemptId` to the persisted outcome.
 
 | Status | Meaning                                                                                                                               |
 | ------ | ------------------------------------------------------------------------------------------------------------------------------------- |

@@ -1,4 +1,4 @@
-import type { UiPaasUpdateAttempt, UiPaasUpdateHistory } from "@homelab-paas/shared-contracts";
+import type { UiPaasReleaseTrack, UiPaasUpdateAttempt, UiPaasUpdateHistory } from "@homelab-paas/shared-contracts";
 
 import { DockerClientError } from "../docker/docker-client.ts";
 import type {
@@ -54,7 +54,7 @@ export class UpdateLaunchError extends Error {
 
 export interface IUpdateLauncher {
 	/** Reserves and starts an independent helper for the currently eligible image. */
-	launch(image: string): Promise<{ attemptId: string }>;
+	launch(image: string, track?: UiPaasReleaseTrack): Promise<{ attemptId: string }>;
 	history(): Promise<UiPaasUpdateHistory>;
 	/** Serializes host-wide Docker cleanup with admission. Undefined means cleanup was deferred. */
 	pruneUnused(): Promise<number | undefined>;
@@ -78,12 +78,12 @@ export class UpdateLauncher implements IUpdateLauncher {
 		private readonly now: () => number,
 	) {}
 
-	async launch(image: string): Promise<{ attemptId: string }> {
+	async launch(image: string, track: UiPaasReleaseTrack = "stable"): Promise<{ attemptId: string }> {
 		try {
 			return await this.serialize(async () => {
 				const { admission, attemptId: blockedId } = await this.inspectAdmission();
 				if (admission !== "idle") throw new UpdateLaunchError(admission, undefined, blockedId);
-				const targetVersion = await this.checkSelection(image);
+				const targetVersion = await this.checkSelection(image, track);
 				const { id } = await this.infrastructure.inspectControlPlaneContainer();
 				const prior = await this.preflight(id);
 				const host = this.helperHost(prior.host);
@@ -174,9 +174,9 @@ export class UpdateLauncher implements IUpdateLauncher {
 		return { ...history, admission: "idle" };
 	}
 
-	private async checkSelection(image: string): Promise<string> {
+	private async checkSelection(image: string, track: UiPaasReleaseTrack): Promise<string> {
 		if (!updateImagePattern.test(image)) throw new UpdateLaunchError("ineligible");
-		const release = await this.versions.discover();
+		const release = await this.versions.discover(track);
 		if (release.status === "discovery-failed") throw new UpdateLaunchError("unavailable");
 		if (release.status !== "update-available" || release.candidate.image !== image)
 			throw new UpdateLaunchError("ineligible");
