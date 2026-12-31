@@ -39,9 +39,16 @@ export function createFrontendRouter(frontend: Frontend, authAuthority?: () => s
 				return;
 			}
 			context.body = Buffer.from(result.content);
-			context.type = extname(result.path) || "application/octet-stream";
+			context.type =
+				result.path === "manifest.webmanifest"
+					? "application/manifest+json"
+					: extname(result.path) || "application/octet-stream";
 			context.status = 200;
-			if (path.startsWith("/assets/")) context.set("cache-control", "public, max-age=31536000, immutable");
+			if (result.path === "manifest.webmanifest" || result.path.startsWith("pwa/")) {
+				context.set("cache-control", "private, no-cache");
+			} else if (path.startsWith("/assets/")) {
+				context.set("cache-control", "public, max-age=31536000, immutable");
+			}
 		} catch (error) {
 			logger.error({ operation: "serve_ui", err: error }, "UI content is unavailable");
 			context.status = 500;

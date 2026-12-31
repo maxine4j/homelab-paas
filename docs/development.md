@@ -142,6 +142,16 @@ Tests retain diagnostics before teardown: Compose/workload logs, scoped Docker i
 
 The DNS integration scenario exercises real DigitalOcean HTTP requests and certificate publication with an injected ACME SDK boundary. It does not prove live DNS propagation or full ACME issuance. Mock Docker/Envoy integration checks do not prove real deployment/routing; the E2E suite covers those boundaries. Live GitHub and certificate issuance remain separate staging checks.
 
+## Management web app phone smoke test
+
+Use a disposable non-production cluster running the built control-plane image, with DNS and trusted HTTPS for both the management and auth hostnames on both phones. Use a test account for sign-in.
+
+1. Sign in at the base hostname in Chrome on Android and Safari on iPhone. Follow the [phone installation instructions](management-ui.md#install-on-a-phone).
+2. Inspect both home-screen icons. Check that the spaghetti and fork remain visible under the Android launcher mask and that the iPhone launcher displays the spaghetti touch icon.
+3. Launch from each home screen and confirm that the app opens the management root in a standalone window. If the installed app prompts for sign-in on its first launch, sign in there, close it, and reopen it to verify launch with a valid session.
+4. Close both apps. On the disposable cluster, [rotate the session signing key](configuration.md#management-edits) to invalidate the test sessions. Relaunch each app, complete sign-in, and verify that it returns to the management root.
+5. Record the phone model, OS and browser versions, installation result, launcher artwork, standalone launch, and the result of both session checks for each device.
+
 ## Local container environment
 
 Run `pnpm dev:deploy` from the repository root to build the control plane and start the bootstrap. It runs:

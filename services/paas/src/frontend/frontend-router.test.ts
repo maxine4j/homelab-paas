@@ -45,6 +45,44 @@ test("standalone UI routing preserves navigation, asset caching and API boundari
 	}
 });
 
+test("install files revalidate and missing install paths return 404 for GET and HEAD", async () => {
+	const files = new Map([
+		["manifest.webmanifest", '{"display":"standalone"}'],
+		["pwa/icon-192.png", "icon fixture"],
+	]);
+	const frontend = new FrontendService({
+		async inspect(path) {
+			return files.has(path) ? "file" : "missing";
+		},
+		async read(path) {
+			return new TextEncoder().encode(files.get(path) ?? "<h1>SPA</h1>");
+		},
+	});
+	const server = await startTestApi(new Koa().use(createFrontendRouter(frontend).routes()));
+	try {
+		for (const method of ["GET", "HEAD"]) {
+			for (const [path, type] of [
+				["manifest.webmanifest", "application/manifest+json"],
+				["pwa/icon-192.png", "image/png"],
+			] as const) {
+				const response = await fetch(`${server.origin}/${path}`, { method });
+				expect(response.status).toBe(200);
+				expect(response.headers.get("content-type")?.split(";").at(0)).toBe(type);
+				expect(response.headers.get("cache-control")).toBe("private, no-cache");
+				expect(await response.text()).toBe(method === "HEAD" ? "" : files.get(path)!);
+			}
+			for (const path of ["/missing.webmanifest", "/pwa/missing.png", "/pwa/missing", "/pwa/"]) {
+				const response = await fetch(`${server.origin}${path}`, { method });
+				expect(response.status, path).toBe(404);
+				expect(response.headers.get("cache-control")).toBeNull();
+				await response.body?.cancel();
+			}
+		}
+	} finally {
+		await server.close();
+	}
+});
+
 test("UI router decodes paths and sanitizes failures without handling API requests", async () => {
 	const paths: string[] = [];
 	const capture = captureLogs();

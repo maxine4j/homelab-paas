@@ -10,6 +10,15 @@ The React management UI is served by the control plane at the cluster's base hos
 
 Without auth/TLS, the base hostname serves HTTP without authentication for trusted local development only. No management hostname, credentials, roles, dependencies, or configuration fields are added. Bootstrap port publication remains operator-owned.
 
+## Install on a phone
+
+Open the management UI in your phone browser at the cluster's base hostname over trusted HTTPS and sign in.
+
+- **Chrome on Android** — Open the Chrome menu, select **Add to home screen**, then **Install**.
+- **Safari on iPhone** — Open the Share menu, select **Add to Home Screen**, enable **Open as Web App**, and tap **Add**. [Apple's installation instructions](https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/ios)
+
+The 🍝 home-screen icon opens the management UI in a standalone window. The app requires a connection to the control plane. A valid session opens management directly. Otherwise, sign in using the usual provider chooser to return to management. HTTPS management ingress applies the same session check to the manifest and launcher icons as it does to the page.
+
 ## Views
 
 All preformatted code blocks, including service/resource descriptor YAML, live-state JSON, logs, stack traces and error context, preserve whitespace and never wrap lines. Long lines scroll horizontally within the block at every screen width without widening the page. Existing vertical scrolling limits remain.
