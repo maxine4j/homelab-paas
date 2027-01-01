@@ -47,7 +47,9 @@ test("cold live subscription serves persisted Git objects while background remot
 			"demo.sd.yaml": JSON.stringify({
 				version: 1,
 				metadata: { serviceId: "demo" },
-				resources: { app: { type: "web", image: "app:1", ingress: { port: 80, public: true } } },
+				resources: {
+					app: { type: "web", image: "app:1", ingress: { port: 80, network: "internet", auth: false } },
+				},
 			}),
 		});
 		const source = { remote: repository.remote, descriptorPath: "demo.sd.yaml" };

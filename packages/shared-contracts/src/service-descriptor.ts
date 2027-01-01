@@ -150,11 +150,18 @@ const workload = {
 		.optional(),
 	egress: z.array(id).optional(),
 };
+export const ingressNetworkSchema = z.enum(["internet", "tailscale"]);
+export type IngressNetwork = z.infer<typeof ingressNetworkSchema>;
+
+const ingressPolicy = {
+	network: ingressNetworkSchema.default("internet"),
+	auth: z.boolean().default(true),
+};
 const web = z.strictObject({
 	...workload,
 	type: z.literal("web"),
 	primary: z.boolean().optional(),
-	ingress: z.strictObject({ public: z.boolean().default(false), port: positive.max(65535) }),
+	ingress: z.strictObject({ ...ingressPolicy, port: positive.max(65535) }),
 	healthcheckUrl: z
 		.string()
 		.regex(/^\/(?!\/)[^\s]*$/)
@@ -176,7 +183,7 @@ const staticResource = z.strictObject({
 		.min(1)
 		.refine((path) => !path.includes("\0") && !path.includes("\\")),
 	primary: z.boolean().optional(),
-	ingress: z.strictObject({ public: z.boolean().default(false) }).default({ public: false }),
+	ingress: z.strictObject(ingressPolicy).prefault({}),
 });
 const dashboard = z.strictObject({
 	type: z.literal("dashboard"),
@@ -221,6 +228,18 @@ export const serviceDescriptorSchema = z
 			}
 			for (const binding of resource.hostPorts ?? []) {
 				if (
+					resource.type === "web"
+					&& (resource.ingress.auth || resource.ingress.network === "tailscale")
+					&& binding.protocol === "tcp"
+					&& binding.containerPort === resource.ingress.port
+				) {
+					context.addIssue({
+						code: "custom",
+						path: ["resources", resourceId, "hostPorts"],
+						message: "A protected HTTP ingress port cannot be published directly via TCP",
+					});
+				}
+				if (
 					bindings.some(
 						(other) =>
 							other.protocol === binding.protocol
@@ -240,6 +259,7 @@ export const serviceDescriptorSchema = z
 	});
 
 export type ServiceDescriptor = z.input<typeof serviceDescriptorSchema>;
+export type ParsedServiceDescriptor = z.output<typeof serviceDescriptorSchema>;
 export type Resource = z.input<typeof resource>;
 export type WebResource = z.input<typeof web>;
 export type StaticResource = z.input<typeof staticResource>;
@@ -254,11 +274,36 @@ export type ResourceLimits = z.input<typeof limits>;
 export type ResourceHostPort = z.input<typeof hostPort>;
 
 /** Validates the full descriptor contract; schema failures retain their cause for diagnostics. */
-export function parseDescriptor(value: unknown, serviceId: string): ServiceDescriptor {
-	const result = serviceDescriptorSchema.safeParse(value);
+export function parseDescriptor(value: unknown, serviceId: string): ParsedServiceDescriptor {
+	const result = serviceDescriptorSchema.safeParse(normalizeLegacyIngress(value));
 	if (!result.success || result.data.metadata.serviceId !== serviceId)
 		throw new Error("Invalid service descriptor: check service identity and resource configuration", {
 			cause: result.success ? undefined : result.error,
 		});
 	return result.data;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+	typeof value === "object" && value !== null && !Array.isArray(value);
+
+function normalizeLegacyIngress(value: unknown): unknown {
+	if (!isRecord(value) || !isRecord(value["resources"])) return value;
+	const resources = Object.fromEntries(
+		Object.entries(value["resources"]).map(([id, resource]) => {
+			if (!isRecord(resource) || (resource["type"] !== "web" && resource["type"] !== "static"))
+				return [id, resource];
+			const ingress = resource["ingress"];
+			if (
+				!isRecord(ingress)
+				|| !Object.hasOwn(ingress, "public")
+				|| typeof ingress["public"] !== "boolean"
+				|| Object.hasOwn(ingress, "network")
+				|| Object.hasOwn(ingress, "auth")
+			)
+				return [id, resource];
+			const { public: legacyPublic, ...rest } = ingress;
+			return [id, { ...resource, ingress: { ...rest, network: "internet", auth: !legacyPublic } }];
+		}),
+	);
+	return { ...value, resources };
 }

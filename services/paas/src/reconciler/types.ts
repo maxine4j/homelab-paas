@@ -53,5 +53,11 @@ export interface IReconciliationStateStore {
  * Runtime capabilities are checked separately.
  */
 export interface DescriptorDecoder {
-	(content: string, serviceId: string, revision?: string, baseDomain?: string): ServiceDescriptor;
+	(
+		content: string,
+		serviceId: string,
+		revision?: string,
+		baseDomain?: string,
+		beforeExpansion?: (descriptor: ServiceDescriptor) => void,
+	): ServiceDescriptor;
 }

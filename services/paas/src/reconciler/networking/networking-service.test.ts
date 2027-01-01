@@ -117,6 +117,30 @@ test("preserves desired endpoints after uncertain publication and retries after 
 	expect(f.snapshots).toEqual([{ demo: replacement }]);
 });
 
+test("persists all selected withdrawals before Envoy confirms the new snapshot", async () => {
+	const f = fixture();
+	const other = { ...old, primary: false };
+	await f.service.routeTo("app.demo", { ...old, primary: true });
+	await f.service.routeTo("site.demo", { ...old, static: true, primary: false });
+	await f.service.routeTo("other.demo", other);
+	const removal = Promise.withResolvers<void>();
+	const publishing = Promise.withResolvers<Record<string, Endpoint>>();
+	f.envoy.configureRoutes = (routes) => {
+		publishing.resolve(routes);
+		return removal.promise;
+	};
+	const pending = f.service.withdrawIngress("demo", ["app", "site"]);
+	expect(await publishing.promise).toEqual({ "other.demo": other });
+	expect(await f.endpoints.getAll()).toEqual({ "other.demo": other });
+	removal.reject(new Error("Publication failed"));
+	await expect(pending).rejects.toThrow(NetworkingError);
+	f.envoy.configureRoutes = async (routes) => {
+		f.snapshots.push(routes);
+	};
+	await f.service.withdrawIngress("demo", ["app", "site"]);
+	expect(f.snapshots.at(-1)).toEqual({ "other.demo": other });
+});
+
 test("store failure prevents publication", async () => {
 	const f = fixture();
 	f.endpoints.set = async () => {

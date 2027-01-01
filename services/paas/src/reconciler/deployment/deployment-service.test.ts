@@ -9,7 +9,7 @@ const request: DeploymentRequest = {
 	resourceId: "app",
 	revision: "rev",
 	spec: "spec",
-	resource: { type: "web", image: "app:1", ingress: { public: true, port: 8080 } },
+	resource: { type: "web", image: "app:1", ingress: { network: "internet", auth: false, port: 8080 } },
 };
 
 test.each([undefined, "recreate", "surge"] as const)(

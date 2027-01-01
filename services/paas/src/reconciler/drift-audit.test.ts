@@ -103,7 +103,12 @@ test("static-only audits repair file and route drift without requiring a service
 });
 
 const fixture = () => {
-	const resource = { type: "web" as const, image: "image", ingress: { port: 8080, public: true }, primary: true };
+	const resource = {
+		type: "web" as const,
+		image: "image",
+		ingress: { port: 8080, network: "internet" as const, auth: false },
+		primary: true,
+	};
 	const specification = new ResourceSpecification();
 	const current: ServiceContainer = {
 		id: "container",

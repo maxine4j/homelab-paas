@@ -17,7 +17,7 @@ const request: DeploymentRequest = {
 		type: "web",
 		image: "app:2",
 		rolloutStrategy: "surge",
-		ingress: { public: true, port: 8080 },
+		ingress: { network: "internet", auth: false, port: 8080 },
 		command: ["node", "app.js"],
 		env: [{ name: "TOKEN", value: "value" }],
 		healthcheckUrl: "/ready",
@@ -232,7 +232,7 @@ test("uses defaults and skips retirement on initial deployment", async () => {
 	f.docker.listServiceContainers = async () => [];
 	await f.strategy.deploy({
 		...request,
-		resource: { type: "web", image: "app:2", ingress: { public: true, port: 8080 } },
+		resource: { type: "web", image: "app:2", ingress: { network: "internet", auth: false, port: 8080 } },
 	});
 	expect(f.calls.some((c) => c.action === "probe")).toBe(false);
 	expect(f.calls.some((c) => ["sleep", "stop", "remove"].includes(c.action))).toBe(false);
@@ -242,7 +242,7 @@ test.each([false, undefined])("publishes private policy when public is %s", asyn
 	const f = fixture();
 	await f.strategy.deploy({
 		...request,
-		resource: { ...request.resource, ingress: { port: 8080, public: publicPolicy } },
+		resource: { ...request.resource, ingress: { port: 8080, network: "internet", auth: !publicPolicy } },
 	});
 	expect(f.calls.find((call) => call.action === "route")?.args).toEqual([
 		"app.demo",

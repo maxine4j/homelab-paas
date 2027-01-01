@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import type { FileReader, FileWriter } from "../util/file.ts";
-import { parseYaml, stringifyYaml } from "../util/yaml.ts";
+import { parseYaml, stringifyYaml, YamlError } from "../util/yaml.ts";
 import type { ConfigDocument } from "./types.ts";
 
 const CONFIG_PATH = "/etc/homelab-paas/config.yaml";
@@ -41,6 +41,15 @@ export class FileConfigStore implements IConfigStore {
 		}
 	}
 	private document(content: string): ConfigDocument {
-		return { value: parseYaml(content, CONFIG_PATH), revision: createHash("sha256").update(content).digest("hex") };
+		try {
+			return {
+				value: parseYaml(content, CONFIG_PATH),
+				revision: createHash("sha256").update(content).digest("hex"),
+			};
+		} catch (error) {
+			if (!(error instanceof YamlError)) throw error;
+			// YAML parser diagnostics can quote the input line, including enrollment credentials.
+			throw new Error(`${error.location}: ${error.message}`);
+		}
 	}
 }

@@ -17,7 +17,7 @@ test("TLS resource hosts keep independent policies and transfer the primary alia
 		admin: {
 			...app,
 			primary: false,
-			ingress: { ...app.ingress, public: false },
+			ingress: { ...app.ingress, auth: true },
 			env: [{ name: "VERSION", value: "admin" }],
 		},
 	};
@@ -63,6 +63,10 @@ test("TLS resource hosts keep independent policies and transfer the primary alia
 	};
 	const second = await env.git.commit({ "public.sd.yaml": stringifyYaml(descriptor) });
 	await waitFor("primary transfer ready", async () => (await env.checkpoint("public"))?.activeRevision === second);
+	await waitFor(
+		"primary alias requires a session",
+		async () => (await env.request(env.url("public", "/version"))).status === 302,
+	);
 	expect((await env.workloadIds("public")).sort()).toEqual(ids.sort());
 	expect((await env.request(env.url("public", "/version"))).status).toBe(302);
 	expect(await (await env.request(env.url("public", "/version"), session)).json()).toEqual({ version: "admin" });

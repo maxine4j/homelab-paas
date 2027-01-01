@@ -11,7 +11,7 @@ import type {
 import type { IPaasConfig } from "../config/paas-config.ts";
 import type { IGitService } from "../git/git-service.ts";
 import type { IEnvironmentResolver } from "./environment-resolver.ts";
-import type { IResourceRoutingPolicy } from "./networking/resource-routing-policy.ts";
+import { UnsupportedIngressNetwork, type IResourceRoutingPolicy } from "./networking/resource-routing-policy.ts";
 import type { DescriptorDecoder, DesiredService } from "./types.ts";
 
 export interface IDesiredInputs {
@@ -77,14 +77,23 @@ export class DesiredInputs implements IDesiredInputs {
 	private async load(serviceId: string): Promise<DesiredService> {
 		const generation = this.generations.get(serviceId) ?? 0;
 		const namespace = this.namespace(serviceId);
-		const operation = this.resolve(serviceId, namespace).then((value) => {
-			if ((this.generations.get(serviceId) ?? 0) !== generation || this.namespace(serviceId) !== namespace) {
-				if (this.pending.get(serviceId) === operation) this.pending.delete(serviceId);
-				return this.read(serviceId);
-			}
-			this.cache.set(serviceId, { namespace, identity: this.hash([namespace, value]), value });
-			return value;
-		});
+		const current = () =>
+			(this.generations.get(serviceId) ?? 0) === generation && this.namespace(serviceId) === namespace;
+		const readCurrent = () => {
+			if (this.pending.get(serviceId) === operation) this.pending.delete(serviceId);
+			return this.read(serviceId);
+		};
+		const operation: Promise<DesiredService> = this.resolve(serviceId, namespace).then(
+			(value) => {
+				if (!current()) return readCurrent();
+				this.cache.set(serviceId, { namespace, identity: this.hash([namespace, value]), value });
+				return value;
+			},
+			(error: unknown) => {
+				if (!current()) return readCurrent();
+				throw error;
+			},
+		);
 		this.pending.set(serviceId, operation);
 		try {
 			return await operation;
@@ -111,8 +120,14 @@ export class DesiredInputs implements IDesiredInputs {
 					serviceId,
 					file.revision,
 					this.config.getIngressConfig().baseDomain,
+					(descriptor) => {
+						stage = "capabilities";
+						this.checkIngress(descriptor);
+						stage = "descriptor";
+					},
 				);
 				stage = "capabilities";
+				this.checkIngress(descriptor);
 				desired = { identity, resources: this.resources(descriptor) };
 				this.descriptors.set(serviceId, desired);
 			}
@@ -158,6 +173,26 @@ export class DesiredInputs implements IDesiredInputs {
 		}
 	}
 
+	private checkIngress(descriptor: ServiceDescriptor): void {
+		const ingress = Object.entries(descriptor.resources).flatMap(([id, resource]) =>
+			resource.type === "web" || resource.type === "static" ? [{ id, policy: resource.ingress }] : [],
+		);
+		const tailnet = ingress.filter(({ policy }) => policy?.network === "tailscale");
+		const missingAuth = !this.config.getAuthConfig() && ingress.some(({ policy }) => policy?.auth !== false);
+		if (tailnet.length) {
+			const message = !this.config.getTlsConfig()
+				? "Tailscale ingress requires TLS"
+				: missingAuth
+					? "Authenticated ingress requires platform auth"
+					: undefined;
+			throw new UnsupportedIngressNetwork(
+				tailnet.map(({ id }) => id),
+				message,
+			);
+		}
+		if (missingAuth) throw new Error("Authenticated ingress requires platform auth");
+	}
+
 	private resources(
 		descriptor: ServiceDescriptor,
 	): [string, DashboardResource | WebResource | WorkerResource | StaticResource][] {
@@ -166,16 +201,10 @@ export class DesiredInputs implements IDesiredInputs {
 		if (!entries.length) throw new Error("Runtime requires at least one workload resource");
 		return entries.map(([id, resource]) => {
 			if (resource.type === "dashboard") return [id, resource];
-			if (resource.type === "static") {
-				if (!this.config.getAuthConfig() && resource.ingress?.public !== true)
-					throw new Error("Private ingress requires auth/TLS");
-				return [id, { ...resource, primary: id === primary }];
-			}
+			if (resource.type === "static") return [id, { ...resource, primary: id === primary }];
 			if (
 				(resource.type !== "web" && resource.type !== "worker")
-				|| (resource.type === "web"
-					&& ((!this.config.getAuthConfig() && resource.ingress.public !== true)
-						|| (resource.replicas ?? 1) !== 1))
+				|| (resource.type === "web" && (resource.replicas ?? 1) !== 1)
 				|| resource.egress !== undefined
 			)
 				throw new Error("Resource requires unsupported runtime capabilities");

@@ -44,7 +44,9 @@ test("authenticated config edits persist on disk and update existing JWT and ser
 		content: JSON.stringify({
 			version: 1,
 			metadata: { serviceId: "demo" },
-			resources: { app: { type: "web", image: "app:1", ingress: { public: true, port: 80 } } },
+			resources: {
+				app: { type: "web", image: "app:1", ingress: { network: "internet", auth: false, port: 80 } },
+			},
 		}),
 	}));
 	const inputs = new DesiredInputs(new ResourceRoutingPolicy(), config, { fetchFile }, decodeDescriptorYaml, {

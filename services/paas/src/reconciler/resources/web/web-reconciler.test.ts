@@ -9,7 +9,11 @@ import { ResourceRoutingPolicy } from "../../networking/resource-routing-policy.
 import { ResourceSpecification } from "../../resource-specification.ts";
 import { WebResourceReconciler } from "./web-reconciler.ts";
 
-const resource: DeploymentWebResource = { type: "web", image: "app:1", ingress: { public: true, port: 8080 } };
+const resource: DeploymentWebResource = {
+	type: "web",
+	image: "app:1",
+	ingress: { network: "internet", auth: false, port: 8080 },
+};
 const input = { serviceId: "demo", resourceId: "app", revision: "rev", resource };
 
 test("SELinux opt-out changes web identity; explicit default preserves it", () => {
@@ -325,7 +329,7 @@ test.each<DeploymentWebResource>([
 	{ ...resource, volumes: [{ hostPath: "/srv/data", mountPath: "/data" }] },
 	{ ...resource, limits: { cpus: 0.5 } },
 	{ ...resource, limits: { memoryMiB: 256 } },
-	{ ...resource, ingress: { public: true, port: 9000 } },
+	{ ...resource, ingress: { network: "internet", auth: false, port: 9000 } },
 	{ ...resource, healthcheckUrl: "/ready" },
 	{ ...resource, termination: { timeoutSeconds: 60 } },
 ])("changed resource configuration requests a deployment: %j", async (changed) => {

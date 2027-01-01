@@ -3,12 +3,147 @@ import { join } from "node:path";
 
 import { expect, test } from "vitest";
 
+import { AuthService } from "../../src/ingress/auth/auth-service.ts";
+import { JwtClient } from "../../src/ingress/auth/jwt-client.ts";
+import { GitHubOauth2Provider } from "../../src/ingress/auth/oauth-provider/github.ts";
+import { routeBinding } from "../../src/reconciler/networking/route-binding.ts";
 import * as files from "../../src/util/file.ts";
 import { testConfig } from "../../src/util/test/config.ts";
 import { MockDocker } from "../mocks/docker.ts";
 import { MockEnvoy } from "../mocks/envoy.ts";
 import { artifactDirectory, TestGit } from "../util/git.ts";
 import { inProcessPaas } from "../util/in-process-paas.ts";
+
+test.each(["http", "https"])(
+	"tailnet selection withdraws the primary across Envoy failure and restart over %s",
+	async (protocol) => {
+		const directory = await artifactDirectory("tailnet-withdrawal");
+		const git = new TestGit(directory);
+		await git.init();
+		await files.mkdir(`${git.work}/bundle`);
+		const sockets = await files.mkdtemp(join(tmpdir(), "paas-tailnet-"));
+		const dockerSocket = join(sockets, "docker.sock");
+		const envoySocket = join(sockets, "envoy.sock");
+		const state = `${directory}/state`;
+		const docker = new MockDocker("tailnet-withdrawal", []);
+		const envoy = new MockEnvoy(state, []);
+		await docker.server.listen(dockerSocket);
+		await envoy.server.listen(envoySocket);
+		const secure = protocol === "https";
+		const config = testConfig({
+			metadata: { clusterId: "tailnet-withdrawal" },
+			...(secure
+				? {}
+				: { auth: undefined, tls: undefined, ingress: { baseDomain: "example.test", httpPort: 80 } }),
+			services: { demo: { remote: git.remote, descriptorPath: "demo.yaml" } },
+		});
+		const commit = (network: "internet" | "tailscale") =>
+			git.commit({
+				"demo.yaml": JSON.stringify({
+					version: 1,
+					metadata: { serviceId: "demo" },
+					resources: {
+						app: {
+							type: "web",
+							image: "app:local",
+							ingress: { port: 8080, network: secure ? "internet" : network, auth: false },
+							primary: !secure,
+						},
+						site: {
+							type: "static",
+							path: "bundle",
+							ingress: { network: secure ? network : "internet", auth: secure },
+							primary: secure,
+						},
+					},
+				}),
+				"bundle/index.html": "persistent bundle",
+			});
+		let now = Date.now();
+		const start = () =>
+			inProcessPaas(
+				config,
+				state,
+				dockerSocket,
+				envoySocket,
+				() => now,
+				async () => {},
+			);
+		const containers = () => [...docker.containers.values()].map((container) => container.Id);
+		const hostname = secure ? "site.demo" : "app.demo";
+		const retained = secure ? "app.demo" : "site.demo";
+		try {
+			await commit("internet");
+			const paas = await start();
+			await paas.reconciler.reconcile();
+			const routes = await paas.endpoints.getAll();
+			const binding = routeBinding(hostname, routes[hostname]!);
+			const auth = new AuthService(
+				new GitHubOauth2Provider(config, fetch),
+				new JwtClient(config, () => now),
+				config,
+				() => "nonce",
+				paas.endpoints,
+			);
+			if (secure) expect(await auth.authorize("demo", undefined, binding)).toBe("login");
+			const ids = containers();
+
+			// A previous failure has a live backoff. Discovery must still persist the withdrawal immediately.
+			await git.commit({ "demo.yaml": "invalid: true" });
+			await paas.refresh.refreshOne("demo");
+			const checkpoint = await paas.checkpoints.read("demo");
+			expect(checkpoint?.retryAt).toBeGreaterThan(now);
+			const oldListeners = await files.readFile(`${state}/lds.yaml`);
+			envoy.reject = true;
+			const revision = await commit("tailscale");
+			await paas.refresh.refreshOne("demo");
+			expect(await paas.checkpoints.read("demo")).toMatchObject({ desiredRevision: revision, phase: "failed" });
+			expect(await paas.endpoints.getAll()).toEqual({ [retained]: routes[retained] });
+			expect(await files.readFile(`${state}/lds.yaml`)).toBe(oldListeners);
+			if (secure) {
+				expect(await auth.authorize("demo", undefined, binding)).toBe("missing");
+				expect(await auth.authorize(hostname, undefined, binding)).toBe("missing");
+				expect(await auth.authorize(retained, undefined, routeBinding(retained, routes[retained]!))).toBe(
+					"allowed",
+				);
+			}
+			expect(containers()).toEqual(ids);
+
+			envoy.reject = false;
+			now = (await paas.checkpoints.read("demo"))!.retryAt!;
+			paas.scheduler.invalidate("demo");
+			await paas.scheduler.settle();
+			const withdrawn = await files.readFile(`${state}/lds.yaml`);
+			expect(withdrawn).not.toContain(`${hostname}.example.test`);
+			expect(withdrawn).toContain(`${retained}.example.test`);
+			await paas.stop();
+
+			const restarted = await start();
+			await restarted.audit.run();
+			expect(await restarted.endpoints.getAll()).toEqual({ [retained]: routes[retained] });
+			expect(await files.readFile(`${state}/lds.yaml`)).toBe(withdrawn);
+			await restarted.management.run();
+			const snapshot = await restarted.cache.getService("demo");
+			expect(snapshot.primaryUrl).toBeUndefined();
+			expect(snapshot.resources.find(({ primaryUrl }) => primaryUrl)).toBeUndefined();
+			expect(containers()).toEqual(ids);
+
+			now = (await restarted.checkpoints.read("demo"))!.retryAt!;
+			const restored = await commit("internet");
+			await restarted.refresh.refreshOne("demo");
+			expect(await restarted.checkpoints.read("demo")).toMatchObject({
+				activeRevision: restored,
+				phase: "ready",
+			});
+			expect(await restarted.endpoints.getAll()).toEqual(routes);
+			expect(containers()).toEqual(ids);
+		} finally {
+			await docker.server.close();
+			await envoy.server.close();
+			await files.rm(sockets, { recursive: true, force: true });
+		}
+	},
+);
 
 test.each(["web", "static", "mixed", "mixed-reversed"])(
 	"UI links and persisted endpoints share effective primary policy: %s",
@@ -37,7 +172,7 @@ test.each(["web", "static", "mixed", "mixed-reversed"])(
 					{
 						type: "web",
 						image: "app:local",
-						ingress: { public: true, port: 8080 },
+						ingress: { network: "internet", auth: false, port: 8080 },
 						primary: mixed && primary === "app",
 					},
 				],

@@ -29,13 +29,21 @@ export class TestPaasConfig extends PaasConfig {
 }
 
 type TestConfigValue = Omit<PlatformConfig, "releaseTrack"> & Partial<Pick<PlatformConfig, "releaseTrack">>;
+type TestConfigOverrides = Partial<Omit<PlatformConfig, "ingress">> & {
+	ingress?: Omit<PlatformConfig["ingress"], "management"> & Partial<Pick<PlatformConfig["ingress"], "management">>;
+};
 
 /** Mutable configuration source for testing consumers across reloads. */
-export const testConfigValue = (overrides: Partial<PlatformConfig> = {}): TestConfigValue => {
+export const testConfigValue = ({ ingress, ...overrides }: TestConfigOverrides = {}): TestConfigValue => {
 	const value: TestConfigValue = {
 		version: 1,
 		metadata: { clusterId: "local" },
-		ingress: { baseDomain: "example.test", httpPort: 80, httpsPort: 443 },
+		ingress: {
+			baseDomain: "example.test",
+			httpPort: 80,
+			management: { network: "internet" },
+			...(ingress ?? { httpsPort: 443 }),
+		},
 		auth: {
 			github: { clientId: "id", clientSecret: "secret", allowedUsers: ["Alice"] },
 			session: { issuer: "paas", audience: "paas", signingKey: "a".repeat(32), ttlSeconds: 3600 },
@@ -54,7 +62,7 @@ export const testConfigValue = (overrides: Partial<PlatformConfig> = {}): TestCo
 
 /** Mutable consumer fixture; configuration policy is tested against PaasConfig itself. */
 export const testConfig = (
-	overrides: Partial<PlatformConfig> = {},
+	overrides: TestConfigOverrides = {},
 	environment: Readonly<Record<string, string | undefined>> = {},
 ): IPaasConfig => {
 	const value = testConfigValue(overrides);

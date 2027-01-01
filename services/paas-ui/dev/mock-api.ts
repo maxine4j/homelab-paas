@@ -34,7 +34,8 @@ replicas: 1
 rolloutStrategy: recreate
 ingress:
   port: 8000
-  public: false
+  network: internet
+  auth: true
 primary: true
 healthcheckUrl: /health
 env:
@@ -61,7 +62,7 @@ egress:
 			image: "ghcr.io/paperless-ngx/paperless-ngx:2.20",
 			replicas: 1,
 			rolloutStrategy: "recreate",
-			ingress: { port: 8000, public: false },
+			ingress: { port: 8000, network: "internet", auth: true },
 			primary: true,
 			healthcheckUrl: "/health",
 			env: [

@@ -2,6 +2,8 @@ import type { IPaasConfig } from "../config/paas-config.ts";
 import type { IChangeBus } from "../events/change-bus.ts";
 import { createLogger, withLogContext } from "../util/logger.ts";
 import type { ISleep } from "../util/sleep.ts";
+import { DesiredInputError } from "./desired-inputs.ts";
+import { UnsupportedIngressNetwork } from "./networking/resource-routing-policy.ts";
 import {
 	RedeployError,
 	ServiceLifecycleError,
@@ -175,7 +177,20 @@ export class ReconciliationScheduler implements IReconciliationScheduler {
 			this.refreshAgain.delete(serviceId);
 			try {
 				if (await this.inputs.refresh(serviceId)) this.invalidate(serviceId);
-			} catch {
+			} catch (error) {
+				if (
+					!this.stopped
+					&& error instanceof DesiredInputError
+					&& error.cause instanceof UnsupportedIngressNetwork
+				) {
+					// Persist the withdrawal before startup/audit can republish the route snapshot.
+					try {
+						await this.reconciler.reconcileOne(serviceId, error);
+						await this.recoverDeadline(serviceId);
+					} catch (err) {
+						this.log.error({ err, serviceId }, "Could not reconcile ingress withdrawal");
+					}
+				}
 				// The reconciler records/redacts the actual invalid input and retains its retry policy.
 				this.invalidate(serviceId);
 			}

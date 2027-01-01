@@ -32,10 +32,15 @@ export interface IRouteVerifier {
 	verifyRoutes(expected?: Record<string, Endpoint>): Promise<void>;
 }
 
+export interface IIngressWithdrawal {
+	/** Persists all selected endpoint removals before waiting for Envoy confirmation. */
+	withdrawIngress(serviceId: string, resourceIds: readonly string[]): Promise<void>;
+}
+
 /** Serializes complete routing snapshots across services. Store desired state first
  * so uncertain publications are retried rather than silently rolled back.
  */
-export class NetworkingService implements INetworkingService, IRouteVerifier, IRouteCleanup {
+export class NetworkingService implements INetworkingService, IRouteVerifier, IRouteCleanup, IIngressWithdrawal {
 	private pending: Promise<void> = Promise.resolve();
 	private generation = 0;
 
@@ -50,6 +55,20 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 
 	withdraw(serviceId: string): Promise<void> {
 		return this.update(serviceId, undefined);
+	}
+
+	withdrawIngress(serviceId: string, resourceIds: readonly string[]): Promise<void> {
+		this.generation++;
+		const operation = this.pending.then(async () => {
+			try {
+				await this.endpoints.withdrawResources(serviceId, resourceIds);
+				await this.envoy.configureRoutes(await this.endpoints.getAll());
+			} catch (cause) {
+				throw new NetworkingError({ cause });
+			}
+		});
+		this.pending = operation.catch(() => {});
+		return operation;
 	}
 
 	verifyRoutes(expected?: Record<string, Endpoint>): Promise<void> {

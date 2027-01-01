@@ -17,7 +17,7 @@ import { serviceEventMessages } from "./types.ts";
 const descriptor = {
 	version: 1,
 	metadata: { serviceId: "demo" },
-	resources: { app: { type: "web", image: "app:1", ingress: { public: true, port: 8080 } } },
+	resources: { app: { type: "web", image: "app:1", ingress: { network: "internet", auth: false, port: 8080 } } },
 };
 
 test("pause is durable, blocks all reconciliation and redeploy, and resume reads the latest inputs", async () => {
@@ -82,7 +82,7 @@ test("static resources dispatch independently, checkpoint success and retry fail
 		revision: "static",
 		content: JSON.stringify({
 			...descriptor,
-			resources: { site: { type: "static", path: "/dist", ingress: { public: true } } },
+			resources: { site: { type: "static", path: "/dist", ingress: { network: "internet", auth: false } } },
 		}),
 	});
 	await f.service.reconcile();
@@ -115,7 +115,7 @@ test("publishes dashboards before workload reconciliation and completes dashboar
 		content: JSON.stringify({
 			...descriptor,
 			resources: {
-				app: { type: "web", image: "app:1", ingress: { public: true, port: 8080 } },
+				app: { type: "web", image: "app:1", ingress: { network: "internet", auth: false, port: 8080 } },
 				overview: { type: "dashboard", title: "Overview", path: "dashboards/overview.json" },
 			},
 		}),
@@ -834,7 +834,9 @@ test("accepts private ingress when platform authentication and TLS are enabled",
 	});
 	await f.createService(f.deps.services, true).reconcile();
 	expect(f.reconcile).toHaveBeenCalledWith(
-		expect.objectContaining({ resource: expect.objectContaining({ ingress: { public: false, port: 8080 } }) }),
+		expect.objectContaining({
+			resource: expect.objectContaining({ ingress: { network: "internet", auth: true, port: 8080 } }),
+		}),
 	);
 });
 
@@ -855,7 +857,7 @@ test.each([
 	{ ...descriptor.resources, queue: { type: "rabbitmq", image: "rabbitmq:4" } },
 	{},
 	{ app: { ...descriptor.resources.app, replicas: 2 } },
-	{ app: { ...descriptor.resources.app, ingress: { public: false, port: 8080 } } },
+	{ app: { ...descriptor.resources.app, ingress: { network: "internet", auth: true, port: 8080 } } },
 	{ app: { ...descriptor.resources.app, egress: ["other"] } },
 ])("rejects unsupported runtime capabilities before changing any workloads: %j", async (resources) => {
 	const f = fixture();

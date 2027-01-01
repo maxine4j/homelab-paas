@@ -147,6 +147,7 @@ export const inProcessPaas = async (
 		new StaticResourceReconciler(routing, git, staticStore, networking),
 		new ServicePauseService(docker, networking),
 		new DashboardResourceReconciler(git, dashboards),
+		networking,
 	);
 	const scheduler = new ReconciliationScheduler(
 		config,

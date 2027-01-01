@@ -37,7 +37,7 @@ export class AuthService implements IAuthService, IPasskeySessionService {
 		private readonly tokens: IJwtClient,
 		private readonly config: IPaasConfig,
 		private readonly generateRandomId: () => string,
-		private readonly endpoints: IEndpointsStore,
+		private readonly endpoints: { getAll: IEndpointsStore["getAll"] },
 	) {}
 	async authorize(serviceId: string, token: string | undefined, binding: string): Promise<AuthorizationDecision> {
 		if (!binding) return "missing";

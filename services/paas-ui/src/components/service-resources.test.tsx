@@ -93,7 +93,7 @@ test("static cards show the bundle path and ingress link without an image placeh
 			sync: "Synced",
 			health: "Healthy",
 			primaryUrl: "https://metrics.example.test",
-			config: { path: "/dist", ingress: { public: false } },
+			config: { path: "/dist", ingress: { network: "internet", auth: true } },
 			containers: [],
 		},
 	]);
@@ -141,7 +141,7 @@ test.each([true, false])(
 				primaryUrl: "https://metrics.example.test",
 				config: {
 					image: "ghcr.io/maxine4j/homelab-paas/metrics-grafana:latest",
-					ingress: { public: isPublic, port: 3000 },
+					ingress: { network: "internet", auth: !isPublic, port: 3000 },
 				},
 				containers: [],
 			},

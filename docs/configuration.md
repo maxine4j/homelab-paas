@@ -10,7 +10,7 @@ Static frontend bundles are also supported, including services containing only s
 
 The current runtime supports one or more workload resources per service: any number of `web` resources with one replica each, and any number of `worker` resources with positive integer replica counts. Worker-only services are supported without auth/TLS. Both workload types support `recreate` or `surge` deployment. Descriptors use the schema below with only `version`, `metadata`, and `resources` at the top level. Runtime-supported web fields are `type`, `image`, `ingress`, `primary`, optional `replicas: 1`, `rolloutStrategy` (`recreate` or `surge`), `healthcheckUrl`, `command`, literal or secret-reference `env` values, `volumes`, `metrics`, `hostPorts`, `devices`, `supplementaryGroups`, `limits`, and `termination.timeoutSeconds` (default 30, maximum 300). Workers support the same application settings, with `healthcheckPort` instead of `ingress`, multiple replicas, and optional `metricsScraper`. Unknown fields fail descriptor validation; unsupported runtime features fail a separate capability check before changing workloads. The public TypeScript types, Zod schema, and `parseDescriptor` validator in `@homelab-paas/shared-contracts` describe the complete service descriptor contract below. Platform configuration, runtime capability checks, and deployment state stay in the backend.
 
-Managed databases/brokers, egress, web replicas beyond one, and removal of individual resources from descriptors are deferred. Removing a service from platform configuration triggers [orphaned workload cleanup](reconciliation-and-deployments.md#removal). Private ingress (including the default `public: false`) requires platform auth and TLS. Without them, ingress must explicitly set `public: true`. The remaining service examples include capabilities beyond the deployed runtime.
+Managed databases/brokers, egress, web replicas beyond one, and removal of individual resources from descriptors are deferred. Removing a service from platform configuration triggers [orphaned workload cleanup](reconciliation-and-deployments.md#removal). See [workload ingress](#workload-ingress) for network and authentication requirements. The remaining service examples include capabilities beyond the deployed runtime.
 
 Both workload types also support explicit [TCP and UDP host ports](#host-ports), restricted to one replica and recreate deployment, and optional [privileged mode](#privileged-mode).
 
@@ -57,6 +57,12 @@ services:
         descriptorPath: /mnt/repo/services/test-service/test-service.sd.yaml
 ```
 
+### Management ingress and Tailscale enrollment
+
+`ingress.management.network` defaults to `internet` and accepts `internet` or `tailscale`. The management object accepts only `network`. With platform auth and TLS configured, management requires a platform session. Trusted local development without auth/TLS continues to serve unauthenticated HTTP. Selecting `tailscale` requires TLS and is rejected at startup and reload until tailnet routing is supported. Rejected reloads retain the last accepted configuration.
+
+An optional top-level `tailscale` section reserves enrollment settings for a future release. It accepts only `authKey`, a required nonblank string without control characters or the `[redacted]` marker. The key has no environment override. An existing section exposes configured status and permits key replacement through the [configuration editor](#management-edits). Snapshots redact the key, diagnostics omit it, and edits that omit it preserve the file value. Add or remove the section in the configuration file and restart the control plane. Enrollment, tailnet listeners, DNS and ACLs are deferred.
+
 ### Private Git repositories
 
 Each `services.{serviceId}` source optionally accepts `privateKeyPath` for SSH or `accessToken` for HTTPS. Both may be omitted for public repositories. Supplying a key with a non-SSH remote, a token with a non-HTTPS remote, or both credentials fails configuration validation. SSH includes `ssh://git@host/path` and SCP-style `git@host:org/repo.git`. Credentials are rejected for `local` and filesystem remotes. Supplied tokens must be nonempty and contain no control characters; key paths must be absolute and contain no control characters.
@@ -85,11 +91,11 @@ Each read reapplies the process environment overrides, parses YAML, validates th
 
 Service sources, Git polling/operation timing, retry bounds, auth credentials, allowlists, session settings and TLS credentials/email take effect on subsequent operations. An already scheduled reconciliation wait or in-flight operation may finish using previous settings. Signing-key changes invalidate existing sessions and OAuth state; allowlist changes apply on the next session check. TLS settings apply on the next required certificate issuance/renewal, without replacing a healthy certificate solely for a credential change. Environment overrides remain fixed until the process restarts.
 
-Cluster identity, ingress domain/ports and enabling or disabling auth/TLS require a control-plane restart; reload rejects the whole candidate when these differ. Update external DNS, OAuth registrations and bootstrap port mappings as appropriate before restarting. Accepted source and effective policy changes promptly refresh affected desired inputs and enqueue changed services, retaining existing retry backoff. Adding a service queues its initial reconciliation. Removing a service stops its reconciliation and removes it from the management UI and accepted OAuth targets; workload, route, persistent data and credential cleanup remain deferred under the [removal contract](reconciliation-and-deployments.md#removal).
+Cluster identity, ingress domain/ports, management network, enabling or disabling auth/TLS, and adding or removing the Tailscale section require a control-plane restart. Reload rejects the whole candidate when these differ. Update external DNS, OAuth registrations and bootstrap port mappings as appropriate before restarting. Accepted source and effective policy changes promptly refresh affected desired inputs and enqueue changed services, retaining existing retry backoff. Adding a service queues its initial reconciliation. Removing a service stops its reconciliation and removes it from the management UI and accepted OAuth targets; workload, route, persistent data and credential cleanup remain deferred under the [removal contract](reconciliation-and-deployments.md#removal).
 
 ### Management edits
 
-The [management editor](management-ui.md) changes live settings and service sources through `PaasConfig.updateConfig`. `getEditableConfig` returns a redacted effective snapshot, an opaque disk-content revision, and field metadata. The GitHub client secret, session signing key and DigitalOcean API token have replacement-only inputs: their values are never returned, only whether they are configured. Unchanged or omitted fields retain their original YAML values. Secret replacements must be nonempty and cannot be the redaction marker. Environment-managed fields and restart-required settings are read-only. Values containing redacted credentials are also read-only, preventing redaction markers from overwriting hidden values. Authentication/TLS sections cannot be enabled or disabled in the editor.
+The [management editor](management-ui.md) changes live settings and service sources through `PaasConfig.updateConfig`. `getEditableConfig` returns a redacted effective snapshot, an opaque disk-content revision, and field metadata. The GitHub client secret, session signing key, DigitalOcean API token and configured Tailscale auth key use replacement-only inputs with configured status. Unchanged or omitted fields retain their original YAML values. Secret replacements must be nonempty and cannot be the redaction marker. Environment-managed fields and restart-required settings are read-only. Values containing redacted credentials are also read-only, preventing redaction markers from overwriting hidden values. Authentication/TLS sections cannot be enabled or disabled in the editor.
 
 The configuration service owns platform-secret redaction, including repository access tokens, for configuration, resource inspection and logs. The services editor preserves `[redacted]` tokens only for the same service ID and exact remote; it never persists that marker as a credential. Omitting a token from a submitted service entry removes it. The UI service supplies descriptor secrets without reading platform credentials to construct its own redaction rules. Runtime consumers use typed getters; there is no full unredacted configuration getter.
 
@@ -129,14 +135,24 @@ resources:
         type: web
         primary: true
         image: app:1
-        ingress: { port: 3000, public: true }
+        ingress: { port: 3000, network: internet, auth: false }
     admin:
         type: web
         image: admin:1
-        ingress: { port: 8080, public: false }
+        ingress: { port: 8080, network: internet, auth: true }
 ```
 
-Resources are a discriminated union of `web`, `static`, `worker`, `postgres`, `rabbitmq`, and `dashboard`. Resources other than static and dashboard require a nonempty `image` and may set `limits` and `termination.timeoutSeconds` (positive integer seconds, maximum 300). Web and worker resources additionally accept `command`, `env`, `volumes`, [devices and supplementary groups](#devices-and-supplementary-groups) (`devices`, `supplementaryGroups`), `hostPorts`, `egress`, positive integer `replicas` (default 1), and `rolloutStrategy` (`recreate` by default, or `surge`). Web resources require an ingress port (1–65535) and default `ingress.public` to `false`. Workers require `healthcheckPort` (integer 1–65535) and reject `ingress`. Both accept optional `healthcheckUrl`, a relative HTTP path beginning with a single `/`. Omitted, undefined or null values disable HTTP health checks; there is no default URL. See [health checks](reconciliation-and-deployments.md#health-checks-and-termination) for readiness and polling behavior. When enabled, PaaS probes worker health endpoints on the container's service-network address; no host port, public route, or Envoy health check is created automatically. Workers with HTTP checks must listen on that container interface, rather than only loopback. Managed PostgreSQL and RabbitMQ resources accept no custom environment, credentials, volumes, devices, supplementary groups, replicas, or rollout strategy; see [managed resources](managed-resources.md).
+Resources are a discriminated union of `web`, `static`, `worker`, `postgres`, `rabbitmq`, and `dashboard`. Resources other than static and dashboard require a nonempty `image` and may set `limits` and `termination.timeoutSeconds` (positive integer seconds, maximum 300). Web and worker resources additionally accept `command`, `env`, `volumes`, [devices and supplementary groups](#devices-and-supplementary-groups) (`devices`, `supplementaryGroups`), `hostPorts`, `egress`, positive integer `replicas` (default 1), and `rolloutStrategy` (`recreate` by default, or `surge`). Web resources require an [ingress](#workload-ingress) object with an integer port from 1 to 65535. Workers require `healthcheckPort` (integer 1–65535) and reject `ingress`. Both accept optional `healthcheckUrl`, a relative HTTP path beginning with a single `/`. Omitted, undefined or null values disable HTTP health checks; there is no default URL. See [health checks](reconciliation-and-deployments.md#health-checks-and-termination) for readiness and polling behavior. When enabled, PaaS probes worker health endpoints on the container's service-network address; no host port, public route, or Envoy health check is created automatically. Workers with HTTP checks must listen on that container interface, rather than only loopback. Managed PostgreSQL and RabbitMQ resources accept no custom environment, credentials, volumes, devices, supplementary groups, replicas, or rollout strategy; see [managed resources](managed-resources.md).
+
+### Workload ingress
+
+Web and static resources accept `ingress.network` of `internet` (default) or `tailscale`, independently of `ingress.auth`, a boolean defaulting to `true`. Internet ingress with `auth: true` requires configured platform auth and TLS. Internet ingress with `auth: false` accepts requests without a platform session, including trusted local HTTP without auth/TLS. All tailnet ingress requires TLS. The runtime checks auth and TLS prerequisites before rejecting unsupported tailnet routing and before resolving workload secrets or deploying.
+
+A valid descriptor selecting `tailscale` withdraws the resource's internet endpoint and any primary alias it owns, even if prerequisites fail. The control plane persists withdrawal before publishing to Envoy, keeps other routes and workloads in place, and retries until Envoy confirms removal. An old HTTPS binding is denied as soon as withdrawal is persisted. Restart and route verification use persisted endpoints. A later supported descriptor restores publication during reconciliation.
+
+During migration, legacy `ingress.public: true` maps to `network: internet, auth: false` and `ingress.public: false` maps to `network: internet, auth: true`. The legacy field must be boolean. Combining it with either canonical policy field is invalid. Parsed descriptors and management responses use the canonical fields.
+
+Release the compatible control plane before switching external descriptor branches. Service owners should convert both web and static descriptors, preserve the existing exposure using the mapping above, and validate their changes locally with the compatible release. Track conversions against the configured branches and verify that the rollback control-plane version also accepts the canonical descriptors before scheduling removal of legacy support. The removal release will reject `ingress.public` explicitly.
 
 ### Static resources
 
@@ -145,10 +161,10 @@ resources:
     site:
         type: static
         path: ../dist
-        ingress: { public: false }
+        ingress: { network: internet, auth: true }
 ```
 
-Only `type`, `path`, optional `ingress: { public: boolean }`, and optional `primary` are accepted. Omitting ingress or its public flag defaults to private. Private static ingress requires configured auth/TLS; local public HTTP must explicitly use `public: true`. Access policy covers the entire resource; there is no per-file policy.
+Only `type`, `path`, optional [ingress](#workload-ingress), and optional `primary` are accepted. Static ingress rejects `port`. The policy covers the entire bundle.
 
 `path` is a nonempty directory path in the configured Git repository, relative to the service descriptor's directory. A leading `/` anchors it at the repository root, rather than the host root. For `services/frontend/service.sd.yaml`, `../dist` selects `services/dist` and `/dist` selects `dist` at repo root. `.` and `..` components are supported only while remaining inside the repository; any step above root is rejected, even if later components would return inside. `/` selects the repository root. NUL bytes and backslashes are rejected.
 
@@ -238,7 +254,7 @@ Omitted or empty `hostPorts` publishes nothing. Fixed bindings require exactly o
 
 Validation rejects overlapping host address/port/protocol bindings anywhere within one descriptor before any workload changes. Equivalent IPv6 addresses and IPv4-mapped IPv6 addresses are compared canonically; the IPv6 wildcard is conservatively treated as overlapping both address families. Across services, other clusters, bootstrap containers, and existing host listeners, Docker remains the authority. An unavailable address, occupied port, or unsupported host configuration fails creation/startup and uses normal reconciliation retries; the platform does not reserve host ports in advance.
 
-Published host traffic connects directly to the application. It bypasses Envoy authentication, TLS termination, routing, cookie stripping, and readiness gating, even when web ingress is private. Bindings become reachable when Docker starts the container and the application listens, potentially before readiness succeeds, and remain reachable if later health checks fail. Applications and operators own authentication, encryption, firewall rules, and exposure for these ports. HTTP health checks still use the service network; UDP application readiness requires application-specific handling. Host publication also permits communication outside the service-network isolation boundary. It does not configure host networking, multicast forwarding, or device access.
+Published host traffic connects directly to the application. It bypasses Envoy authentication, TLS termination, routing, cookie stripping, and readiness gating. A web resource with `ingress.auth: true` or `ingress.network: tailscale` rejects TCP mappings that target its ingress container port on any address or host port. UDP and mappings to separate application ports, such as Forgejo SSH to container port 22, follow the normal binding rules. Bindings become reachable when Docker starts the container and the application listens, potentially before readiness succeeds, and remain reachable if later health checks fail. Applications and operators own authentication, encryption, firewall rules, and exposure for these ports. HTTP health checks still use the service network; UDP application readiness requires application-specific handling. Host publication also permits communication outside the service-network isolation boundary. It does not configure host networking, multicast forwarding, or device access.
 
 ## Environment variables and secrets
 
@@ -437,7 +453,8 @@ resources:
         rolloutStrategy: surge
 
         ingress:
-            public: false
+            network: internet
+            auth: true
             port: 3000
 
         healthcheckUrl: /healthcheck # optional; enables HTTP checks

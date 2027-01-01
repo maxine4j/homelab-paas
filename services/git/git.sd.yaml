@@ -7,7 +7,8 @@ resources:
         image: codeberg.org/forgejo/forgejo:17.0.1
         rolloutStrategy: recreate
         ingress:
-            public: false
+            network: internet
+            auth: true
             port: 3000
         hostPorts:
             - protocol: tcp

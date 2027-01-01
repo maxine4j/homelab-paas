@@ -12,7 +12,7 @@ test("configuration presents structured settings without a YAML disclosure", () 
 				image: "app:1",
 				replicas: 1,
 				rolloutStrategy: "surge",
-				ingress: { port: 8080, public: false },
+				ingress: { port: 8080, network: "internet", auth: true },
 				env: [
 					{ name: "NODE_ENV", value: "production" },
 					{ name: "TOKEN", secret: "[redacted]" },
@@ -30,7 +30,7 @@ test("configuration presents structured settings without a YAML disclosure", () 
 	expect(html).toContain("NODE_ENV: production");
 	expect(html).toMatch(/TOKEN: <span class="secret-badge"[^>]*>.*<svg[^>]*.*&lt;secret&gt;<\/span>/);
 	expect(html).toMatch(
-		/<dl class="[^"]*inline-settings[^"]*"><div><dt>Port<\/dt><dd>.*8080.*<\/dd><\/div><div><dt>Public<\/dt><dd>.*No.*<\/dd><\/div><\/dl>/,
+		/<dl class="[^"]*inline-settings[^"]*"><div><dt>Port<\/dt><dd>.*8080.*<\/dd><\/div><div><dt>Network<\/dt><dd>.*internet.*<\/dd><\/div><div><dt>Auth<\/dt><dd>.*Yes.*<\/dd><\/div><\/dl>/,
 	);
 	expect(html).toContain("Secrets and commands are redacted.");
 	expect(html).toContain("/srv/data");

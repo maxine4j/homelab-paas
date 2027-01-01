@@ -68,10 +68,8 @@ export const ServiceResourcesView = ({
 							? resource.config
 							: undefined;
 					const ingress = config?.["ingress"];
-					const isPublic =
-						ingress && typeof ingress === "object" && !Array.isArray(ingress)
-							? ingress["public"]
-							: undefined;
+					const policy =
+						ingress && typeof ingress === "object" && !Array.isArray(ingress) ? ingress : undefined;
 					const image = config?.["image"];
 					const title = config?.["title"];
 					const path = config?.["path"];
@@ -119,8 +117,10 @@ export const ServiceResourcesView = ({
 							)}
 							{(resource.type === "web" || resource.type === "static") && (
 								<div className='resource-card-ingress'>
-									{typeof isPublic === "boolean" ? (
-										<IngressAccess isPublic={isPublic} />
+									{policy?.["network"] === "tailscale" ? (
+										<span className='muted'>Tailscale ingress unavailable</span>
+									) : typeof policy?.["auth"] === "boolean" ? (
+										<IngressAccess isPublic={!policy["auth"]} />
 									) : (
 										<span className='muted'>Ingress access unavailable</span>
 									)}

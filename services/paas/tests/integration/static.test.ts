@@ -22,7 +22,7 @@ test("committed static bundles reconcile through real Git, disk, xDS and HTTP wi
 	const descriptor = JSON.stringify({
 		version: 1,
 		metadata: { serviceId: "demo" },
-		resources: { site: { type: "static", path: "bundle", ingress: { public: true } } },
+		resources: { site: { type: "static", path: "bundle", ingress: { network: "internet", auth: false } } },
 	});
 	const first = await git.commit({ "demo.yaml": descriptor, "bundle/index.html": "first", "bundle/old.js": "old" });
 	const docker = new MockDocker("static-integration", []);

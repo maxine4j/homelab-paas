@@ -58,7 +58,7 @@ const fixture = (httpsPort = 443, baseDomain = "example.test") => {
 			tokens,
 			config,
 			() => (nextId++ === 0 ? "random-nonce" : `random-id-${nextId}`),
-			{ getAll, set: vi.fn() },
+			{ getAll },
 		),
 		tokens,
 		config,

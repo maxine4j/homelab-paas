@@ -16,7 +16,7 @@ test("re-expands domain environment values after a base domain reload without a 
 				app: {
 					type: "web",
 					image: "app:1",
-					ingress: { port: 80, public: true },
+					ingress: { port: 80, network: "internet", auth: false },
 					env: [{ name: "URL", value: "https://${SERVICE_DOMAIN}/" }],
 				},
 			},
@@ -25,7 +25,8 @@ test("re-expands domain environment values after a base domain reload without a 
 	expect((await f.inputs.read("demo")).resources.at(0)?.[1]).toMatchObject({
 		env: [{ name: "URL", value: "https://demo.example.test/" }],
 	});
-	f.config.getIngressConfig = () => ({ baseDomain: "new.test", httpPort: 80, httpsPort: 443 });
+	const ingress = f.config.getIngressConfig();
+	f.config.getIngressConfig = () => ({ ...ingress, baseDomain: "new.test" });
 	expect(await f.inputs.refresh("demo")).toBe(true);
 	expect((await f.inputs.read("demo")).resources.at(0)?.[1]).toMatchObject({
 		env: [{ name: "URL", value: "https://demo.new.test/" }],
@@ -44,7 +45,7 @@ const fixture = () => {
 				app: {
 					type: "web",
 					image: "app:1",
-					ingress: { public: true, port: 80 },
+					ingress: { network: "internet", auth: false, port: 80 },
 					env: [{ name: "TOKEN", secret: true }],
 				},
 			},
@@ -64,12 +65,12 @@ test("prepares static-only and mixed resources with a shared primary and no work
 			version: 1,
 			metadata: { serviceId: "demo" },
 			resources: {
-				site: { type: "static", path: "/dist", ingress: { public: true } },
+				site: { type: "static", path: "/dist", ingress: { network: "internet", auth: false } },
 			},
 		}),
 	});
 	expect((await f.inputs.read("demo")).resources).toEqual([
-		["site", { type: "static", path: "/dist", ingress: { public: true }, primary: true }],
+		["site", { type: "static", path: "/dist", ingress: { network: "internet", auth: false }, primary: true }],
 	]);
 	f.fetchFile.mockResolvedValue({
 		revision: "new",
@@ -78,7 +79,7 @@ test("prepares static-only and mixed resources with a shared primary and no work
 			metadata: { serviceId: "demo" },
 			resources: {
 				site: { type: "static", path: "/dist", primary: true },
-				app: { type: "web", image: "app:1", ingress: { public: true, port: 80 } },
+				app: { type: "web", image: "app:1", ingress: { network: "internet", auth: false, port: 80 } },
 			},
 		}),
 	});
@@ -90,6 +91,55 @@ test("prepares static-only and mixed resources with a shared primary and no work
 	f.config.getAuthConfig = () => undefined;
 	await expect(f.inputs.refresh("demo")).rejects.toMatchObject({ stage: "capabilities" });
 });
+
+test.each([
+	["internet", false, false, undefined],
+	["internet", true, true, undefined],
+	["internet", true, false, "Authenticated ingress requires platform auth"],
+	["tailscale", true, false, "Tailscale ingress requires TLS"],
+	["tailscale", false, false, "Tailscale ingress requires TLS"],
+	["tailscale", true, true, "Tailscale ingress is unsupported"],
+	["tailscale", false, true, "Tailscale ingress is unsupported"],
+] as const)(
+	"checks %s, auth %s, platform auth/TLS %s before resolving secrets",
+	async (network, auth, tls, message) => {
+		const f = fixture();
+		if (!tls) {
+			f.config.getAuthConfig = () => undefined;
+			f.config.getTlsConfig = () => undefined;
+		}
+		f.fetchFile.mockResolvedValue({
+			revision: "rev",
+			content: JSON.stringify({
+				version: 1,
+				metadata: { serviceId: "demo" },
+				resources: {
+					app: {
+						type: "web",
+						primary: true,
+						image: network === "tailscale" ? "app:${INVALID}" : "app:1",
+						ingress: { port: 80, network, auth },
+						env: [{ name: "TOKEN", secret: true }],
+					},
+					site: { type: "static", path: "dist", ingress: { network, auth } },
+				},
+			}),
+		});
+		if (message) {
+			await expect(f.inputs.read("demo")).rejects.toMatchObject({
+				stage: "capabilities",
+				cause: { message, ...(network === "tailscale" ? { resourceIds: ["app", "site"] } : {}) },
+			});
+			expect(f.resolve).not.toHaveBeenCalled();
+		} else {
+			expect((await f.inputs.read("demo")).resources.map(([, resource]) => resource)).toMatchObject([
+				{ ingress: { port: 80, network, auth } },
+				{ ingress: { network, auth } },
+			]);
+			expect(f.resolve).toHaveBeenCalledOnce();
+		}
+	},
+);
 
 test("reuses validated resolved inputs and detects secret-only external refreshes", async () => {
 	const f = fixture();
@@ -152,6 +202,23 @@ test("invalidation overlapping resolution cannot publish stale desired inputs", 
 	expect((await read).resources[0]?.[1]).toMatchObject({ env: [{ name: "TOKEN", value: "new" }] });
 });
 
+test("an invalidated fetch cannot withdraw ingress based on a superseded tailnet descriptor", async () => {
+	const f = fixture();
+	const stale = Promise.withResolvers<Awaited<ReturnType<typeof f.fetchFile>>>();
+	f.fetchFile.mockImplementationOnce(() => stale.promise);
+	const read = f.inputs.read("demo");
+	f.inputs.invalidate("demo");
+	stale.resolve({
+		revision: "stale",
+		content: JSON.stringify({
+			version: 1,
+			metadata: { serviceId: "demo" },
+			resources: { site: { type: "static", path: "dist", ingress: { network: "tailscale" } } },
+		}),
+	});
+	expect(await read).toMatchObject({ revision: "rev", resources: [["app", { ingress: { network: "internet" } }]] });
+});
+
 test("passes dashboards through without secret resolution and supports dashboard-only descriptors", async () => {
 	const f = fixture();
 	const overview = { type: "dashboard" as const, title: "Overview", path: "dashboards/overview.json" };
@@ -174,7 +241,7 @@ test("passes dashboards through without secret resolution and supports dashboard
 				app: {
 					type: "web",
 					image: "app:1",
-					ingress: { public: true, port: 80 },
+					ingress: { network: "internet", auth: false, port: 80 },
 					env: [{ name: "TOKEN", secret: true }],
 				},
 			},

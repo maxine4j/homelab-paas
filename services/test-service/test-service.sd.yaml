@@ -6,6 +6,7 @@ resources:
         type: web
         image: ghcr.io/maxine4j/homelab-paas/test-service:latest
         ingress:
-            public: false
+            network: internet
+            auth: true
             port: 8080
         healthcheckUrl: /health

@@ -38,7 +38,7 @@ const fixture = async () => {
 				app: {
 					type: "web",
 					image: "app:1",
-					ingress: { public: true, port: 80 },
+					ingress: { network: "internet", auth: false, port: 80 },
 					env: [{ name: "TOKEN", secret: true }],
 				},
 			},

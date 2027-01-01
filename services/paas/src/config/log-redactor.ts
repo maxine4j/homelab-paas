@@ -18,7 +18,7 @@ export class LogRedactor implements ILogRedactor {
 	private mask(text: string): string {
 		// Deliberately match field names, never configured values in arbitrary diagnostic text.
 		return text.replace(
-			/(^|[\s{,])((?:"|')?(?:authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|api[_-]?key|signing[_-]?key)(?:"|')?[\t ]*[:=][\t ]*)("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\r\n]*)/gim,
+			/(^|[\s{,])((?:"|')?(?:authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|api[_-]?key|signing[_-]?key|auth[_-]?key)(?:"|')?[\t ]*[:=][\t ]*)("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\r\n]*)/gim,
 			(_match, boundary: string, field: string, value: string) => {
 				const quote = value.startsWith('"') ? '"' : value.startsWith("'") ? "'" : "";
 				return `${boundary}${field}${quote}[redacted]${quote}`;

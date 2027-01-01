@@ -44,7 +44,7 @@ test.each(["recreate", "surge"] as const)(
 							type: "web",
 							image: `fixture-${version}:local`,
 							rolloutStrategy,
-							ingress: { public: true, port: 8080 },
+							ingress: { network: "internet", auth: false, port: 8080 },
 							env: [{ name: "SETTING", value: setting }],
 						},
 						jobs: {
@@ -120,7 +120,7 @@ test("pause stops mixed workloads and static ingress across Git refresh, drift a
 					app: {
 						type: "web",
 						image: "fixture:local",
-						ingress: { public: true, port: Number(new URL(health.url).port) },
+						ingress: { network: "internet", auth: false, port: Number(new URL(health.url).port) },
 						env: [{ name: "VERSION", value: version }],
 					},
 					jobs: {
@@ -129,7 +129,12 @@ test("pause stops mixed workloads and static ingress across Git refresh, drift a
 						healthcheckPort: Number(new URL(health.url).port),
 						replicas: 2,
 					},
-					site: { type: "static", path: "bundle", ingress: { public: true }, primary: true },
+					site: {
+						type: "static",
+						path: "bundle",
+						ingress: { network: "internet", auth: false },
+						primary: true,
+					},
 				},
 			});
 		await files.mkdir(`${directory}/work/bundle`, { recursive: true });
@@ -218,7 +223,7 @@ test("real Git, Docker socket and xDS transports preserve serving state through 
 						type: "web",
 						image: `fixture-${version}:local`,
 						rolloutStrategy: "surge",
-						ingress: { public: true, port: Number(new URL(health.url).port) },
+						ingress: { network: "internet", auth: false, port: Number(new URL(health.url).port) },
 						healthcheckUrl,
 						env: [{ name: "VERSION", value: version }],
 						termination: { timeoutSeconds: 2 },

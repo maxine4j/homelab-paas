@@ -15,7 +15,9 @@ test("real stream, audit and scheduler repair lifecycle/mutable drift and conver
 		"demo.yaml": JSON.stringify({
 			version: 1,
 			metadata: { serviceId: "demo" },
-			resources: { app: { type: "web", image: "fixture:local", ingress: { public: true, port: 8080 } } },
+			resources: {
+				app: { type: "web", image: "fixture:local", ingress: { network: "internet", auth: false, port: 8080 } },
+			},
 		}),
 	});
 	const journal: string[] = [];

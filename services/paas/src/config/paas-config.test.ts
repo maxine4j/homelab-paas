@@ -7,6 +7,14 @@ import { TestPaasConfig as PaasConfig } from "../util/test/config.ts";
 import { captureLogs } from "../util/test/logs.ts";
 import { decodeDescriptorYaml, parseConfig } from "./paas-config.ts";
 
+test("Forgejo keeps authenticated internet HTTP and a separate SSH host port", async () => {
+	const content = await readFile(fileURLToPath(new URL("../../../git/git.sd.yaml", import.meta.url)));
+	expect(decodeDescriptorYaml(content!, "git", undefined, "example.test").resources["forgejo"]).toMatchObject({
+		ingress: { network: "internet", auth: true, port: 3000 },
+		hostPorts: [{ protocol: "tcp", containerPort: 22, hostPort: 2222, bindAddress: "0.0.0.0" }],
+	});
+});
+
 test("expands domain templates per resource only in literal environment values", () => {
 	const content = JSON.stringify({
 		version: 1,
@@ -59,7 +67,9 @@ test.each(["${UNKNOWN}", "${BASE_DOMAIN", "${SERVICE_DOMAIN:7}", "${}"])(
 const descriptor = {
 	version: 1,
 	metadata: { serviceId: "test-service" },
-	resources: { app: { type: "web", image: "test-service:local", ingress: { public: true, port: 8080 } } },
+	resources: {
+		app: { type: "web", image: "test-service:local", ingress: { network: "internet", auth: false, port: 8080 } },
+	},
 };
 
 test("reads control-plane build revision from the configured environment", () => {
@@ -128,7 +138,7 @@ test("resolves only resource image tags using the descriptor commit", () => {
 					{
 						type,
 						image: "app:${COMMIT_ID:7}",
-						...(type === "web" ? { ingress: { public: true, port: 8080 } } : {}),
+						...(type === "web" ? { ingress: { network: "internet", auth: false, port: 8080 } } : {}),
 						...(type === "worker" ? { healthcheckPort: 8080 } : {}),
 						...(type === "web" || type === "worker"
 							? { env: [{ name: "LITERAL", value: "$COMMIT_ID" }] }
@@ -240,6 +250,37 @@ const authenticatedConfig = {
 		dns: { provider: "digitalocean", credentials: { apiToken: "token" } },
 	},
 };
+
+test("management network defaults to internet and has no authentication override", () => {
+	expect(parseConfig(authenticatedConfig).ingress.management).toEqual({ network: "internet" });
+	for (const management of [{ auth: false }, { public: true }, { network: "lan" }, { listen: "127.0.0.1" }]) {
+		expect(() =>
+			parseConfig({ ...authenticatedConfig, ingress: { ...authenticatedConfig.ingress, management } }),
+		).toThrow("Invalid platform configuration");
+	}
+	const ingress = { ...authenticatedConfig.ingress, management: { network: "tailscale" } };
+	expect(() => parseConfig({ ...authenticatedConfig, ingress, auth: undefined, tls: undefined })).toThrow(
+		"Tailscale management ingress requires TLS",
+	);
+	expect(() => parseConfig({ ...authenticatedConfig, ingress })).toThrow(
+		"Tailscale management ingress is unsupported",
+	);
+});
+
+test.each([
+	{},
+	{ authKey: "" },
+	{ authKey: "  " },
+	{ authKey: 1 },
+	{ authKey: "[redacted]" },
+	{ authKey: "private-key\n" },
+	{ authKey: "private-key\u007f" },
+	{ authKey: "private-key", unknown: true },
+])("rejects invalid enrollment setting %# without credential diagnostics", (tailscale) => {
+	expect(() => parseConfig({ ...authenticatedConfig, tailscale })).toThrow(
+		new Error("Invalid platform configuration: check Tailscale enrollment settings"),
+	);
+});
 
 test("reload publishes validated settings atomically and getters return independent values", async () => {
 	let content = JSON.stringify(authenticatedConfig);

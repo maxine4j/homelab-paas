@@ -7,7 +7,8 @@ resources:
         image: fixture:local
         healthcheckUrl: /health
         ingress:
-            public: true
+            network: internet
+            auth: false
             port: 8080
         termination:
             timeoutSeconds: 2

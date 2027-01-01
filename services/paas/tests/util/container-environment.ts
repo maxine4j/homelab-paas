@@ -146,7 +146,7 @@ export class ContainerEnvironment {
 			resources: {
 				app: {
 					image: string;
-					ingress: { public: boolean };
+					ingress: { auth: boolean };
 					rolloutStrategy?: string;
 					env: { name: string; value: string }[];
 				};
@@ -154,7 +154,7 @@ export class ContainerEnvironment {
 		};
 		value.metadata.serviceId = serviceId;
 		value.resources.app.image = this.image;
-		value.resources.app.ingress.public = serviceId === "public";
+		value.resources.app.ingress.auth = serviceId !== "public";
 		value.resources.app.rolloutStrategy = strategy;
 		value.resources.app.env = [
 			{ name: "VERSION", value: version },
@@ -207,6 +207,8 @@ export class ContainerEnvironment {
 				url,
 				{
 					ca: options.ca ?? this.ca,
+					// Probe the active listener after xDS changes instead of reusing a connection on a draining listener.
+					agent: false,
 					method: options.method ?? "GET",
 					family: 4,
 					lookup: (_host, _options, callback) => callback(null, "127.0.0.1", 4),

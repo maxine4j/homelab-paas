@@ -145,7 +145,12 @@ const fixture = (
 			resources: {
 				app:
 					type === "web"
-						? { type, image: "app:1", ingress: { port: 80, public: true }, ...healthcheck }
+						? {
+								type,
+								image: "app:1",
+								ingress: { port: 80, network: "internet", auth: false },
+								...healthcheck,
+							}
 						: { type, image: "app:1", healthcheckPort: 9000, replicas, ...healthcheck },
 			},
 		}),
@@ -337,7 +342,12 @@ test("one service or resource failure cannot hide another resource's health", as
 				version: 1,
 				metadata: { serviceId: "demo" },
 				resources: {
-					app: { type: "web", image: "app:1", ingress: { port: 80, public: true }, healthcheckUrl: "/ready" },
+					app: {
+						type: "web",
+						image: "app:1",
+						ingress: { port: 80, network: "internet", auth: false },
+						healthcheckUrl: "/ready",
+					},
 					jobs: { type: "worker", image: "jobs:1", healthcheckPort: 9000, healthcheckUrl: "/ready" },
 				},
 			}),

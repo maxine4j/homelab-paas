@@ -89,15 +89,16 @@ Static serving supports GET and HEAD, preserves binary contents, assigns MIME ty
 
 ### Ingress authorization
 
-Web resources declare their application port and authentication policy:
+Web and static resources select their network and authentication separately. Web resources also declare their application port. See the [workload ingress contract](configuration.md#workload-ingress) for defaults, tailnet withdrawal and migration.
 
 ```yaml
 ingress:
-    public: false
+    network: internet
+    auth: true
     port: 3000
 ```
 
-`public` defaults to `false`.
+See [management ingress and enrollment](configuration.md#management-ingress-and-tailscale-enrollment) for management network and Tailscale configuration.
 
 Every application request through Envoy ingress passes through its authorization check against the control plane:
 

@@ -20,7 +20,7 @@ test("records deployment action, completion and full failure with resource ident
 		resourceId: "web",
 		revision: "rev",
 		spec: "hash",
-		resource: { type: "web" as const, image: "SECRET", ingress: { public: true, port: 80 } },
+		resource: { type: "web" as const, image: "SECRET", ingress: { auth: false, port: 80 } },
 	};
 	try {
 		await deployment.deploy(request);

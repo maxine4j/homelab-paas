@@ -42,7 +42,7 @@ const fixture = () => {
 	const config = testConfig();
 	const tokens = new JwtClient(config, () => now);
 	const provider = { getLoginUrl: vi.fn(), fetchAccessToken: vi.fn(), fetchUserDetails: vi.fn() };
-	const sessions = new AuthService(provider, tokens, config, () => "session-id", { getAll: vi.fn(), set: vi.fn() });
+	const sessions = new AuthService(provider, tokens, config, () => "session-id", { getAll: vi.fn() });
 	const issue = vi.spyOn(sessions, "issuePasskeySession");
 	const store = {
 		findCredential: vi.fn<(id: string) => PasskeyCredential | undefined>(() => credential),

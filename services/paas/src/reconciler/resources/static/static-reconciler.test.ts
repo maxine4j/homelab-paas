@@ -46,7 +46,7 @@ test("publishes the exact bundle before routing with private ingress by default"
 	f.publish.mockClear();
 	await f.reconciler.reconcile({
 		...f.request,
-		resource: { ...f.request.resource, ingress: { public: true }, primary: false },
+		resource: { ...f.request.resource, ingress: { network: "internet", auth: false }, primary: false },
 	});
 	expect(f.publish).not.toHaveBeenCalled();
 	expect((await f.routes.getAll())["site.demo"]).toMatchObject({ public: true, primary: false });

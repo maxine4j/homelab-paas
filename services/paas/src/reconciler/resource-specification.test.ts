@@ -20,7 +20,11 @@ test("metrics opt-in, endpoint and scraper role replace workloads; default paths
 	].map(hash);
 	expect(new Set(hashes).size).toBe(hashes.length);
 });
-const web: DeploymentWebResource = { type: "web", image: "app:1", ingress: { public: true, port: 8080 } };
+const web: DeploymentWebResource = {
+	type: "web",
+	image: "app:1",
+	ingress: { network: "internet", auth: false, port: 8080 },
+};
 const worker: DeploymentWorkerResource = { type: "worker", image: "app:1", healthcheckPort: 9090 };
 
 test("renewing the telemetry credentials replaces only workloads mounting them", () => {

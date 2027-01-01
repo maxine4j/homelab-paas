@@ -16,7 +16,7 @@ const request: DeploymentRequest = {
 	resource: {
 		type: "web",
 		image: "app:1",
-		ingress: { public: true, port: 8080 },
+		ingress: { network: "internet", auth: false, port: 8080 },
 		env: [{ name: "FOO", value: "bar" }],
 		command: ["node", "app.js"],
 		healthcheckUrl: "/ready",
@@ -194,7 +194,7 @@ test("uses default termination and skips omitted health checks", async () => {
 	const f = fixture();
 	await f.strategy.deploy({
 		...request,
-		resource: { type: "web", image: "app:1", ingress: { public: true, port: 8080 } },
+		resource: { type: "web", image: "app:1", ingress: { network: "internet", auth: false, port: 8080 } },
 	});
 	expect(f.calls.find((c) => c.action === "stop")?.args).toEqual(["demo", "old", 30]);
 	expect(f.calls.at(-1)?.args).toEqual([
@@ -256,7 +256,7 @@ test.each([false, undefined])("publishes private policy when public is %s", asyn
 	const f = fixture();
 	await f.strategy.deploy({
 		...request,
-		resource: { ...request.resource, ingress: { port: 8080, public: publicPolicy } },
+		resource: { ...request.resource, ingress: { port: 8080, network: "internet", auth: !publicPolicy } },
 	});
 	expect(f.calls.at(-1)?.args).toEqual(["app.demo", expect.objectContaining({ public: false })]);
 });

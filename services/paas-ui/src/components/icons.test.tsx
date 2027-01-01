@@ -105,7 +105,7 @@ test.each([true, false])(
 						health: "Healthy",
 						containers: [],
 						primaryUrl: "https://demo.example.test",
-						config: { ingress: { public: isPublic } },
+						config: { ingress: { network: "internet", auth: !isPublic } },
 					},
 				]}
 			/>,

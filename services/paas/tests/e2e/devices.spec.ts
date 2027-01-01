@@ -20,7 +20,12 @@ test("simple devices support web and worker access, supplementary groups and rep
 			version: 1,
 			metadata: { serviceId: "devices" },
 			resources: {
-				app: { ...settings, type: "web", ingress: { public: true, port: 8080 }, rolloutStrategy: "surge" },
+				app: {
+					...settings,
+					type: "web",
+					ingress: { network: "internet", auth: false, port: 8080 },
+					rolloutStrategy: "surge",
+				},
 				jobs: { ...settings, type: "worker", healthcheckPort: 8080 },
 			},
 		};

@@ -40,7 +40,6 @@ test("existing authentication clients use reloaded credentials, allowlist and si
 	const tokens = new JwtClient(f.config, () => 10_000);
 	const service = new AuthService(provider, tokens, f.config, () => "nonce", {
 		getAll: async () => ({}),
-		set: async () => {},
 	});
 	const old = tokens.issue({ userId: "Alice" }, "session");
 	expect(service.verifyAuthCookie(old)).toEqual({ userId: "Alice" });
@@ -94,7 +93,9 @@ test("existing reconciler and UI discover reloaded service sources and retry bou
 		content: JSON.stringify({
 			version: 1,
 			metadata: { serviceId: "demo" },
-			resources: { app: { type: "web", image: "app:1", ingress: { public: true, port: 80 } } },
+			resources: {
+				app: { type: "web", image: "app:1", ingress: { network: "internet", auth: false, port: 80 } },
+			},
 		}),
 	}));
 	const states = new Map<string, ReconciliationState>();

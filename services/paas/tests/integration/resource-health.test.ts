@@ -44,7 +44,7 @@ test("HTTP health polling pushes resource health over WebSocket with independent
 					app: {
 						type: "web",
 						image: "app:1",
-						ingress: { public: true, port: Number(new URL(endpoint.url).port) },
+						ingress: { network: "internet", auth: false, port: Number(new URL(endpoint.url).port) },
 						healthcheckUrl: "/ready",
 					},
 				},

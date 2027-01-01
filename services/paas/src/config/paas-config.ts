@@ -1,11 +1,12 @@
 import type {
 	JsonValue,
+	ParsedServiceDescriptor,
 	ServiceDescriptor,
 	UiConfigField,
 	UiConfigUpdate,
 	UiEditableConfig,
 } from "@homelab-paas/shared-contracts";
-import { parseDescriptor, uiPaasReleaseTracks } from "@homelab-paas/shared-contracts";
+import { ingressNetworkSchema, parseDescriptor, uiPaasReleaseTracks } from "@homelab-paas/shared-contracts";
 import { z } from "zod";
 
 import type { IChangeBus } from "../events/change-bus.ts";
@@ -26,7 +27,12 @@ const environmentFields: Record<string, string> = {
 	"tls.dns.credentials.apiToken": "DIGITALOCEAN_API_TOKEN",
 	"tls.acme.email": "ACME_EMAIL",
 };
-const secretFields = new Set(["auth.github.clientSecret", "auth.session.signingKey", "tls.dns.credentials.apiToken"]);
+const secretFields = new Set([
+	"auth.github.clientSecret",
+	"auth.session.signingKey",
+	"tls.dns.credentials.apiToken",
+	"tailscale.authKey",
+]);
 
 export interface IPaasConfig {
 	createLogRedactor(): ILogRedactor;
@@ -255,6 +261,7 @@ export class PaasConfig implements IPaasConfig {
 			current.auth?.github.clientSecret,
 			current.auth?.session.signingKey,
 			current.tls?.dns.credentials.apiToken,
+			current.tailscale?.authKey,
 			...Object.values(current.services).map((source) => source.accessToken),
 			...additionalSecrets,
 		]
@@ -265,7 +272,7 @@ export class PaasConfig implements IPaasConfig {
 
 	sanitize(value: unknown, additionalSecrets: string[] = []): JsonValue {
 		const visit = (entry: unknown, key = ""): JsonValue => {
-			if (/secret|password|token|signingkey|command|credentials/i.test(key)) return "[redacted]";
+			if (/secret|password|token|signingkey|authkey|command|credentials/i.test(key)) return "[redacted]";
 			if (typeof entry === "string") return this.redact(entry, additionalSecrets);
 			if (typeof entry === "number" || typeof entry === "boolean" || entry === null) return entry;
 			if (Array.isArray(entry)) return entry.map((value) => visit(value));
@@ -296,9 +303,12 @@ export class PaasConfig implements IPaasConfig {
 			this.current
 			&& (next.metadata.clusterId !== this.current.metadata.clusterId
 				|| JSON.stringify(next.ingress) !== JSON.stringify(this.current.ingress)
-				|| Boolean(next.auth) !== Boolean(this.current.auth))
+				|| Boolean(next.auth) !== Boolean(this.current.auth)
+				|| Boolean(next.tailscale) !== Boolean(this.current.tailscale))
 		)
-			throw new Error("Platform identity, ingress and auth/TLS mode changes require a control-plane restart");
+			throw new Error(
+				"Platform identity, ingress, auth/TLS and enrollment mode changes require a control-plane restart",
+			);
 	}
 
 	private parseDocument(raw: unknown): PlatformConfig {
@@ -352,9 +362,16 @@ export function decodeDescriptorYaml(
 	serviceId: string,
 	revision?: string,
 	baseDomain?: string,
-): ServiceDescriptor {
+	beforeExpansion?: (descriptor: ServiceDescriptor) => void,
+): ParsedServiceDescriptor {
+	let descriptor: ParsedServiceDescriptor;
 	try {
-		const descriptor = parseDescriptor(parseYaml(content, `${serviceId}.sd.yaml`), serviceId);
+		descriptor = parseDescriptor(parseYaml(content, `${serviceId}.sd.yaml`), serviceId);
+	} catch (cause) {
+		throw new Error("Invalid service descriptor: check service identity and resource configuration", { cause });
+	}
+	beforeExpansion?.(descriptor);
+	try {
 		for (const [resourceId, resource] of Object.entries(descriptor.resources)) {
 			if ("image" in resource) resource.image = resolveImageTag(resource.image, revision);
 			if (resource.type === "web" || resource.type === "worker") {
@@ -427,7 +444,15 @@ const config = z.strictObject({
 		baseDomain: z.string().regex(/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/),
 		httpPort: port.default(80),
 		httpsPort: port.optional(),
+		management: z.strictObject({ network: ingressNetworkSchema.default("internet") }).prefault({}),
 	}),
+	tailscale: z
+		.strictObject({
+			authKey: z
+				.string()
+				.refine((key) => key.trim().length > 0 && key.trim() !== "[redacted]" && !/\p{Cc}/u.test(key)),
+		})
+		.optional(),
 	auth: auth.optional(),
 	tls: tls.optional(),
 	git: z.strictObject({
@@ -439,10 +464,18 @@ const config = z.strictObject({
 });
 export function parseConfig(value: unknown): PlatformConfig {
 	const result = config.safeParse(value);
-	if (!result.success) throw new Error("Invalid platform configuration", { cause: result.error });
+	if (!result.success) {
+		if (result.error.issues.some((issue) => issue.path.at(0) === "tailscale"))
+			throw new Error("Invalid platform configuration: check Tailscale enrollment settings");
+		throw new Error("Invalid platform configuration", { cause: result.error });
+	}
 	const { data } = result;
 	if (Boolean(data.auth) !== Boolean(data.tls) || (!data.tls && data.ingress.httpsPort !== undefined))
 		throw new Error("Invalid platform configuration: auth and TLS must be configured together");
+	if (data.ingress.management.network === "tailscale") {
+		if (!data.tls) throw new Error("Invalid platform configuration: Tailscale management ingress requires TLS");
+		throw new Error("Invalid platform configuration: Tailscale management ingress is unsupported");
+	}
 	if (data.auth) {
 		data.ingress.httpsPort ??= 443;
 		if (data.ingress.httpPort === data.ingress.httpsPort || "auth" in data.services)

@@ -37,7 +37,7 @@ test("host ports publish TCP and UDP for web and worker, replace bindings and de
 			app: {
 				type: "web",
 				image: env.image,
-				ingress: { public: false, port: 8080 },
+				ingress: { network: "internet", auth: false, port: 8080 },
 				healthcheckUrl: "/health",
 				hostPorts: publish ? bindings(18080 + offset) : undefined,
 				termination: { timeoutSeconds: 2 },
@@ -80,8 +80,17 @@ test("host ports publish TCP and UDP for web and worker, replace bindings and de
 	};
 	await verify(18080, "v1");
 	await verify(18081, "v1");
-	// Direct publication reaches a private web resource without an Envoy session.
-	expect((await env.request(env.url("host-ports", "/version"))).status).toBe(302);
+	expect((await env.request(env.url("host-ports", "/version"))).status).toBe(200);
+	const protectedIngress = descriptor(0, "blocked");
+	const app = protectedIngress.resources["app"];
+	if (app?.type !== "web") throw new Error("Expected a web resource");
+	app.ingress.auth = true;
+	const blocked = await env.git.commit({ "host-ports.sd.yaml": stringifyYaml(protectedIngress) });
+	await waitFor("protected TCP port rejected", async () => {
+		const checkpoint = await env.checkpoint("host-ports");
+		return checkpoint?.desiredRevision === blocked && checkpoint.phase === "failed";
+	});
+	expect((await env.workloadIds("host-ports")).sort()).toEqual(original.sort());
 	const changed = await env.git.commit({ "host-ports.sd.yaml": stringifyYaml(descriptor(10, "v1")) });
 	await waitFor(
 		"binding replacement ready",

@@ -17,7 +17,7 @@ test("static bundles retain ingress policy, clean replacements and shared primar
 	descriptor.resources = {
 		app: { ...app, primary: false },
 		site: { type: "static", path: "/bundle", primary: true },
-		assets: { type: "static", path: "bundle", ingress: { public: true } },
+		assets: { type: "static", path: "bundle", ingress: { network: "internet", auth: false } },
 	};
 	const first = await env.git.commit({
 		"public.sd.yaml": stringifyYaml(descriptor),
@@ -27,6 +27,10 @@ test("static bundles retain ingress policy, clean replacements and shared primar
 	await waitFor("static bundle ready", async () => (await env.checkpoint("public"))?.activeRevision === first);
 	const cookie = `__Secure-paas_session=${env.session()}`;
 	const verifyIngress = async () => {
+		await waitFor(
+			"static primary alias requires a session",
+			async () => (await env.request(env.url("public"))).status === 302,
+		);
 		for (const host of ["site.public", "public"]) {
 			for (const session of ["", "__Secure-paas_session=invalid"])
 				expect((await env.request(env.url(host), session)).status).toBe(302);
@@ -84,14 +88,21 @@ test("static bundles retain ingress policy, clean replacements and shared primar
 	await writeFile(`${env.directory}/var/public/static/assets/stale`, "stale");
 	await rm(`${env.git.work}/bundle/old.js`);
 	descriptor.resources["site"] = { type: "static", path: "bundle" };
-	descriptor.resources["assets"] = { type: "static", path: "/bundle", ingress: { public: true }, primary: true };
+	descriptor.resources["assets"] = {
+		type: "static",
+		path: "/bundle",
+		ingress: { network: "internet", auth: false },
+		primary: true,
+	};
 	const second = await env.git.commit({
 		"public.sd.yaml": stringifyYaml(descriptor),
 		"bundle/index.html": "second static bundle",
 	});
 	await waitFor(
-		"static bundle replacement ready",
-		async () => (await env.checkpoint("public"))?.activeRevision === second,
+		"static bundle replacement serving on the primary alias",
+		async () =>
+			(await env.checkpoint("public"))?.activeRevision === second
+			&& (await (await env.request(env.url("public"))).text()) === "second static bundle",
 	);
 	expect(await (await env.request(env.url("public"))).text()).toBe("second static bundle");
 	expect((await env.request(env.url("site.public"))).status).toBe(302);

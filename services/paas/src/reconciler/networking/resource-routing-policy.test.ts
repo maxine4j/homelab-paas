@@ -38,7 +38,12 @@ test("projects explicit effective policies with private ingress and the control-
 	});
 	expect(
 		policy.webEndpoint(
-			{ ...web, ingress: { port: 80, public: true }, primary: true, healthcheckUrl: "/ready" },
+			{
+				...web,
+				ingress: { port: 80, network: "internet", auth: false },
+				primary: true,
+				healthcheckUrl: "/ready",
+			},
 			"10.0.0.3",
 		),
 	).toEqual({
@@ -48,6 +53,14 @@ test("projects explicit effective policies with private ingress and the control-
 		primary: true,
 		healthcheckPath: "/ready",
 	});
+});
+
+test.each([true, false])("endpoint projection refuses tailnet ingress with auth %s", (auth) => {
+	const ingress = { network: "tailscale" as const, auth };
+	expect(() => policy.webEndpoint({ ...web, ingress: { ...web.ingress, ...ingress } }, "10.0.0.2")).toThrow(
+		"Tailscale ingress is unsupported",
+	);
+	expect(() => policy.staticEndpoint({ ...site, ingress })).toThrow("Tailscale ingress is unsupported");
 });
 
 test("semantic equality normalizes absent primary, static and null healthcheck without depending on object order", () => {

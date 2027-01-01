@@ -13,7 +13,7 @@ test("manual pause blocks web and static ingress through Git refresh and restart
 	const app = descriptor.resources["app"];
 	if (!app || app.type !== "web") throw new Error("Expected web fixture");
 	app.primary = true;
-	descriptor.resources["site"] = { type: "static", path: "bundle", ingress: { public: true } };
+	descriptor.resources["site"] = { type: "static", path: "bundle", ingress: { network: "internet", auth: false } };
 	await mkdir(`${env.git.work}/bundle`, { recursive: true });
 	const first = await env.git.commit({
 		"public.sd.yaml": stringifyYaml(descriptor),

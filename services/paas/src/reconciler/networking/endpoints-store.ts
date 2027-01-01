@@ -10,6 +10,8 @@ export interface IEndpointsStore {
 	getAll(): Promise<Record<string, Endpoint>>;
 	/** Undefined withdraws one resource, or all routes when given a bare service identity. */
 	set(serviceId: string, endpoint: Endpoint | undefined): Promise<void>;
+	/** Atomically removes the selected resource endpoints, their primary markers and any unowned legacy alias. */
+	withdrawResources(serviceId: string, resourceIds: readonly string[]): Promise<void>;
 }
 
 export class EndpointsStore implements IEndpointsStore {
@@ -35,6 +37,37 @@ export class EndpointsStore implements IEndpointsStore {
 	async set(serviceId: string, endpoint: Endpoint | undefined): Promise<void> {
 		if (!routeId.safeParse(serviceId).success) throw new Error("Invalid reconciliation service identity");
 		const owner = serviceId.split(".").at(-1)!;
+		const service = serviceId.split(".").at(1);
+		if (service && !endpoint) return this.withdrawResources(service, [serviceId.split(".")[0]!]);
+		await this.updateService(owner, (routes) => {
+			if (!endpoint) return {};
+			if (service && endpoint.primary) {
+				delete routes[service];
+				for (const [key, value] of Object.entries(routes)) {
+					if (key.split(".").at(1) === service && value.primary) routes[key] = { ...value, primary: false };
+				}
+			}
+			routes[serviceId] = endpoint;
+			return routes;
+		});
+	}
+
+	async withdrawResources(serviceId: string, resourceIds: readonly string[]): Promise<void> {
+		if (!id.safeParse(serviceId).success || resourceIds.some((resourceId) => !id.safeParse(resourceId).success))
+			throw new Error("Invalid reconciliation service identity");
+		if (!resourceIds.length) return;
+		await this.updateService(serviceId, (routes) => {
+			// Legacy routes have no resource identity.
+			delete routes[serviceId];
+			for (const resourceId of resourceIds) delete routes[`${resourceId}.${serviceId}`];
+			return routes;
+		});
+	}
+
+	private async updateService(
+		owner: string,
+		update: (routes: Record<string, Endpoint>) => Record<string, Endpoint>,
+	): Promise<void> {
 		let routes: Record<string, Endpoint>;
 		try {
 			routes = await this.readService(owner);
@@ -42,26 +75,15 @@ export class EndpointsStore implements IEndpointsStore {
 			throw new Error("Cannot read reconciliation data; check platform state files and permissions", { cause });
 		}
 		const previous = JSON.stringify(routes);
-		const service = serviceId.split(".").at(1);
-		if (!service && !endpoint) routes = {};
-		// Legacy routes have no resource identity: any recreation may retire their destination.
-		if (service && !endpoint) delete routes[service];
-		if (service && endpoint?.primary) {
-			delete routes[service];
-			for (const [key, value] of Object.entries(routes)) {
-				if (key.split(".").at(1) === service && value.primary) routes[key] = { ...value, primary: false };
-			}
-		}
-		if (endpoint) routes[serviceId] = endpoint;
-		else delete routes[serviceId];
 		try {
-			const next = routesSchema.parse(routes);
+			const next = routesSchema.parse(update(routes));
 			if (JSON.stringify(next) === previous) return;
 			await this.store.set(`${owner}.routes`, next);
 		} catch (cause) {
 			throw new Error("Cannot write reconciliation data; check platform state directory permissions", { cause });
 		}
 	}
+
 	private async readService(service: string): Promise<Record<string, Endpoint>> {
 		if (!id.safeParse(service).success) throw new Error("Invalid route owner");
 		const value = await this.store.get(`${service}.routes`);

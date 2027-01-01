@@ -37,7 +37,7 @@ test("workload WebSockets authenticate private handshakes, preserve public polic
 							image: env.paasImage,
 							command: ["node", "--input-type=module", "-e", workload],
 							healthcheckUrl: "/health",
-							ingress: { port: 8080, public: serviceId === "public" },
+							ingress: { port: 8080, network: "internet", auth: serviceId !== "public" },
 							termination: { timeoutSeconds: 2 },
 						},
 					},

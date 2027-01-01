@@ -132,8 +132,14 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	const changes = new ChangeBus();
 	const config = new PaasConfig(new FileConfigStore(readFile, atomicWriteFile), process.env, changes);
 	await config.load();
-	const decodeDescriptor: DescriptorDecoder = (content, serviceId, revision) =>
-		decodeDescriptorYaml(content, serviceId, revision, config.getIngressConfig().baseDomain);
+	const decodeDescriptor: DescriptorDecoder = (content, serviceId, revision, baseDomain, beforeExpansion) =>
+		decodeDescriptorYaml(
+			content,
+			serviceId,
+			revision,
+			baseDomain ?? config.getIngressConfig().baseDomain,
+			beforeExpansion,
+		);
 	const storage = new InternalStorage("/var/homelab-paas", staticFiles);
 	await storage.initialize();
 	const discoveryTokenPath = `${STATE_DIRECTORY}/metrics-discovery.token`;
@@ -266,6 +272,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		new StaticResourceReconciler(routing, git, staticStore, networking),
 		new ServicePauseService(docker, networking),
 		new DashboardResourceReconciler(git, dashboards),
+		networking,
 	);
 	const scheduler = new ReconciliationScheduler(
 		config,

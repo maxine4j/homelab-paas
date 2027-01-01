@@ -39,7 +39,11 @@ test.each([false, true])(
 							type: "web",
 							primary: id === primary,
 							image: `${id}:local`,
-							ingress: { public: id === "app", port: Number(new URL(health.url).port) },
+							ingress: {
+								network: "internet",
+								auth: id !== "app",
+								port: Number(new URL(health.url).port),
+							},
 						},
 					] as const,
 			);

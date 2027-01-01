@@ -11,7 +11,8 @@ resources:
         metrics:
             port: 3000
         ingress:
-            public: false
+            network: internet
+            auth: true
             port: 3000
         volumes:
             - mountPath: /var/lib/grafana

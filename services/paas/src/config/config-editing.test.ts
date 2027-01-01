@@ -3,6 +3,7 @@ import { expect, test, vi } from "vitest";
 
 import { ChangeBus } from "../events/change-bus.ts";
 import { createTestPaasConfig, testConfigValue } from "../util/test/config.ts";
+import { captureLogs } from "../util/test/logs.ts";
 import { PaasConfig } from "./paas-config.ts";
 
 test("publishes validated configuration changes and avoids restarting live streams for unchanged reloads", async () => {
@@ -76,8 +77,8 @@ test("service token edits preserve redacted tokens, support replacement and remo
 	).rejects.toMatchObject({ kind: "invalid" });
 });
 
-const fixture = async (environment: Record<string, string> = {}) => {
-	let content = JSON.stringify(testConfigValue());
+const fixture = async (environment: Record<string, string> = {}, value = testConfigValue()) => {
+	let content = JSON.stringify(value);
 	const write = vi.fn(async (_path: string, data: string | Uint8Array) => {
 		content = String(data);
 	});
@@ -92,6 +93,60 @@ const fixture = async (environment: Record<string, string> = {}) => {
 		},
 	};
 };
+
+test("enrollment editing preserves omitted keys, replaces configured keys and rejects invalid edits and reloads", async () => {
+	const enabled = { ...testConfigValue(), tailscale: { authKey: "initial-enrollment-key" } };
+	const { config, disk, replace, write } = await fixture({ TAILSCALE_AUTH_KEY: "ignored-env-key" }, enabled);
+	const save = (path: string, value: JsonValue) =>
+		config.updateConfig({ revision: config.getEditableConfig().revision, changes: [{ path, value }] });
+	const snapshot = config.getEditableConfig();
+	expect(snapshot.fields).toContainEqual({
+		path: "tailscale.authKey",
+		kind: "secret",
+		configured: true,
+		managedByEnvironment: false,
+		readOnly: false,
+	});
+	expect(snapshot.config).toMatchObject({ tailscale: { authKey: "[redacted]" } });
+	await save("git.pollIntervalSeconds", 30);
+	expect(disk()).toContain(enabled.tailscale.authKey);
+	const accepted = await save("tailscale.authKey", "replaced-enrollment-key");
+	expect(disk()).toContain("replaced-enrollment-key");
+	expect(JSON.stringify(accepted)).not.toContain("replaced-enrollment-key");
+	expect(config.redact("key replaced-enrollment-key")).toBe("key [redacted]");
+	for (const value of ["", "  ", "failed-enrollment-key\n", "[redacted]", null])
+		await expect(save("tailscale.authKey", value)).rejects.toMatchObject({ kind: "invalid" });
+	await expect(save("ingress.management.network", "tailscale")).rejects.toMatchObject({ kind: "invalid" });
+	expect(write).toHaveBeenCalledTimes(2);
+	expect(config.getEditableConfig()).toEqual(accepted);
+
+	const logs = captureLogs();
+	try {
+		for (const candidate of [
+			JSON.stringify(testConfigValue()),
+			JSON.stringify({ ...enabled, ingress: { ...enabled.ingress, management: { network: "tailscale" } } }),
+			"tailscale:\n  authKey: [failed-enrollment-key\n",
+		]) {
+			replace(candidate);
+			await config.reload();
+			expect(config.getEditableConfig()).toEqual(accepted);
+		}
+	} finally {
+		logs.restore();
+	}
+	expect(logs.lines.join("")).not.toMatch(/(?:initial|replaced|failed)-enrollment-key/);
+	const disabled = await fixture();
+	await expect(
+		disabled.config.updateConfig({
+			revision: disabled.config.getEditableConfig().revision,
+			changes: [{ path: "tailscale.authKey", value: "new-enrollment-key" }],
+		}),
+	).rejects.toMatchObject({ kind: "invalid" });
+	const previous = disabled.config.getEditableConfig();
+	disabled.replace(JSON.stringify(enabled));
+	await disabled.config.reload();
+	expect(disabled.config.getEditableConfig()).toEqual(previous);
+});
 
 test("configuration owns redacted snapshots and replacement-only secret metadata", async () => {
 	const { config } = await fixture();

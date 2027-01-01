@@ -249,6 +249,13 @@ export class PaasUiService implements IPaasUiService, IPaasUiLogService {
 			]);
 			const resources = file?.descriptor.resources ?? {};
 			const primary = this.routing.primaryResource(resources);
+			const internetResources = new Set(
+				Object.entries(resources).flatMap(([id, resource]) =>
+					(resource.type === "web" || resource.type === "static") && resource.ingress?.network !== "tailscale"
+						? [id]
+						: [],
+				),
+			);
 			const secrets = this.secrets(file?.descriptor);
 			const metadata = includeRevisionMetadata
 				? await this.revisionMetadata(
@@ -291,13 +298,9 @@ export class PaasUiService implements IPaasUiService, IPaasUiLogService {
 									containers.filter((container) => container.resourceId === resourceId),
 								)
 							: "Unknown",
-					url:
-						resources[resourceId]?.type === "web" || resources[resourceId]?.type === "static"
-							? this.ingressUrl(`${resourceId}.${serviceId}`)
-							: undefined,
+					url: internetResources.has(resourceId) ? this.ingressUrl(`${resourceId}.${serviceId}`) : undefined,
 					primaryUrl:
-						(resources[resourceId]?.type === "web" || resources[resourceId]?.type === "static")
-						&& resourceId === primary
+						resourceId === primary && internetResources.has(resourceId)
 							? this.ingressUrl(serviceId)
 							: undefined,
 					type: resources[resourceId]?.type ?? "unknown",
@@ -330,7 +333,8 @@ export class PaasUiService implements IPaasUiService, IPaasUiLogService {
 					file?.descriptor.metadata.description === undefined
 						? undefined
 						: this.config.redact(file.descriptor.metadata.description, secrets),
-				primaryUrl: primary !== undefined ? this.ingressUrl(serviceId) : undefined,
+				primaryUrl:
+					primary !== undefined && internetResources.has(primary) ? this.ingressUrl(serviceId) : undefined,
 				desiredRevision: file?.revision ?? state?.desiredRevision,
 				activeRevision: state?.activeRevision,
 				failures: state?.failures,

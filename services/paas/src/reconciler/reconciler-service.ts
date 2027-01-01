@@ -14,6 +14,8 @@ import { createLogger } from "../util/logger.ts";
 import { DesiredInputError, type IDesiredInputs } from "./desired-inputs.ts";
 import { EnvironmentResolutionError } from "./environment-resolver.ts";
 import type { IEventDiagnostics } from "./event-diagnostics.ts";
+import type { IIngressWithdrawal } from "./networking/networking-service.ts";
+import { UnsupportedIngressNetwork } from "./networking/resource-routing-policy.ts";
 import type { IDashboardResourceReconciler } from "./resources/dashboard/types.ts";
 import type { IStaticResourceReconciler } from "./resources/static/static-reconciler.ts";
 import type { IWebResourceReconciler } from "./resources/web/web-reconciler.ts";
@@ -51,8 +53,8 @@ export class ServiceLifecycleError extends Error {
 }
 
 export interface ITargetedReconciler extends IServiceRedeployer {
-	/** Serialized fresh Docker observation using cached desired inputs; persisted backoff remains authoritative. */
-	reconcileOne(serviceId: string): Promise<void>;
+	/** Serialized reconciliation. A withdrawal discovered by refresh is processed immediately without deploying workloads. */
+	reconcileOne(serviceId: string, withdrawal?: DesiredInputError): Promise<void>;
 }
 
 export class RedeployError extends Error {
@@ -74,6 +76,7 @@ export class RedeployError extends Error {
 export class ReconcilerService implements IReconcilerService, ITargetedReconciler, IServiceLifecycle {
 	private readonly log = createLogger(ReconcilerService.name);
 	private pending: Promise<void> = Promise.resolve();
+	private readonly pendingWithdrawals = new Map<string, readonly string[]>();
 
 	constructor(
 		private readonly config: IPaasConfig,
@@ -89,6 +92,7 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 		private readonly staticResource?: IStaticResourceReconciler,
 		private readonly suspension?: IServicePauseService,
 		private readonly dashboards?: IDashboardResourceReconciler,
+		private readonly ingress?: IIngressWithdrawal,
 	) {}
 
 	reconcile(): Promise<void> {
@@ -106,12 +110,12 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 		return operation;
 	}
 
-	reconcileOne(serviceId: string): Promise<void> {
+	reconcileOne(serviceId: string, withdrawal?: DesiredInputError): Promise<void> {
 		const operation = this.pending.then(async () => {
 			const source = this.config.getServices()[serviceId];
 			if (!source || !Object.hasOwn(this.config.getServices(), serviceId)) return;
 			try {
-				await this.reconcileService(serviceId, source);
+				await this.reconcileService(serviceId, source, false, withdrawal);
 			} catch (error) {
 				await this.recordStateFailure(serviceId, error);
 				throw error;
@@ -209,7 +213,12 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 		}
 	}
 
-	private async reconcileService(serviceId: string, source: GitFileSource, force = false): Promise<void> {
+	private async reconcileService(
+		serviceId: string,
+		source: GitFileSource,
+		force = false,
+		withdrawal?: DesiredInputError,
+	): Promise<void> {
 		const started = this.now();
 		let previous: ReconciliationState | undefined;
 		try {
@@ -218,8 +227,9 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 			this.metrics?.reconciliation(serviceId, undefined, "failure", (this.now() - started) / 1000);
 			throw error;
 		}
-		if (!force && (previous?.retryAt ?? 0) > this.now()) return;
-		if (previous?.paused) {
+		const backingOff = !force && (previous?.retryAt ?? 0) > this.now();
+		if (backingOff && !withdrawal) return;
+		if (previous?.paused && !withdrawal) {
 			await this.enforcePause(serviceId, previous);
 			return;
 		}
@@ -232,7 +242,9 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 		let resourceContext: DashboardResource | WebResource | WorkerResource | StaticResource | undefined;
 		const secrets: string[] = [];
 		try {
+			if (withdrawal) throw withdrawal;
 			const desired = await this.inputs.read(serviceId);
+			await this.confirmWithdrawal(serviceId);
 			desiredRevision = desired.revision;
 			if (previous?.desiredRevision !== desiredRevision) deploymentStartedAt = undefined;
 			secrets.push(...desired.secrets);
@@ -337,6 +349,10 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 				);
 			outcome = "success";
 		} catch (failure) {
+			const network =
+				failure instanceof DesiredInputError && failure.cause instanceof UnsupportedIngressNetwork
+					? failure.cause
+					: undefined;
 			let error = failure;
 			if (failure instanceof DesiredInputError) {
 				message = serviceEventMessages[failure.stage];
@@ -344,6 +360,18 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 				if (previous?.desiredRevision !== desiredRevision) deploymentStartedAt = undefined;
 				resourceId = failure.resourceId;
 				error = failure.cause;
+			}
+			if (network) {
+				this.pendingWithdrawals.set(serviceId, [
+					...new Set([...(this.pendingWithdrawals.get(serviceId) ?? []), ...network.resourceIds]),
+				]);
+			}
+			if (failure instanceof DesiredInputError) {
+				try {
+					await this.confirmWithdrawal(serviceId);
+				} catch (cause) {
+					error = cause;
+				}
 			}
 			const retry = this.config.getReconciliationConfig();
 			const failures = Math.min(
@@ -391,6 +419,7 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 			await this.checkpoint(serviceId, {
 				desiredRevision,
 				activeRevision: previous?.activeRevision,
+				...(previous?.paused ? { paused: true } : {}),
 				phase:
 					(message === serviceEventMessages.web || message === serviceEventMessages.worker)
 					&& previous?.activeRevision !== desiredRevision
@@ -407,6 +436,14 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 		} finally {
 			this.metrics?.reconciliation(serviceId, desiredRevision, outcome, (this.now() - started) / 1000);
 		}
+	}
+
+	private async confirmWithdrawal(serviceId: string): Promise<void> {
+		const ids = this.pendingWithdrawals.get(serviceId);
+		if (!ids) return;
+		if (!this.ingress) throw new Error("Ingress withdrawal is unavailable");
+		await this.ingress.withdrawIngress(serviceId, ids);
+		this.pendingWithdrawals.delete(serviceId);
 	}
 
 	private async checkpoint(serviceId: string, next: ReconciliationState): Promise<void> {

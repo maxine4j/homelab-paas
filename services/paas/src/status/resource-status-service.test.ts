@@ -75,7 +75,7 @@ const fixture = () => {
 	const resource: WebResource = {
 		type: "web",
 		image: "app:1",
-		ingress: { port: 80, public: true },
+		ingress: { port: 80, network: "internet", auth: false },
 		env: [{ name: "TOKEN", secret: true }],
 	};
 	const specification = new ResourceSpecification();

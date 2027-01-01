@@ -5,8 +5,69 @@ import { parseDescriptor } from "./service-descriptor.ts";
 const descriptor = {
 	version: 1,
 	metadata: { serviceId: "test-service" },
-	resources: { app: { type: "web", image: "test-service:local", ingress: { public: true, port: 8080 } } },
+	resources: {
+		app: { type: "web", image: "test-service:local", ingress: { network: "internet", auth: false, port: 8080 } },
+	},
 };
+
+test.each(["web", "static"])("normalizes ingress defaults, explicit policies and legacy booleans for %s", (type) => {
+	const resource = type === "web" ? { type, image: "app:1" } : { type, path: "dist" };
+	const port = type === "web" ? { port: 3000 } : {};
+	const parse = (ingress: unknown) =>
+		parseDescriptor({ ...descriptor, resources: { app: { ...resource, ingress } } }, "test-service").resources[
+			"app"
+		];
+	expect(parse(port)).toMatchObject({ ingress: { ...port, network: "internet", auth: true } });
+	for (const auth of [true, false]) {
+		for (const network of ["internet", "tailscale"])
+			expect(parse({ ...port, network, auth })).toMatchObject({ ingress: { ...port, network, auth } });
+		expect(parse({ ...port, public: !auth })).toEqual(parse({ ...port, network: "internet", auth }));
+	}
+	for (const invalid of [
+		{ network: "lan" },
+		{ network: false },
+		{ auth: "false" },
+		{ auth: null },
+		{ public: "true" },
+		{ public: true, network: "internet" },
+		{ public: false, auth: true },
+		{ other: true },
+	])
+		expect(() => parse({ ...port, ...invalid })).toThrow("Invalid service descriptor");
+	if (type === "static") {
+		expect(parse(undefined)).toEqual(parse({}));
+		expect(() => parse({ port: 3000 })).toThrow("Invalid service descriptor");
+	} else {
+		for (const invalid of [undefined, {}, { port: 0 }, { port: 65536 }, { port: 1.5 }, { port: "3000" }])
+			expect(() => parse(invalid)).toThrow("Invalid service descriptor");
+	}
+});
+
+test("blocks direct TCP publication of protected ingress and retains UDP and separate SSH bindings", () => {
+	const tcp = { protocol: "tcp", bindAddress: "0.0.0.0", containerPort: 3000, hostPort: 2222 };
+	const parse = (policy: object, binding = tcp) =>
+		parseDescriptor(
+			{
+				...descriptor,
+				resources: {
+					app: { ...descriptor.resources.app, ingress: { port: 3000, ...policy }, hostPorts: [binding] },
+				},
+			},
+			"test-service",
+		);
+	for (const policy of [{}, { auth: true }, { public: false }, { network: "tailscale", auth: false }]) {
+		for (const bindAddress of ["0.0.0.0", "127.0.0.1", "::", "::1"])
+			expect(() => parse(policy, { ...tcp, bindAddress })).toThrow("Invalid service descriptor");
+		expect(parse(policy, { ...tcp, containerPort: 22 }).resources["app"]).toMatchObject({
+			hostPorts: [{ ...tcp, containerPort: 22 }],
+		});
+		expect(parse(policy, { ...tcp, protocol: "udp" }).resources["app"]).toMatchObject({
+			hostPorts: [{ ...tcp, protocol: "udp" }],
+		});
+	}
+	for (const policy of [{ auth: false }, { public: true }])
+		expect(parse(policy).resources["app"]).toMatchObject({ hostPorts: [tcp] });
+});
 
 const binding = { protocol: "tcp", containerPort: 8080, hostPort: 18080, bindAddress: "127.0.0.1" };
 
@@ -43,7 +104,7 @@ test("static resources need only a path and default to private ingress", () => {
 	expect(
 		parseDescriptor({ ...descriptor, resources: { site: { type: "static", path: "../dist" } } }, "test-service")
 			.resources["site"],
-	).toEqual({ type: "static", path: "../dist", ingress: { public: false } });
+	).toEqual({ type: "static", path: "../dist", ingress: { network: "internet", auth: true } });
 });
 
 test("web and static share one primary selection", () => {
@@ -364,7 +425,7 @@ test("accepts every resource type and its documented fields", () => {
 		limits: { cpus: 0.5, memoryMiB: 256 },
 	};
 	const resources = {
-		app: { ...workload, type: "web", ingress: { public: false, port: 3000 } },
+		app: { ...workload, type: "web", ingress: { network: "internet", auth: true, port: 3000 } },
 		worker: { ...workload, type: "worker", healthcheckPort: 8081 },
 		store: { type: "postgres", image: "postgres:17", limits: { cpus: 1, memoryMiB: 1024 } },
 		queue: { type: "rabbitmq", image: "rabbitmq:4", termination: { timeoutSeconds: 60 } },
@@ -383,7 +444,7 @@ test("allows services without web resources and defaults workloads and private i
 		},
 		"test-service",
 	);
-	expect(parsed.resources["app"]).toMatchObject({ ingress: { public: false } });
+	expect(parsed.resources["app"]).toMatchObject({ ingress: { network: "internet", auth: true } });
 	expect(parsed.resources["worker"]).toEqual({
 		type: "worker",
 		image: "worker:1",
