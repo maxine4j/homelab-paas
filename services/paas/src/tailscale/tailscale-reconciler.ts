@@ -44,6 +44,7 @@ export class TailscaleReconciler implements ITailscaleManagement {
 		private readonly sleep: ISleep,
 		private readonly clock: () => number,
 		private readonly forwardingChanged?: () => void,
+		private readonly dnsStatusChanged?: () => void,
 	) {}
 
 	getStatus(): UiTailscaleStatus {
@@ -123,6 +124,8 @@ export class TailscaleReconciler implements ITailscaleManagement {
 		this.recovery = undefined;
 		const previousReason = this.status.reason;
 		const previousForwarding = this.status.forwardingReady;
+		const previousState = this.status.state;
+		const previousAddresses = [...this.status.addresses].sort().join(",");
 		const observedAt = new Date(this.clock()).toISOString();
 		try {
 			if (!claim) {
@@ -166,6 +169,12 @@ export class TailscaleReconciler implements ITailscaleManagement {
 			};
 		}
 		if (previousForwarding !== this.status.forwardingReady) this.forwardingChanged?.();
+		if (
+			previousForwarding !== this.status.forwardingReady
+			|| previousState !== this.status.state
+			|| previousAddresses !== [...this.status.addresses].sort().join(",")
+		)
+			this.dnsStatusChanged?.();
 		if (this.status.state === "outage") {
 			if (previousReason !== this.status.reason)
 				this.log.warn(

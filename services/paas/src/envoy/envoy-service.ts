@@ -2,6 +2,7 @@ import { isIP } from "node:net";
 
 import type { IPaasConfig } from "../config/paas-config.ts";
 import { passkeyClientAddressHeader } from "../ingress/auth/types.ts";
+import { authHostname, resourceHostnames } from "../ingress/ingress-hostnames.ts";
 import { routeBinding, routeBindingHeader } from "../reconciler/networking/route-binding.ts";
 import type { Endpoint } from "../reconciler/networking/types.ts";
 import { authSocket, staticSocket } from "../store/internal-storage.ts";
@@ -235,10 +236,9 @@ export class EnvoyService implements IEnvoyService {
 
 	private resourceHost(id: string, endpoint: Endpoint) {
 		const cluster = workloadCluster(id, endpoint);
-		const host = virtualHost(id, `${id}.${this.config.getIngressConfig().baseDomain}`, cluster);
-		const serviceId = id.split(".").at(1);
-		if (serviceId && endpoint.primary) {
-			const alias = `${serviceId}.${this.config.getIngressConfig().baseDomain}`;
+		const [hostname, alias] = resourceHostnames(id, endpoint, this.config.getIngressConfig().baseDomain);
+		const host = virtualHost(id, hostname, cluster);
+		if (alias) {
 			host.domains.push(alias, `${alias}:*`);
 		}
 		return {
@@ -339,7 +339,7 @@ export class EnvoyService implements IEnvoyService {
 		const ingress = this.config.getIngressConfig();
 		const authHost = {
 			name: "auth",
-			domains: [`auth.${ingress.baseDomain}`, `auth.${ingress.baseDomain}:*`],
+			domains: [authHostname(ingress.baseDomain), `${authHostname(ingress.baseDomain)}:*`],
 			routes: [
 				{ path: "/oauth/github/login" },
 				{ path: "/auth/callback" },

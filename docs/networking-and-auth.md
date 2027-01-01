@@ -44,6 +44,46 @@ No authentication or authorization is enforced for internal communication. All w
 
 The control plane's private metrics and target discovery listener uses port 9090 and the `control-plane.paas.internal` service-network alias. It has no published host port or Envoy route. See the [metrics collection contract](../services/metrics/README.md#container-collection-and-resource-budget) for scraping and discovery authentication.
 
+### Tailscale ingress DNS
+
+Optional [DigitalOcean DNS automation](configuration.md#implemented-deployment-mvp) publishes exact 300-second A and AAAA records for confirmed protected web and static hostnames and their current primary aliases. Addresses come from the verified enrolled, forwarding-ready node. IP changes update existing records of the same type in place when possible. Management uses the public base domain and enabled authentication uses the public `auth.{baseDomain}` authority. Existing HTTPS ports, OAuth URLs, certificate coverage, and ACME DNS-01 TXT handling retain their own contracts.
+
+The DNS worker waits for the [ingress cutover barrier](#internet-to-tailscale-cutover) and listener and forwarding confirmation. It holds existing records during uncertain observations and retries provider failures independently of deployments. Confirmed pause, withdrawal, removal, or explicit disable restores adopted public records and removes platform-created private answers. When a hostname returns to internet ingress, the worker verifies the restored RRset or the public wildcard revealed by removal. A missing public fallback keeps the work pending. Keep credentials available until cleanup completes.
+
+DigitalOcean must host the selected zone. The worker checks the longest managed suffix, rejects unmanaged delegations and incomplete inventory, and writes only exact A, AAAA and CNAME records. Wildcards, delegation records and unrelated records remain under operator control. Existing exact owners of any type and implicit parent names created by descendants affect wildcard matching. Before enabling automation for a mixed service, provide public exact records or a per-service wildcard where adding a protected record would suppress inherited public answers. A service wildcard creates a parent name, so its primary alias may need its own public exact record. Check both address families and CNAME answers. [DigitalOcean Domains API](https://docs.digitalocean.com/reference/api/digitalocean/#tag/Domains), [RFC 4592](https://www.rfc-editor.org/rfc/rfc4592)
+
+#### Ownership and recovery
+
+Inspect sanitized `IngressDnsReconciler` logs for the hostname, zone, reason and required action. Keep exclusive operator coordination while inspecting and changing these names. DigitalOcean provides no compare-and-swap operation for record contents, so coordinate with any other DNS automation before submitting a request or changing a managed RRset.
+
+Write requests to host-local `/var/homelab-paas/_paas/ingress-dns-actions.yaml` with mode `0600`. Use a new ID for every request, a normalized zone and fully qualified hostname without a trailing dot, and the complete current exact A, AAAA and CNAME inventory. List provider IDs, normalized data and TTLs. Use an empty list for an empty exact inventory. The worker re-reads the provider and persists the outcome with ownership. A stale request requires a fresh inventory and a new ID.
+
+```yaml
+actions:
+    - id: demo-takeover-1
+      action: adopt
+      zone: example.net
+      name: demo.example.net
+      publicBaseline: true
+      expected:
+          - id: 123456
+            type: A
+            data: 192.0.2.10
+            ttl: 3600
+```
+
+- `adopt` grants ownership of the approved RRset at an eligible protected or already managed name. For an initial takeover, public records are saved for restoration. Set `publicBaseline: false` for records that should be replaced without becoming the public baseline. During recovery of an already managed name, adoption preserves its previously saved baseline by default. Set `publicBaseline: true` to explicitly replace the baseline with the approved public RRset.
+- `handoff` leaves the approved records in place and persists a hold. After the outcome is recorded, the operator can change the records independently.
+- `resume` clears a hold and rechecks ownership. Changed tuples and replacement IDs need explicit adoption before writes resume.
+
+Matching data alone never establishes ownership. Replacement IDs and manual tuple edits, including TTL edits, require operator resolution. If a create loses its receipt, wait for the provider request to settle, verify the exact inventory and explicitly adopt it. This also applies to an empty inventory when the create outcome could not be proved. Updates and deletes recover from durable before and after states. CNAME changes may need a journaled delete followed by a create.
+
+#### Verify DNS and access
+
+Protected names and node IPs published in a public zone are publicly visible. DNS rebinding filters can suppress tailnet addresses. Where appropriate, configure a narrowly scoped resolver exception or operator-managed split DNS. Positive answers can persist through their previous TTL, and cached negative answers can persist through the zone's negative TTL. [Tailscale DNS rebinding guidance](https://tailscale.com/docs/reference/faq/dns-rebinding)
+
+Check the exact RRsets in DigitalOcean, then use `dig @<authoritative-server> <hostname> A +norecurse` against the delegated nameserver. Repeat for AAAA and CNAME. Compare with the client's normal recursive resolver to spot stale caches or filtering. Test authorization separately over both listener paths by pinning the address with `curl --resolve <hostname>:<port>:<address> https://<hostname>:<port>/`, preserving TLS verification and SNI. A stale internet answer after protected cutover still reaches the internet listener, where the protected hostname is denied. After internet return, a cached tailnet answer still reaches the tailnet listener, where that hostname is no longer served. Access decisions remain with Envoy, ingress authorization and tailnet policy.
+
 ### Tailscale TCP forwarding
 
 The transport fixture uses the official `tailscale/tailscale:v1.94.2` container and the platform's `envoyproxy/envoy:v1.37.0` image on Linux Docker Engine 28.0.4. A second Tailscale client and an in-job Headscale 0.28.0 coordinator supply disposable identities and a permissive tailnet policy. This exercises Docker isolation independently of tailnet ACLs. Run the [focused fixture](../scripts/test-tailscale-forwarding.sh) with Bash, Python 3, OpenSSL and curl on a disposable Engine. It removes the fixture containers, networks, state and test certificate on exit. Platform enrollment and routing status are defined in the [configuration contract](configuration.md#management-ingress-and-tailscale-enrollment).

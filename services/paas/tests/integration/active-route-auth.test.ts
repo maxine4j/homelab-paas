@@ -365,6 +365,7 @@ test.skipIf(!envoyBinary)("active LDS binds HTTP and WebSocket authorization acr
 			expect([internet.statusCode, tailnet.statusCode]).toEqual([404, 200]);
 			internet.resume();
 			tailnet.resume();
+			expect((await check(true, "", host)).status).toBe(404);
 			expect(
 				(
 					await fetch(`http://127.0.0.1:${httpPort}/`, {
@@ -425,6 +426,17 @@ test.skipIf(!envoyBinary)("active LDS binds HTTP and WebSocket authorization acr
 				.end();
 		});
 		expect(wrongBinding).toBe(404);
+
+		await network.prepareIngress("demo", ["site"], false);
+		await network.routeTo("public.demo", { ...publicEndpoint, primary: true });
+		for (const host of ["demo.example.test", "public.demo.example.test"]) {
+			const cachedTailnet = await open(host, "/", true);
+			const currentInternet = await open(host, "/");
+			expect([403, 404]).toContain(cachedTailnet.statusCode);
+			expect(currentInternet.statusCode).toBe(200);
+			cachedTailnet.resume();
+			currentInternet.resume();
+		}
 
 		const secureIngress = config.getIngressConfig();
 		config.getIngressConfig = () => ({ ...secureIngress, httpsPort: undefined });

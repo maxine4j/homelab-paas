@@ -6,6 +6,7 @@ import type {
 	StaticResource,
 	WebResource,
 	WorkerResource,
+	IngressNetwork,
 } from "@homelab-paas/shared-contracts";
 
 import type { IPaasConfig } from "../config/paas-config.ts";
@@ -55,6 +56,7 @@ export class DesiredInputs implements IDesiredInputs {
 			serviceId: string,
 			tailnet: readonly string[],
 			tailnetAlias: boolean,
+			dnsPolicy: ReadonlyMap<string, IngressNetwork>,
 		) => Promise<void>,
 	) {}
 
@@ -121,7 +123,7 @@ export class DesiredInputs implements IDesiredInputs {
 			let desired = this.descriptors.get(serviceId);
 			if (desired?.identity !== identity) {
 				stage = "descriptor";
-				let rawPolicy: { tailnet: string[]; tailnetAlias: boolean } | undefined;
+				let rawPolicy: ReturnType<DesiredInputs["ingressPolicy"]> | undefined;
 				const decode = () =>
 					this.decode(
 						file.content,
@@ -129,7 +131,7 @@ export class DesiredInputs implements IDesiredInputs {
 						file.revision,
 						this.config.getIngressConfig().baseDomain,
 						(raw) => {
-							rawPolicy = this.ingressPolicy(raw);
+							rawPolicy = this.ingressPolicy(serviceId, raw);
 						},
 					);
 				let descriptor: ServiceDescriptor;
@@ -138,7 +140,12 @@ export class DesiredInputs implements IDesiredInputs {
 				} finally {
 					if (rawPolicy && this.prepareIngress) {
 						stage = "ingress";
-						await this.prepareIngress(serviceId, rawPolicy.tailnet, rawPolicy.tailnetAlias);
+						await this.prepareIngress(
+							serviceId,
+							rawPolicy.tailnet,
+							rawPolicy.tailnetAlias,
+							rawPolicy.names,
+						);
 						stage = "descriptor";
 					}
 				}
@@ -203,14 +210,18 @@ export class DesiredInputs implements IDesiredInputs {
 		}
 	}
 
-	private ingressPolicy(descriptor: ServiceDescriptor) {
+	private ingressPolicy(serviceId: string, descriptor: ServiceDescriptor) {
 		const primary = this.routing.primaryResource(descriptor.resources);
-		const tailnet = Object.entries(descriptor.resources).flatMap(([id, resource]) =>
-			(resource.type === "web" || resource.type === "static") && resource.ingress?.network === "tailscale"
-				? [id]
-				: [],
-		);
-		return { tailnet, tailnetAlias: primary !== undefined && tailnet.includes(primary) };
+		const tailnet: string[] = [];
+		const names = new Map<string, IngressNetwork>();
+		for (const [id, resource] of Object.entries(descriptor.resources)) {
+			if (resource.type !== "web" && resource.type !== "static") continue;
+			const network = resource.ingress?.network ?? "internet";
+			names.set(`${id}.${serviceId}`, network);
+			if (id === primary) names.set(serviceId, network);
+			if (network === "tailscale") tailnet.push(id);
+		}
+		return { tailnet, tailnetAlias: primary !== undefined && tailnet.includes(primary), names };
 	}
 
 	private resources(
@@ -237,7 +248,7 @@ export class DesiredInputs implements IDesiredInputs {
 			this.config.getServices()[serviceId],
 			this.config.getIngressConfig(),
 			this.config.getAuthConfig(),
-			this.config.getTlsConfig(),
+			Boolean(this.config.getTlsConfig()),
 		]);
 	}
 

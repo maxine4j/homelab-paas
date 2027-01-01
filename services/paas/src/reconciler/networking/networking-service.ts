@@ -1,7 +1,7 @@
 import type { IEnvoyService } from "../../envoy/envoy-service.ts";
 import type { IEndpointsStore } from "./endpoints-store.ts";
 import { routeBinding } from "./route-binding.ts";
-import type { Endpoint, RoutingSnapshot } from "./types.ts";
+import type { ConfirmedIngressRoutes, Endpoint, RoutingSnapshot } from "./types.ts";
 
 export interface IRouteCleanup {
 	/** Serialized removal of unconfigured service routes, followed by Envoy acceptance. */
@@ -56,12 +56,29 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 	private gatewayConfirmed = true;
 	private gatewayReady = false;
 	private confirmedTailnet: Record<string, Endpoint> = {};
+	private confirmedRoutes: Record<string, Endpoint> | undefined;
+	private dnsRevision = 0;
+	private settledDnsRevision = -1;
+	private readonly dnsPolicies = new Map<string, ReadonlyMap<string, Endpoint["network"]>>();
 	private readonly ingressPolicies = new Map<string, { resourceIds: readonly string[]; tailnetAlias: boolean }>();
 
 	constructor(
 		private readonly endpoints: IEndpointsStore,
 		private readonly envoy: IEnvoyService,
+		private readonly ingressChanged?: () => void,
 	) {}
+
+	getConfirmedDnsRoutes(): ConfirmedIngressRoutes | undefined {
+		const revision = this.dnsRevision;
+		const isCurrent = () => revision === this.dnsRevision && revision === this.settledDnsRevision;
+		if (!this.confirmedRoutes || !isCurrent()) return undefined;
+		return {
+			routes: structuredClone(this.confirmedRoutes),
+			expected: new Map(this.dnsPolicies),
+			gatewayReady: this.gatewayReady,
+			isCurrent,
+		};
+	}
 
 	isGatewayReady(): boolean {
 		return this.gatewayReady;
@@ -85,8 +102,9 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 	}
 
 	setGatewayAddress(address: string | undefined, probe?: () => Promise<boolean>): Promise<void> {
+		let changed = false;
 		const operation = this.pending.then(async () => {
-			const changed = !this.gatewayConfirmed || this.appliedGatewayAddress !== address;
+			changed = !this.gatewayConfirmed || this.appliedGatewayAddress !== address;
 			this.gatewayAddress = address;
 			this.gatewayConfirmed = false;
 			try {
@@ -97,6 +115,7 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 				}
 				const ready = Boolean(address && probe && (await probe()));
 				if (ready !== this.gatewayReady) {
+					changed = true;
 					this.gatewayReady = ready;
 					await this.publish(await this.endpoints.getAll(), true);
 				}
@@ -108,22 +127,28 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 			this.appliedGatewayAddress = address;
 			this.gatewayConfirmed = true;
 		});
-		this.pending = operation.catch(() => {});
+		this.track(operation, () => changed);
 		return operation;
 	}
 
-	prepareIngress(serviceId: string, resourceIds: readonly string[], tailnetAlias: boolean): Promise<void> {
+	prepareIngress(
+		serviceId: string,
+		resourceIds: readonly string[],
+		tailnetAlias: boolean,
+		dnsPolicy?: ReadonlyMap<string, Endpoint["network"]>,
+	): Promise<void> {
 		this.generation++;
 		const operation = this.pending.then(async () => {
 			this.ingressPolicies.set(serviceId, { resourceIds, tailnetAlias });
 			try {
 				await this.endpoints.beginCutover(serviceId, resourceIds, tailnetAlias);
 				await this.finishCutovers(await this.endpoints.getAll());
+				if (dnsPolicy) this.dnsPolicies.set(serviceId, dnsPolicy);
 			} catch (cause) {
 				throw new IngressCutoverError({ cause });
 			}
 		});
-		this.pending = operation.catch(() => {});
+		this.track(operation);
 		return operation;
 	}
 
@@ -145,7 +170,7 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 				throw new NetworkingError({ cause });
 			}
 		});
-		this.pending = operation.catch(() => {});
+		this.track(operation);
 		return operation;
 	}
 
@@ -179,7 +204,7 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 				throw new NetworkingError({ cause });
 			}
 		});
-		this.pending = operation.catch(() => {});
+		this.track(operation);
 		return operation;
 	}
 
@@ -195,6 +220,9 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 					const service = route.split(".").at(-1)!;
 					if (!isConfigured(service)) await this.endpoints.set(route, undefined);
 				}
+				for (const service of this.dnsPolicies.keys()) {
+					if (!isConfigured(service)) this.dnsPolicies.delete(service);
+				}
 				const routes = await this.endpoints.getAll();
 				await this.publish(routes);
 				return { routes, generation };
@@ -202,10 +230,7 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 				throw new NetworkingError({ cause });
 			}
 		});
-		this.pending = operation.then(
-			() => {},
-			() => {},
-		);
+		this.track(operation);
 		return operation;
 	}
 
@@ -223,9 +248,23 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 				throw new NetworkingError({ cause });
 			}
 		});
-		this.pending = operation.catch(() => {});
+		this.track(operation);
 		return operation;
 	}
+
+	private track(operation: Promise<unknown>, notify: () => boolean = () => true): void {
+		const revision = ++this.dnsRevision;
+		this.pending = operation.then(
+			() => {
+				this.settledDnsRevision = revision;
+				if (notify()) this.ingressChanged?.();
+			},
+			() => {
+				this.confirmedRoutes = undefined;
+			},
+		);
+	}
+
 	private async finishCutovers(routes: Record<string, Endpoint>): Promise<boolean> {
 		const services = await this.endpoints.pendingCutovers();
 		if (!services.length) return false;
@@ -248,6 +287,7 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 		this.confirmedTailnet = this.gatewayReady
 			? Object.fromEntries(Object.entries(routes).filter(([, endpoint]) => endpoint.network === "tailscale"))
 			: {};
+		this.confirmedRoutes = structuredClone(routes);
 	}
 
 	private async ensureTailnetCutover(id: string, endpoint: Endpoint): Promise<void> {

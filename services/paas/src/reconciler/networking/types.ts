@@ -15,3 +15,10 @@ export interface RoutingSnapshot {
 	routes: Record<string, Endpoint>;
 	generation: number;
 }
+
+export interface ConfirmedIngressRoutes {
+	routes: Record<string, Endpoint>;
+	expected: ReadonlyMap<string, ReadonlyMap<string, IngressNetwork>>;
+	gatewayReady: boolean;
+	isCurrent(): boolean;
+}

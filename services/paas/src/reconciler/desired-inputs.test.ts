@@ -114,7 +114,16 @@ test("passes validated raw tailnet and primary policy to withdrawal before expan
 		}),
 	});
 	await expect(f.inputs.read("demo")).rejects.toMatchObject({ stage: "descriptor" });
-	expect(f.prepareIngress).toHaveBeenCalledWith("demo", ["site"], true);
+	expect(f.prepareIngress).toHaveBeenCalledWith(
+		"demo",
+		["site"],
+		true,
+		new Map([
+			["app.demo", "internet"],
+			["site.demo", "tailscale"],
+			["demo", "tailscale"],
+		]),
+	);
 	expect(f.resolve).not.toHaveBeenCalled();
 });
 

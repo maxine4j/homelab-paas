@@ -441,6 +441,7 @@ const tls = z.strictObject({
 	acme: z.strictObject({ email: z.email() }),
 	dns: z.strictObject({
 		provider: z.literal("digitalocean"),
+		reconcileTailscale: z.boolean().default(false),
 		credentials: z.strictObject({ apiToken: z.string().min(1) }),
 	}),
 });

@@ -50,7 +50,7 @@ export const testConfigValue = ({ ingress, ...overrides }: TestConfigOverrides =
 		},
 		tls: {
 			acme: { email: "admin@example.com" },
-			dns: { provider: "digitalocean", credentials: { apiToken: "token" } },
+			dns: { provider: "digitalocean", credentials: { apiToken: "token" }, reconcileTailscale: false },
 		},
 		git: { pollIntervalSeconds: 5, operationTimeoutSeconds: 60 },
 		reconciliation: { retryBackoffSeconds: 1, maxRetryBackoffSeconds: 4 },

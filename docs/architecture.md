@@ -48,21 +48,23 @@ The platform reads its configuration from:
 
 Host paths:
 
-| Path                                                                   | Purpose                                                     |
-| ---------------------------------------------------------------------- | ----------------------------------------------------------- |
-| `/etc/homelab-paas/config.yaml`                                        | Platform configuration and credentials                      |
-| `/etc/homelab-paas/env/{serviceId}.env`                                | User-managed service secrets                                |
-| `/etc/homelab-paas/grafana/{serviceId}/`                               | Generated Grafana dashboard files and publication manifests |
-| `/var/homelab-paas/{serviceId}/resources/{resourceId}/`                | Platform-managed resource storage                           |
-| `/var/homelab-paas/{serviceId}/volumes/`                               | Named and resource-scoped application volume storage        |
-| `/var/homelab-paas/{serviceId}/resources/{resourceId}/credentials.env` | Platform-generated resource credentials                     |
-| `/var/homelab-paas/{serviceId}/{state,events,health,routes}.yaml`      | Service-owned control-plane state                           |
-| `/var/homelab-paas/_paas/git/{repositoryHash}/repo.git/`               | Shared bare Git repository                                  |
-| `/var/homelab-paas/_paas/auth/passkeys.sqlite`                         | Persistent passkey credentials and WebAuthn user handles    |
-| `/var/homelab-paas/_paas/`                                             | Shared platform data                                        |
-| `/var/homelab-paas/_paas/envoy/`                                       | Generated Envoy bootstrap, discovery and TLS files          |
-| `/var/homelab-paas/_paas/envoy/ingress.pem`                            | TLS certificate chain and private key                       |
-| `/var/homelab-paas/{serviceId}/static/{resourceId}/`                   | Published static bundle files                               |
+| Path                                                                   | Purpose                                                             |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `/etc/homelab-paas/config.yaml`                                        | Platform configuration and credentials                              |
+| `/etc/homelab-paas/env/{serviceId}.env`                                | User-managed service secrets                                        |
+| `/etc/homelab-paas/grafana/{serviceId}/`                               | Generated Grafana dashboard files and publication manifests         |
+| `/var/homelab-paas/{serviceId}/resources/{resourceId}/`                | Platform-managed resource storage                                   |
+| `/var/homelab-paas/{serviceId}/volumes/`                               | Named and resource-scoped application volume storage                |
+| `/var/homelab-paas/{serviceId}/resources/{resourceId}/credentials.env` | Platform-generated resource credentials                             |
+| `/var/homelab-paas/{serviceId}/{state,events,health,routes}.yaml`      | Service-owned control-plane state                                   |
+| `/var/homelab-paas/_paas/git/{repositoryHash}/repo.git/`               | Shared bare Git repository                                          |
+| `/var/homelab-paas/_paas/auth/passkeys.sqlite`                         | Persistent passkey credentials and WebAuthn user handles            |
+| `/var/homelab-paas/_paas/ingress-dns.yaml`                             | Retained ingress DNS ownership, pending changes and action outcomes |
+| `/var/homelab-paas/_paas/ingress-dns-actions.yaml`                     | Host-local operator requests for ingress DNS ownership              |
+| `/var/homelab-paas/_paas/`                                             | Shared platform data                                                |
+| `/var/homelab-paas/_paas/envoy/`                                       | Generated Envoy bootstrap, discovery and TLS files                  |
+| `/var/homelab-paas/_paas/envoy/ingress.pem`                            | TLS certificate chain and private key                               |
+| `/var/homelab-paas/{serviceId}/static/{resourceId}/`                   | Published static bundle files                                       |
 
 The control-plane container mounts the Docker socket and the required configuration and state directories. Paths supplied to Docker for bind mounts refer to the **host filesystem**.
 
@@ -71,6 +73,8 @@ Service-owned checkpoints, events, sampled health and desired routes live in `{s
 Application volumes support generated resource-scoped storage, service-scoped named storage, and explicit absolute Docker host paths. See [configuration](configuration.md#volumes-and-resource-limits) for path resolution, mount semantics and operator responsibilities.
 
 Configuration and credential files must have restricted permissions. Secrets must not appear in status responses. Operator logs retain full failure diagnostics under the [backend logging contract](development.md#backend-logging).
+
+Both ingress DNS files survive service removal. Keep the atomic mode-`0600` ownership file with the platform state. Use the [ingress DNS runbook](networking-and-auth.md#tailscale-ingress-dns) to manage ownership through the actions file.
 
 ### Tailscale gateway state
 

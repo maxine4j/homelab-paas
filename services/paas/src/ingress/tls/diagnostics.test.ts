@@ -83,7 +83,7 @@ test.each(["create", "remove"])("DNS challenge %s preserves network failures", a
 			ingress: { ...testConfig().getIngressConfig(), baseDomain: "example.com" },
 			tls: {
 				...testConfig().getTlsConfig()!,
-				dns: { provider: "digitalocean", credentials: { apiToken: "token" } },
+				dns: { provider: "digitalocean", credentials: { apiToken: "token" }, reconcileTailscale: false },
 			},
 		}),
 		async () => {
@@ -103,7 +103,7 @@ test.each([401, 403, 429, 500])("DNS diagnostics retain HTTP status %s", async (
 			ingress: { ...testConfig().getIngressConfig(), baseDomain: "example.com" },
 			tls: {
 				...testConfig().getTlsConfig()!,
-				dns: { provider: "digitalocean", credentials: { apiToken: "token" } },
+				dns: { provider: "digitalocean", credentials: { apiToken: "token" }, reconcileTailscale: false },
 			},
 		}),
 		async () => new Response("provider failure details", { status }),

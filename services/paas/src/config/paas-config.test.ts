@@ -493,7 +493,7 @@ test("session and TLS environment values override YAML before validation", async
 	expect(loaded.auth?.session.signingKey).toBe("s".repeat(32));
 	expect(loaded.tls).toEqual({
 		acme: { email: "local@example.test" },
-		dns: { provider: "digitalocean", credentials: { apiToken: "local-token" } },
+		dns: { provider: "digitalocean", credentials: { apiToken: "local-token" }, reconcileTailscale: false },
 	});
 });
 

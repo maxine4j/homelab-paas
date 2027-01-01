@@ -59,6 +59,11 @@ import { PasskeyLoginRateLimit } from "./ingress/auth/passkey-login-rate-limit.t
 import { PasskeyRegistration } from "./ingress/auth/passkey-registration.ts";
 import { PasskeyStore } from "./ingress/auth/passkey-store.ts";
 import { PasskeyWebAuthn } from "./ingress/auth/passkey-webauthn.ts";
+import { DigitalOceanIngressDnsClient } from "./ingress/dns/digitalocean-ingress-dns-client.ts";
+import { IngressDnsPolicy } from "./ingress/dns/ingress-dns-policy.ts";
+import { IngressDnsReconciler } from "./ingress/dns/ingress-dns-reconciler.ts";
+import { IngressDnsSnapshotReader } from "./ingress/dns/ingress-dns-snapshot-reader.ts";
+import { IngressDnsStore } from "./ingress/dns/ingress-dns-store.ts";
 import { AcmeAccountStore } from "./ingress/tls/acme-account-store.ts";
 import { AcmeClient } from "./ingress/tls/acme-client.ts";
 import { TlsCertProvisionService } from "./ingress/tls/cert-provision-service.ts";
@@ -222,7 +227,11 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		config,
 	);
 	await envoy.bootstrap();
-	const networking = new NetworkingService(endpoints, envoy);
+	let gatewayStarted = false;
+	const dnsHint = () => {
+		if (gatewayStarted) ingressDns.trigger();
+	};
+	const networking = new NetworkingService(endpoints, envoy, dnsHint);
 	const gatewayDocker = new TailscaleDocker(
 		dockerClient,
 		hostPaths,
@@ -240,15 +249,42 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		nanoid,
 		sleep,
 	);
-	const tailscale = new TailscaleReconciler(config, gatewayDocker, enrollment, networking, sleep, Date.now, () =>
-		networking.tailnetServices().forEach((serviceId) => scheduler.invalidate(serviceId)),
+	const tailscale = new TailscaleReconciler(
+		config,
+		gatewayDocker,
+		enrollment,
+		networking,
+		sleep,
+		Date.now,
+		() => networking.tailnetServices().forEach((serviceId) => scheduler.invalidate(serviceId)),
+		dnsHint,
 	);
-	let gatewayStarted = false;
+	const ingressDnsSnapshot = new IngressDnsSnapshotReader(
+		config,
+		new IngressDnsPolicy(),
+		() => networking.getConfirmedDnsRoutes(),
+		() => endpoints.getAll(),
+		async (serviceId) => (await store.read(serviceId))?.paused === true,
+		() => config.getTailscaleClaim() !== undefined,
+		() => tailscale.getStatus(),
+	);
+	const ingressDns = new IngressDnsReconciler(
+		new DigitalOceanIngressDnsClient(() => config.getTlsConfig()?.dns.credentials.apiToken, fetch, Date.now),
+		new IngressDnsStore(STATE_DIRECTORY, readFile, secureWrite),
+		() => ingressDnsSnapshot.read(),
+		() => config.getReconciliationConfig(),
+		sleep,
+		(work) => withLogContext({ task: "ingress-dns", taskId: nanoid() }, work),
+	);
+	lifecycle.registerShutdownHandler(() => ingressDns.stop());
 	const gatewayHint = () => {
 		if (gatewayStarted) tailscale.trigger();
 	};
 	const unsubscribeGateway = changes.subscribe((change) => {
-		if (change.desiredInputs) gatewayHint();
+		if (change.desiredInputs) {
+			gatewayHint();
+			dnsHint();
+		}
 	});
 	lifecycle.registerShutdownHandler(async () => {
 		unsubscribeGateway();
@@ -293,7 +329,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		git,
 		decodeDescriptor,
 		environment,
-		(serviceId, resources, alias) => networking.prepareIngress(serviceId, resources, alias),
+		(serviceId, resources, alias, names) => networking.prepareIngress(serviceId, resources, alias, names),
 	);
 	const reconciler = new ReconcilerService(
 		config,
@@ -635,6 +671,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	await scheduler.start();
 	gatewayStarted = true;
 	gatewayHint();
+	dnsHint();
 	let initialAuditCompleted = true;
 	const runners = [
 		new PeriodicTaskRunner({
@@ -669,6 +706,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 						return;
 					}
 					await audit.run();
+					dnsHint();
 				},
 			},
 			pause,
