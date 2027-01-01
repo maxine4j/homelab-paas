@@ -370,17 +370,117 @@ button:has(> .lucide) {
 }
 .service-sources-editor {
 	display: grid;
-	gap: 16px;
+	gap: 1rem;
 }
-.service-sources-editor > p {
+.service-sources-heading,
+.service-source-title {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.75rem;
+}
+.service-sources-empty,
+.service-source-title h3,
+.service-source-card dl,
+.service-source-card dd {
 	margin: 0;
 }
-.service-sources-editor > button {
-	justify-self: start;
+.service-sources-empty,
+.service-source-card dt {
+	color: #a6b2c2;
+}
+.service-source-list {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+	gap: 0.85rem;
+	list-style: none;
+	padding: 0;
+	margin: 0;
+}
+.service-source-card {
+	min-width: 0;
+	padding: 1rem;
+	border: 1px solid #364050;
+	border-radius: 10px;
+	background: #131820;
+	overflow-wrap: anywhere;
+}
+.service-source-title h3 {
+	font-size: 1.05rem;
+}
+.service-source-card dl {
+	display: grid;
+	gap: 0.75rem;
+	margin-top: 0.8rem;
+	padding-top: 0.8rem;
+	border-top: 1px solid #282e38;
+}
+.service-source-card dt {
+	display: flex;
+	align-items: center;
+	gap: 0.4rem;
+	margin-bottom: 0.25rem;
+	font-size: 0.82rem;
+}
+.service-source-card dd {
+	font-size: 0.9rem;
+}
+.service-source-dialog {
+	box-sizing: border-box;
+	width: min(36rem, calc(100% - 2rem));
+	max-height: calc(100dvh - 2rem);
+	padding: clamp(1rem, 4vw, 1.5rem);
+	color: inherit;
+	background: #131820;
+	border: 1px solid #364050;
+	border-radius: 12px;
+	box-shadow: 0 20px 65px #0008;
+}
+.service-source-dialog::backdrop {
+	background: #080b12b8;
+}
+.service-source-dialog h2 {
+	margin: 0 0 1.25rem;
+	overflow-wrap: anywhere;
+}
+.service-source-dialog fieldset {
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+.service-source-fields {
+	display: grid;
+	gap: 1rem;
+}
+.service-source-fields input {
+	box-sizing: border-box;
+	width: 100%;
+}
+.service-source-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 0.65rem;
+	margin-top: 1.25rem;
+	padding-top: 1rem;
+	border-top: 1px solid #282e38;
+}
+.service-source-save {
+	color: #101827;
+	background: #b6ccff;
+	border-color: #b6ccff;
+	font-weight: 650;
+}
+.service-source-save:hover {
+	background: #d3e0ff;
+}
+.service-source-error,
+.remove-service {
+	color: #f1afb5;
 }
 .remove-service {
-	margin-top: 16px;
-	color: #f1afb5;
+	margin-right: auto;
 }
 .config-field {
 	display: flex;

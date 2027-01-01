@@ -79,15 +79,19 @@ test("the editor preserves failed drafts and requires a reload after another edi
 	await expect(otherTimeout).toHaveValue("13");
 	await other.getByRole("button", { name: "Reload configuration" }).click();
 	await expect(otherTimeout).toHaveValue("11");
-	const repository = other
-		.getByRole("group", { name: "second", exact: true })
-		.getByLabel("Repository", { exact: true });
+	await other.getByRole("button", { name: "Edit second", exact: true }).click();
+	const editor = other.getByRole("dialog", { name: "Edit second" });
+	const repository = editor.getByLabel("Repository", { exact: true });
 	await repository.fill("   ");
-	await other.getByRole("button", { name: "Save configuration" }).click();
-	await expect(other.getByRole("alert")).toContainText("Repository is required for second");
+	await editor.getByRole("button", { name: "Save service" }).click();
+	await expect(editor.getByRole("alert")).toContainText("Repository is required for second");
 	await expect(repository).toHaveValue("   ");
-	await other.getByRole("button", { name: "Reload configuration" }).click();
+	await other.keyboard.press("Escape");
+	await expect(editor).toBeHidden();
+	await expect(other.getByRole("button", { name: "Edit second", exact: true })).toBeFocused();
+	await other.getByRole("button", { name: "Edit second", exact: true }).click();
 	await expect(repository).toHaveValue(env.config.services["second"]!.remote);
+	await editor.getByRole("button", { name: "Cancel" }).click();
 	const retryBackoff = other
 		.getByRole("region", { name: "reconciliation", exact: true })
 		.getByLabel("retryBackoffSeconds", { exact: true });

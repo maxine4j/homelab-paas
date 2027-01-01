@@ -24,15 +24,36 @@ export const ConfigEditor = ({ snapshot }: { snapshot: UiEditableConfig }) => {
 		field.kind === "secret"
 			? ""
 			: field.kind === "json"
-				? JSON.stringify(field.path === "services" ? readServiceSources(field.value) : field.value)
+				? JSON.stringify(field.value)
 				: field.kind === "list" && Array.isArray(field.value)
 					? field.value.join("\n")
 					: String(field.value ?? "");
+	const persist = async (revision: string, changes: { path: string; value: JsonValue }[]) => {
+		const abort = new AbortController();
+		controller.current = abort;
+		setSaving(true);
+		try {
+			const saved = await saveConfig({ revision, changes }, abort.signal);
+			if (abort.signal.aborted) return false;
+			setBase(saved);
+			return true;
+		} catch (failure) {
+			if (abort.signal.aborted) return false;
+			throw failure;
+		} finally {
+			if (!abort.signal.aborted) setSaving(false);
+		}
+	};
+	const saveServices = async (rows: ServiceSourceDraft[], revision: string) => {
+		setMessage("");
+		setError("");
+		const saved = await persist(revision, [{ path: "services", value: saveServiceSources(rows) }]);
+		if (saved) setMessage("Configuration saved");
+		return saved;
+	};
 	const save = async () => {
 		setError("");
 		setMessage("");
-		const abort = new AbortController();
-		controller.current = abort;
 		try {
 			const changes = base.fields
 				.filter(
@@ -50,29 +71,19 @@ export const ConfigEditor = ({ snapshot }: { snapshot: UiEditableConfig }) => {
 							.split("\n")
 							.map((line) => line.trim())
 							.filter(Boolean);
-					if (field.kind === "json") {
-						value =
-							field.path === "services"
-								? saveServiceSources(JSON.parse(text) as ServiceSourceDraft[])
-								: JSON.parse(text);
-					}
+					if (field.kind === "json") value = JSON.parse(text);
 					return { path: field.path, value };
 				});
 			if (!changes.length) {
 				setDrafts({});
 				return;
 			}
-			setSaving(true);
-			const saved = await saveConfig({ revision: base.revision, changes }, abort.signal);
-			if (abort.signal.aborted) return;
-			setBase(saved);
-			setDrafts({});
-			setMessage("Configuration saved");
+			if (await persist(base.revision, changes)) {
+				setDrafts({});
+				setMessage("Configuration saved");
+			}
 		} catch (failure) {
-			if (!abort.signal.aborted)
-				setError(failure instanceof Error ? failure.message : "Cannot save configuration");
-		} finally {
-			if (!abort.signal.aborted) setSaving(false);
+			setError(failure instanceof Error ? failure.message : "Cannot save configuration");
 		}
 	};
 	const reload = async () => {
@@ -112,7 +123,7 @@ export const ConfigEditor = ({ snapshot }: { snapshot: UiEditableConfig }) => {
 				<legend>Platform settings</legend>
 				{Array.from(groups, ([group, fields]) => (
 					<section className='config-section' key={group} aria-labelledby={`group-${group}`}>
-						<h2 id={`group-${group}`}>{group}</h2>
+						{group !== "services" && <h2 id={`group-${group}`}>{group}</h2>}
 						<div className='config-fields'>
 							{fields.map((field) => (
 								<div
@@ -124,18 +135,11 @@ export const ConfigEditor = ({ snapshot }: { snapshot: UiEditableConfig }) => {
 									)}
 									{field.path === "services" ? (
 										<ServiceSourcesEditor
-											rows={
-												JSON.parse(
-													drafts[field.path] ?? fieldValue(field),
-												) as ServiceSourceDraft[]
-											}
+											rows={readServiceSources(field.value)}
+											revision={base.revision}
 											readOnly={field.readOnly}
-											onChange={(rows) =>
-												setDrafts((previous) => ({
-													...previous,
-													[field.path]: JSON.stringify(rows),
-												}))
-											}
+											saving={saving}
+											onSave={saveServices}
 										/>
 									) : field.kind === "json" || field.kind === "list" ? (
 										<textarea
