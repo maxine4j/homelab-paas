@@ -17,7 +17,8 @@ export class IngressDnsPolicy implements IIngressDnsPolicy {
 			),
 		);
 		confirmed.set(base, input.managementNetwork);
-		if (input.authEnabled) confirmed.set(authHostname(base), "internet");
+		const auth = authHostname(base);
+		if (input.authNetwork) confirmed.set(auth, input.authNetwork);
 		const publicNames = new Set(
 			[...confirmed].filter(([, network]) => network === "internet").map(([name]) => name),
 		);
@@ -29,7 +30,13 @@ export class IngressDnsPolicy implements IIngressDnsPolicy {
 		}
 		const protectedNames = new Set(
 			input.enabled && input.gateway !== "disabled"
-				? [...confirmed].filter(([, network]) => network === "tailscale").map(([name]) => name)
+				? [...confirmed]
+						.filter(
+							([name, network]) =>
+								network === "tailscale"
+								&& (input.gateway === "ready" || (name !== base && name !== auth)),
+						)
+						.map(([name]) => name)
 				: [],
 		);
 		const byAddress = new Map<string, DnsTuple>();
@@ -47,6 +54,13 @@ export class IngressDnsPolicy implements IIngressDnsPolicy {
 			target: (name) => {
 				const network = confirmed.get(name);
 				if (network === "internet") return "internet";
+				if (
+					network === "tailscale"
+					&& (name === base || name === auth)
+					&& input.enabled
+					&& input.gateway !== "ready"
+				)
+					return "hold";
 				if (!input.enabled || input.gateway === "disabled") return "withdrawn";
 				if (!name.endsWith(`.${base}`) && name !== base) return "withdrawn";
 				const id = name.slice(0, -(base.length + 1));

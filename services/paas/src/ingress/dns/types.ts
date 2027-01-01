@@ -53,7 +53,7 @@ export interface DnsAction extends DnsOwner {
 export interface IngressDnsInput {
 	baseDomain: string;
 	managementNetwork: IngressNetwork;
-	authEnabled: boolean;
+	authNetwork?: IngressNetwork;
 	routes: Record<string, Endpoint>;
 	expected: ReadonlyMap<string, ReadonlyMap<string, IngressNetwork>>;
 	pausedOrRemoved: (serviceId: string) => boolean;

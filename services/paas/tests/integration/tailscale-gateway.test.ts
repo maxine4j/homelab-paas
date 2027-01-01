@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
+import { once } from "node:events";
 import { isIPv4 } from "node:net";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import type { UiTailscaleStatus } from "@homelab-paas/shared-contracts";
 import { expect, test } from "vitest";
+import { WebSocket } from "ws";
 
 import { gatewayImage } from "../../src/tailscale/tailscale-docker.ts";
 import { atomicWriteFile, chmod, mkdir, readFile, rename, rm } from "../../src/util/file.ts";
@@ -19,9 +21,14 @@ const previousGatewayImage =
 	"tailscale/tailscale:v1.94.1@sha256:21df0b5a84efa35c0a507f4dd2340e1b1295683634a28968707354d5bd991d9c";
 const exec = promisify(execFile);
 
-test.skipIf(process.env["PAAS_TEST_TAILSCALE_GATEWAY"] !== "1")(
-	"retains the gateway identity across repairs and requires authenticated recovery after state loss",
-	async () => {
+test
+	.skipIf(process.env["PAAS_TEST_TAILSCALE_GATEWAY"] !== "1")
+	.each([
+		"retains the gateway identity across repairs and requires authenticated recovery after state loss",
+		"protects management across listener and gateway changes",
+	])(
+	"%s",
+	async (scenario) => {
 		if (
 			process.env["PAAS_PRIVATE_TEST_ENGINE"] !== "1"
 			|| process.env["DOCKER_HOST"]
@@ -242,14 +249,21 @@ test.skipIf(process.env["PAAS_TEST_TAILSCALE_GATEWAY"] !== "1")(
 			const v4 = original.addresses.find(isIPv4)!;
 			expect(v4).toBeTruthy();
 			// The disposable runner shares the Engine host namespace with the peer's SOCKS listener.
-			const peerRequest = async (authority: string, path: string, ca = "") =>
+			const peerRequest = async (
+				authority: string,
+				path: string,
+				ca = "",
+				headers: Record<string, string> = {},
+				method = "GET",
+				responseHeader = "",
+			) =>
 				(
 					await exec(
 						"python3",
 						[
 							"-c",
 							`
-import http.client, socket, ssl, sys
+import http.client, json, socket, ssl, sys
 with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as sock:
     stream = sock.makefile("rb")
     sock.sendall(bytes.fromhex("050100"))
@@ -260,13 +274,18 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
     size = {1: 4, 4: 16}.get(header[3])
     stream.read((size if size is not None else stream.read(1)[0]) + 2)
     stream.close()
-    authority, path, ca = sys.argv[3:]
+    authority, path, ca, headers, method, response_header = sys.argv[3:]
     context = ssl.create_default_context(cafile=ca) if ca else ssl._create_unverified_context()
     with context.wrap_socket(sock, server_hostname=authority.split(":")[0]) as secure:
-        secure.sendall(f"GET {path} HTTP/1.1\\r\\nHost: {authority}\\r\\nConnection: close\\r\\n\\r\\n".encode())
+        headers = {"connection": "close", **json.loads(headers)}
+        extra = "".join(f"{key}: {value}\\r\\n" for key, value in headers.items())
+        secure.sendall(f"{method} {path} HTTP/1.1\\r\\nHost: {authority}\\r\\n{extra}\\r\\n".encode())
         response = http.client.HTTPResponse(secure)
         response.begin()
-        print(response.read().decode() + str(response.status), end="")
+        body = (response.getheader(response_header) or "") if response_header else (
+            "" if response.status == 101 else response.read().decode()
+        )
+        print(body + str(response.status), end="")
 
 `,
 							String(socks),
@@ -274,6 +293,9 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 							authority,
 							path,
 							ca,
+							JSON.stringify(headers),
+							method,
+							responseHeader,
 						],
 						{ timeout: 5000 },
 					)
@@ -309,6 +331,169 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 				expect((await env.request(env.url(host), cookie())).status).toBe(404);
 			expect((await env.request(env.url("app.second", "/version"), cookie())).status).toBe(200);
 			expect(await env.workloadIds("second")).toEqual(originalWorkloads);
+			if (scenario === "protects management across listener and gateway changes") {
+				const base = env.config.ingress.baseDomain;
+				const publicAuthority = new URL(env.url("")).host;
+				const tailAuthority = `${base}:8443`;
+				await env.compose([
+					"exec",
+					"-T",
+					"paas",
+					"node",
+					"-e",
+					`
+	const headers = { host: process.argv[1], cookie: process.argv[2], "x-paas-network": "tailscale" };
+	const base = "http://127.0.0.1:8080";
+	Promise.all(["/health", "/", "/api/ui/services", "/auth/login"].map((path) =>
+		fetch(base + path, { headers }).then((response) => response.status)
+	)).then((statuses) => process.exit(statuses.join(",") === "200,404,404,404" ? 0 : 1));
+	`,
+					publicAuthority,
+					cookie(),
+				]);
+				const tailManagement = (path: string, headers = {}) =>
+					peerRequest(tailAuthority, path, env.caPath, { cookie: cookie(), ...headers });
+				const liveHeaders = {
+					connection: "Upgrade",
+					upgrade: "websocket",
+					"sec-websocket-version": "13",
+					"sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+					origin: `https://${tailAuthority}`,
+				};
+				for (const path of ["/", management, "/api/ui/auth/passkeys", "/api/ui/live", "/assets/missing.js"]) {
+					expect(await tailManagement(path)).toMatch(/404$/);
+				}
+				expect(await tailManagement("/api/ui/live", liveHeaders)).toMatch(/404$/);
+				const socket = new WebSocket(env.url("", "/api/ui/live").replace(/^https:/, "wss:"), {
+					ca: env.ca,
+					handshakeTimeout: 10_000,
+					family: 4,
+					lookup: (_host, _options, callback) => callback(null, "127.0.0.1", 4),
+					headers: { cookie: cookie(), origin: new URL(env.url("")).origin },
+				});
+				try {
+					await once(socket, "open");
+					const first = once(socket, "message");
+					socket.send(JSON.stringify({ type: "subscribe", id: "services", target: { kind: "services" } }));
+					await first;
+					const closed = once(socket, "close");
+					env.config.ingress.management = { network: "tailscale" };
+					await config();
+					await env.compose(["restart", "paas"]);
+					await closed;
+				} finally {
+					socket.terminate();
+				}
+				await waitFor(
+					"tailnet management after restart",
+					async () => (await tailManagement(management)).endsWith("200"),
+					120_000,
+				);
+				expect(await tailManagement("/")).toContain("Homelab PaaS");
+				expect(await tailManagement("/api/ui/auth/passkeys")).toMatch(/200$/);
+				expect(await tailManagement("/api/ui/live", liveHeaders)).toBe("101");
+				expect(
+					await tailManagement("/api/ui/live", {
+						...liveHeaders,
+						origin: new URL(env.url("")).origin,
+					}),
+				).toMatch(/403$/);
+				for (const path of [
+					"/api/ui/cluster/config",
+					"/api/ui/services/private/secrets",
+					"/api/ui/auth/passkeys/options",
+				]) {
+					const denied = await env.request(env.url("", path), cookie(), {
+						method: "POST",
+						headers: {
+							host: tailAuthority,
+							origin: `https://${tailAuthority}`,
+							"content-type": "application/json",
+							"x-paas-config": "1",
+						},
+						body: "{}",
+					});
+					expect(denied.status).toBe(404);
+					expect(denied.headers.get("location")).toBeNull();
+				}
+				for (const path of ["/", management, "/assets/missing.js", "/api/ui/live", "/api/ui/auth/passkeys"]) {
+					for (const host of [publicAuthority, tailAuthority]) {
+						const denied = await env.request(env.url("", path), cookie(), {
+							headers: { host, "x-forwarded-host": tailAuthority, "x-forwarded-proto": "https" },
+						});
+						expect(denied.status).toBe(404);
+						expect(denied.headers.get("location")).toBeNull();
+					}
+				}
+				const chooser = `/auth/login?redirect_uri=${encodeURIComponent(`https://${tailAuthority}/?return=1`)}`;
+				expect((await env.request(env.url("auth", chooser))).status).toBe(200);
+				expect(await peerRequest(`auth.${base}:8443`, chooser, env.caPath)).toMatch(/404$/);
+				const login = await env.request(env.url("auth", chooser.replace("/auth/login", "/oauth/github/login")));
+				expect(login.status).toBe(302);
+				const authorize = new URL(login.headers.get("location")!);
+				expect(authorize.searchParams.get("redirect_uri")).toBe(env.url("auth", "/auth/callback"));
+				const result = await fetch(new URL(`${authorize.pathname}${authorize.search}`, env.github.server.url), {
+					redirect: "manual",
+				});
+				const callback = await env.request(
+					result.headers.get("location")!,
+					login.headers.get("set-cookie")!.split(";")[0],
+				);
+				expect(callback.status).toBe(302);
+				expect(callback.headers.get("location")).toBe(`https://${tailAuthority}/?return=1`);
+				expect(
+					(
+						await tailManagement(management, {
+							cookie: callback.headers.getSetCookie().at(-1)!.split(";")[0],
+						})
+					).endsWith("200"),
+				).toBe(true);
+				const noLogin = async (id: string) =>
+					(await env.descriptor(id, "v1")).replace("auth: true", "auth: false");
+				await env.git.commit({
+					"private.sd.yaml": await noLogin("private"),
+					"second.sd.yaml": stringifyYaml(descriptor).replace("auth: true", "auth: false"),
+				});
+				await waitFor(
+					"auth moves to the tailnet with only unauthenticated public workloads",
+					async () => (await peerRequest(`auth.${base}:8443`, chooser, env.caPath)).endsWith("200"),
+					120_000,
+				);
+				expect((await env.request(env.url("auth", chooser))).status).toBe(404);
+				const tailLogin = await peerRequest(
+					`auth.${base}:8443`,
+					chooser.replace("/auth/login", "/oauth/github/login"),
+					env.caPath,
+					{},
+					"GET",
+					"location",
+				);
+				expect(tailLogin).toMatch(/302$/);
+				expect(new URL(tailLogin.slice(0, -3)).searchParams.get("redirect_uri")).toBe(
+					`https://auth.${base}:8443/auth/callback`,
+				);
+				expect(await peerRequest(`auth.${base}:8443`, management, env.caPath, { cookie: cookie() })).toMatch(
+					/404$/,
+				);
+				await docker(["stop", name]);
+				expect((await env.request(env.url("", management), cookie())).status).toBe(404);
+				await waitFor(
+					"tailnet management unavailable during gateway loss",
+					async () => !(await tailManagement(management).catch(() => "")).endsWith("200"),
+				);
+				await waitFor(
+					"tailnet management recovers after gateway repair",
+					async () => (await tailManagement(management)).endsWith("200"),
+					120_000,
+				);
+				await env.compose(["restart", "envoy"]);
+				await waitFor(
+					"live upgrades reach the selected management origin after Envoy restart",
+					async () => (await tailManagement("/api/ui/live", liveHeaders)) === "101",
+					120_000,
+				);
+				return;
+			}
 			for (const action of ["pause", "resume"]) {
 				const response = await env.request(env.url("", `/api/ui/services/second/${action}`), cookie(), {
 					method: "POST",
@@ -564,14 +749,14 @@ socket.setTimeout(2000, () => process.exit(0));
 			probeAbort.abort();
 			await probeWork;
 			await docker(["rm", "-f", "-v", peer, headscale, imageHolder, foreign, reservation]).catch(() => {});
-			try {
-				await env.close();
-				await rm(directory, { recursive: true, force: true });
-			} catch (cause) {
-				failure ??= new Error("Tailscale fixture cleanup failed", { cause });
-			}
+			await env
+				.close()
+				.then(() => rm(directory, { recursive: true, force: true }))
+				.catch((cause) => {
+					if (!failure) throw new Error("Tailscale fixture cleanup failed", { cause });
+				});
 		}
 		if (failure) throw failure;
 	},
-	600_000,
+	780_000,
 );

@@ -69,6 +69,21 @@ test("passkey survives a restart and shares the workload session with management
 		expect(chooser.origin).toBe(new URL(env.url("auth")).origin);
 		expect(chooser.pathname).toBe("/auth/login");
 		expect(chooser.searchParams.get("redirect_uri")).toBe(target);
+		const wrongPort = new URL(target);
+		wrongPort.port = "8443";
+		expect(
+			(await env.request(env.url("auth", `/auth/login?redirect_uri=${encodeURIComponent(wrongPort.href)}`)))
+				.status,
+		).toBe(400);
+		expect(
+			(
+				await env.request(env.url("auth", "/auth/passkey/options"), "", {
+					method: "POST",
+					headers: { origin: new URL(authSettings).origin, "content-type": "application/json" },
+					body: JSON.stringify({ redirectUri: target }),
+				})
+			).status,
+		).toBe(403);
 		const [identity] = await Promise.all([
 			page.waitForResponse((response) => response.url() === target && response.ok()),
 			page.getByRole("button", { name: "Sign in with a passkey" }).click(),
@@ -121,6 +136,9 @@ test("passkey survives a restart and shares the workload session with management
 			"/user",
 			"/user/emails",
 		]);
+		const [authorize, exchange] = env.github.server.requests.slice(githubRequests);
+		expect(authorize?.url.searchParams.get("redirect_uri")).toBe(env.url("auth", "/auth/callback"));
+		expect(JSON.parse(exchange!.body)).toMatchObject({ redirect_uri: env.url("auth", "/auth/callback") });
 	} finally {
 		await webAuthn.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId });
 		await webAuthn.detach();

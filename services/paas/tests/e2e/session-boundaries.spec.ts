@@ -140,11 +140,14 @@ test("OAuth state is bound to a browser nonce and expired state cannot log in", 
 		expect((await env.request(callback, cookie)).status).toBe(403);
 	const validCookie = login.headers.getSetCookie().at(0)!.split(";").at(0)!;
 	const altered = new URL(callback);
+	const tokens = new JwtClient(testConfig(env.config), Date.now);
+	const claims = tokens.verify(altered.searchParams.get("state")!, "state");
+	expect(claims?.authRevision).toBeDefined();
 	altered.searchParams.set("state", `${altered.searchParams.get("state")}tampered`);
 	expect((await env.request(altered.href, validCookie)).status).toBe(403);
 	const nonce = validCookie.slice("__Host-paas_oauth=".length);
 	const expired = new JwtClient(testConfig(env.config), () => Date.now() - 601_000).issue(
-		{ nonce, redirectUri: env.url("private", "/version") },
+		{ nonce, redirectUri: env.url("private", "/version"), authRevision: claims?.authRevision },
 		"state",
 	);
 	altered.searchParams.set("state", expired);
@@ -152,7 +155,7 @@ test("OAuth state is bound to a browser nonce and expired state cannot log in", 
 	expect(env.github.server.requests.filter((r) => r.method === "POST")).toHaveLength(0);
 	altered.searchParams.set(
 		"state",
-		new JwtClient(testConfig(env.config), Date.now).issue({ nonce, redirectUri: "https://evil.test/" }, "state"),
+		tokens.issue({ nonce, redirectUri: "https://evil.test/", authRevision: claims?.authRevision }, "state"),
 	);
 	const external = await env.request(altered.href, validCookie);
 	expect(external.status).toBe(400);

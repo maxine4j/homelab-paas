@@ -6,7 +6,7 @@ Dashboard resources participate in resource inspection and service aggregation a
 
 The browser favicon is the 🍝 emoji. The navbar emoji sits on a dark neutral background with a subtle border to preserve its contrast.
 
-The React management UI is served by the control plane at the cluster's base hostname. It supports platform configuration edits, service secret edits, passkey enrollment and read-only service/resource inspection. With auth/TLS configured, open `https://{baseDomain}` (including a nonstandard HTTPS port). Envoy requires an allowlisted session before serving the UI or its API. Missing or invalid sessions redirect to the [provider chooser](networking-and-auth.md#github-passkeys-and-jwt-sessions). Management ingress blocks API paths outside `/api/ui/`.
+The React management UI is served by the control plane at the cluster's base hostname. It supports platform configuration edits, service secret edits, passkey enrollment and read-only service/resource inspection. Open the [selected management origin](networking-and-auth.md#platform-ingress) from the configured network. With auth and TLS configured, Envoy requires an allowlisted session. Missing or invalid sessions on the selected network redirect to the [provider chooser](networking-and-auth.md#github-passkeys-and-jwt-sessions). Management ingress blocks API paths outside `/api/ui/`.
 
 Without auth/TLS, the base hostname serves HTTP without authentication for trusted local development only. See [management ingress and enrollment](configuration.md#management-ingress-and-tailscale-enrollment) for the network setting and enrollment key editor contract. Bootstrap port publication remains operator-owned.
 

@@ -24,11 +24,13 @@ export class EnvoyClient implements IEnvoyClient {
 	constructor(
 		private readonly transport: IEnvoyTransport,
 		private readonly sleep: ISleep,
-		private readonly polling: { attempts: number; intervalMs: number },
+		private readonly polling: { attempts: number; intervalMs: number; drainAttempts?: number },
 	) {
 		if (
 			!Number.isInteger(polling.attempts)
 			|| polling.attempts < 1
+			|| (polling.drainAttempts !== undefined
+				&& (!Number.isInteger(polling.drainAttempts) || polling.drainAttempts < 1))
 			|| !Number.isFinite(polling.intervalMs)
 			|| polling.intervalMs < 0
 		)
@@ -49,7 +51,8 @@ export class EnvoyClient implements IEnvoyClient {
 	}
 
 	async waitForDrain(): Promise<void> {
-		for (let attempt = 0; attempt < this.polling.attempts; attempt++) {
+		const attempts = this.polling.drainAttempts ?? this.polling.attempts;
+		for (let attempt = 0; attempt < attempts; attempt++) {
 			const response = await this.transport.readDrainStats?.().catch(() => undefined);
 			if (response?.status === 200) {
 				try {
@@ -66,7 +69,7 @@ export class EnvoyClient implements IEnvoyClient {
 					// Malformed stats cannot establish that old connections are closed.
 				}
 			}
-			if (attempt + 1 < this.polling.attempts) await this.sleep(this.polling.intervalMs);
+			if (attempt + 1 < attempts) await this.sleep(this.polling.intervalMs);
 		}
 		throw new EnvoyClientError();
 	}

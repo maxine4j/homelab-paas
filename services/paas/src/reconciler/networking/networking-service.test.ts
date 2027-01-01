@@ -1,6 +1,8 @@
 import { expect, test, vi } from "vitest";
 
 import type { IEnvoyService } from "../../envoy/envoy-service.ts";
+import { PlatformAdmission } from "../../ingress/platform-admission.ts";
+import type { PlatformAuthority } from "../../ingress/types.ts";
 import { InMemoryKeyValueStore } from "../../store/in-memory-store.ts";
 import { EndpointsStore } from "./endpoints-store.ts";
 import { NetworkingError, NetworkingService } from "./networking-service.ts";
@@ -14,6 +16,78 @@ const old: Endpoint = {
 	auth: false,
 };
 const replacement: Endpoint = { ...old, address: "10.0.0.2" };
+
+test("revokes superseded connections before withdrawal and retries failed drain with admission closed", async () => {
+	const { endpoints, envoy } = fixture();
+	const admission = new PlatformAdmission();
+	const internet: PlatformAuthority = {
+		network: "internet",
+		authority: "auth.example.test",
+		origin: "https://auth.example.test",
+	};
+	const tailscale: PlatformAuthority = {
+		network: "tailscale",
+		authority: "auth.example.test:8443",
+		origin: "https://auth.example.test:8443",
+	};
+	const service = new NetworkingService(endpoints, envoy, undefined, {
+		admission,
+		select: (routes) => ({ auth: routes["demo"]?.auth ? internet : tailscale }),
+	});
+	envoy.waitForDrain = vi.fn(async () => {});
+	await service.routeTo("demo", { ...old, auth: true });
+	const previous = service.getConfirmedDnsRoutes()!;
+	const terminate = vi.fn();
+	admission.retain(admission.match("internet", internet.authority)!, terminate);
+	await service.setGatewayAddress("172.27.0.2", async () => true);
+	expect(admission.match("tailscale", internet.authority)).toBeUndefined();
+	envoy.configureRoutes = async (_routes, _verify, _address, _ready, platform) => {
+		expect(admission.current().auth).toBeUndefined();
+		expect(terminate).toHaveBeenCalledOnce();
+		expect(platform?.auth?.network).not.toBe("internet");
+	};
+	envoy.waitForDrain = vi.fn().mockRejectedValueOnce(new Error("Missing drain gauges"));
+	await expect(service.routeTo("demo", old)).rejects.toThrow(NetworkingError);
+	expect(admission.current().auth).toBeUndefined();
+	expect(previous.isCurrent()).toBe(false);
+	expect(service.getConfirmedDnsRoutes()).toBeUndefined();
+	await service.verifyRoutes();
+	expect(admission.match("tailscale", tailscale.authority)).toEqual(tailscale);
+	expect(service.getConfirmedDnsRoutes()?.platform?.auth).toEqual(tailscale);
+});
+
+test("keeps tailnet platform admission closed when forwarding is lost during replacement publication", async () => {
+	const { endpoints, envoy } = fixture();
+	const admission = new PlatformAdmission();
+	const management: PlatformAuthority = {
+		network: "tailscale",
+		authority: "example.test:8443",
+		origin: "https://example.test:8443",
+	};
+	const service = new NetworkingService(endpoints, envoy, undefined, {
+		admission,
+		select: () => ({ management }),
+	});
+	const active = vi.fn(async () => {});
+	envoy.configureRoutes = active;
+	envoy.waitForDrain = async () => {};
+	await service.verifyRoutes();
+	const probe = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+	await expect(service.setGatewayAddress("172.27.0.2", probe)).rejects.toThrow("cutover");
+	expect(admission.current().management).toBeUndefined();
+	expect(service.getConfirmedDnsRoutes()).toBeUndefined();
+	expect(active).toHaveBeenLastCalledWith({}, true, "172.27.0.2", false, {});
+	await service.setGatewayAddress("172.27.0.2", async () => true);
+	expect(admission.match("tailscale", management.authority)).toEqual(management);
+	const close = vi.fn();
+	admission.retain(management, close);
+	active.mockRejectedValueOnce(new Error("LDS revision rejected"));
+	await expect(service.verifyRoutes()).rejects.toThrow(NetworkingError);
+	expect(close).toHaveBeenCalledOnce();
+	expect(admission.current().management).toBeUndefined();
+	await service.verifyRoutes();
+	expect(admission.match("tailscale", management.authority)).toEqual(management);
+});
 
 test("gateway bind changes and ordinary routes publish the same serialized snapshot", async () => {
 	const f = fixture();

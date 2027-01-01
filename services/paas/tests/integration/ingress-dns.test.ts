@@ -11,6 +11,8 @@ import { IngressDnsReconciler } from "../../src/ingress/dns/ingress-dns-reconcil
 import { IngressDnsSnapshotReader } from "../../src/ingress/dns/ingress-dns-snapshot-reader.ts";
 import { IngressDnsStore } from "../../src/ingress/dns/ingress-dns-store.ts";
 import type { DnsAction } from "../../src/ingress/dns/types.ts";
+import { PlatformAdmission } from "../../src/ingress/platform-admission.ts";
+import { selectPlatformIngress } from "../../src/ingress/platform-ingress.ts";
 import { EndpointsStore } from "../../src/reconciler/networking/endpoints-store.ts";
 import { NetworkingService } from "../../src/reconciler/networking/networking-service.ts";
 import type { Endpoint } from "../../src/reconciler/networking/types.ts";
@@ -99,11 +101,12 @@ const setup = async (initial: Record<number, Row>) => {
 				.join(",")}`,
 		);
 	});
-	const network = new NetworkingService(endpoints, {
-		bootstrap: async () => {},
-		configureRoutes: applied,
-		waitForDrain: () => drain(),
-	});
+	const network = new NetworkingService(
+		endpoints,
+		{ bootstrap: async () => {}, configureRoutes: applied, waitForDrain: () => drain() },
+		undefined,
+		{ admission: new PlatformAdmission(), select: (routes) => selectPlatformIngress(config, routes) },
+	);
 	const reader = new IngressDnsSnapshotReader(
 		config,
 		new IngressDnsPolicy(),

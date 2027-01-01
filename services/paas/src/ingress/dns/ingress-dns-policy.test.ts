@@ -14,7 +14,7 @@ const endpoint = {
 const input = {
 	baseDomain: "example.test",
 	managementNetwork: "internet",
-	authEnabled: true,
+	authNetwork: "internet",
 	enabled: true,
 	gateway: "ready",
 	addresses: ["100.64.0.8", "fd7a:115c:a1e0::8"],
@@ -22,6 +22,26 @@ const input = {
 	pausedOrRemoved: () => false,
 	routes: {},
 } satisfies IngressDnsInput;
+
+test("holds tailnet platform DNS during withdrawal, projects recovery, and restores internet intent", () => {
+	const policy = new IngressDnsPolicy();
+	const managementName = "example.test";
+	const authName = "auth.example.test";
+	const mixed = { ...input, managementNetwork: "tailscale" as const, authNetwork: "internet" as const };
+	expect(policy.project(mixed).protectedNames).toEqual(new Set([managementName]));
+	expect(policy.project(mixed).target(authName)).toBe("internet");
+	for (const gateway of ["disabled", "uncertain"] as const) {
+		const withdrawn = policy.project({ ...mixed, authNetwork: "tailscale", gateway });
+		expect(withdrawn.target(managementName)).toBe("hold");
+		expect(withdrawn.target(authName)).toBe("hold");
+	}
+	const recovered = policy.project({ ...mixed, authNetwork: "tailscale" });
+	expect(recovered.protectedNames).toEqual(new Set([managementName, authName]));
+	expect(recovered.target(authName)).toEqual(recovered.target(managementName));
+	const restored = policy.project(input);
+	expect(restored.target(managementName)).toBe("internet");
+	expect(restored.target(authName)).toBe("internet");
+});
 
 test("projects mixed web and static ingress and follows a confirmed primary transfer", () => {
 	const project = (staticPrimary: boolean) =>

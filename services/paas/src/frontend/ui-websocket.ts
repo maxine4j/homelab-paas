@@ -13,7 +13,7 @@ import type { IUiLiveService } from "./ui-live-service.ts";
 export class UiWebSocket {
 	private readonly log = createLogger(UiWebSocket.name);
 	private readonly sockets = new WebSocketServer({ noServer: true, maxPayload: 8192, perMessageDeflate: false });
-	private server?: Server;
+	private readonly servers = new Set<Server>();
 	private readonly upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
 		if (request.url !== "/api/ui/live") {
 			socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
@@ -30,17 +30,22 @@ export class UiWebSocket {
 		private readonly origin: () => string,
 		private readonly sessions: { verifyAuthCookie: IAuthService["verifyAuthCookie"] } | undefined,
 		private readonly sleep: ISleep,
+		private readonly admission?: {
+			allowed(request: IncomingMessage): boolean;
+			retain(request: IncomingMessage, terminate: () => void): () => void;
+		},
 	) {}
 	attach(server: Server): void {
-		this.server = server;
+		this.servers.add(server);
 		server.on("upgrade", this.upgrade);
 	}
 	async close(): Promise<void> {
-		this.server?.off("upgrade", this.upgrade);
+		for (const server of this.servers) server.off("upgrade", this.upgrade);
 		for (const ws of this.sockets.clients) ws.terminate();
 		await new Promise<void>((resolve) => this.sockets.close(() => resolve()));
 	}
 	private authorized(request: IncomingMessage): boolean {
+		if (this.admission && !this.admission.allowed(request)) return false;
 		if (!this.sessions) return true;
 		const cookies = (request.headers.cookie ?? "")
 			.split(";")
@@ -63,11 +68,16 @@ export class UiWebSocket {
 			for (const cancel of subscriptions.values()) cancel();
 			subscriptions.clear();
 		};
+		const release = this.admission?.retain(request, () => {
+			cleanup();
+			ws.terminate();
+		});
 		const close = (code: number, reason: string): void => {
 			cleanup();
 			ws.close(code, reason);
 		};
 		ws.on("close", cleanup);
+		if (release) ws.on("close", release);
 		ws.on("error", (err) => {
 			this.log.error({ err }, "Management WebSocket failed");
 			cleanup();

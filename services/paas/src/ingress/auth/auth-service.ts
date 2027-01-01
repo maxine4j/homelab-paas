@@ -40,21 +40,30 @@ export class AuthService implements IAuthService, IPasskeySessionService {
 		private readonly config: IPaasConfig,
 		private readonly generateRandomId: () => string,
 		private readonly endpoints: { getAll: IEndpointsStore["getAll"] },
+		private readonly authIngress?: () => { origin: string; revision: string } | undefined,
 	) {}
 	async authorize(serviceId: string, token: string | undefined, binding: string): Promise<AuthorizationDecision> {
 		return authorizeWorkload(this.endpoints, "internet", serviceId, binding, () => this.verifyAuthCookie(token));
 	}
 	beginLogin(redirectUri: string): Login {
 		const nonce = this.generateRandomId();
-		const state = this.tokens.issue({ redirectUri, nonce }, "state");
-		return { url: this.provider.getLoginUrl(state, this.callbackUrl()), state, nonce };
+		const ingress = this.authIngress?.();
+		if (this.authIngress && !ingress) throw new AuthenticationError();
+		const state = this.tokens.issue(
+			{ redirectUri, nonce, ...(ingress && { authRevision: ingress.revision }) },
+			"state",
+		);
+		return { url: this.provider.getLoginUrl(state, this.callbackUrl(ingress?.origin)), state, nonce };
 	}
 	async completeLogin(code: string, state: string, nonce: string | undefined): Promise<LoginResult> {
 		try {
 			const claims = this.tokens.verify(state, "state");
 			if (!code || !nonce || claims?.nonce !== nonce || !claims.redirectUri) throw new Error();
-			const accessToken = await this.provider.fetchAccessToken(code, this.callbackUrl());
+			const ingress = this.authIngress?.();
+			if (this.authIngress && (!ingress || claims.authRevision !== ingress.revision)) throw new Error();
+			const accessToken = await this.provider.fetchAccessToken(code, this.callbackUrl(ingress?.origin));
 			const user = await this.provider.fetchUserDetails(accessToken);
+			if (this.authIngress?.()?.revision !== ingress?.revision) throw new Error();
 			return { session: this.issueSession(user, "github"), redirectUri: claims.redirectUri };
 		} catch (cause) {
 			throw new AuthenticationError({ cause });
@@ -102,7 +111,8 @@ export class AuthService implements IAuthService, IPasskeySessionService {
 		const allowedUsers = this.config.getAuthConfig()?.github.allowedUsers;
 		return allowedUsers?.some((allowed) => allowed.toLowerCase() === userId.toLowerCase()) ?? false;
 	}
-	private callbackUrl(): string {
+	private callbackUrl(origin?: string): string {
+		if (origin) return `${origin}/auth/callback`;
 		const { baseDomain, httpsPort } = this.config.getIngressConfig();
 		const port = httpsPort === 443 ? "" : `:${httpsPort}`;
 		return `https://auth.${baseDomain}${port}/auth/callback`;

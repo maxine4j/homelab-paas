@@ -8,6 +8,7 @@ import type { IPasskeySessionService } from "../ingress/auth/auth-service.ts";
 import { PasskeyRegistrationError, type IPasskeyRegistration } from "../ingress/auth/passkey-registration.ts";
 import type { IPasskeyStore } from "../ingress/auth/passkey-store.ts";
 import { parsePasskeyRegistration } from "../ingress/auth/passkey-webauthn.ts";
+import { authHostname } from "../ingress/ingress-hostnames.ts";
 import { logger } from "../util/logger.ts";
 import type { ManagementRequestState } from "./types.ts";
 
@@ -15,6 +16,7 @@ export interface PasskeyEnrollmentDependencies {
 	sessions: { verifyEnrollmentSession: IPasskeySessionService["verifyEnrollmentSession"] };
 	registration: IPasskeyRegistration;
 	credentials: { listDisplayMetadata: IPasskeyStore["listDisplayMetadata"] };
+	authOrigin?: () => string | undefined;
 }
 
 const sessionCookie = "__Secure-paas_session";
@@ -52,10 +54,8 @@ export const readManagementSessionCookie = (context: Context): string | undefine
 	return cookies.length === 1 ? context.cookies.get(sessionCookie) : undefined;
 };
 
-const githubLoginUrl = (origin: string): string => {
-	const login = new URL(origin);
-	login.hostname = `auth.${login.hostname}`;
-	login.pathname = "/oauth/github/login";
+const githubLoginUrl = (origin: string, authOrigin: string): string => {
+	const login = new URL("/oauth/github/login", authOrigin);
 	login.searchParams.set("redirect_uri", `${origin}/#/cluster/auth`);
 	return login.href;
 };
@@ -69,12 +69,17 @@ export const createPasskeyEnrollmentRouter = (
 	router.get(path, (context) => {
 		const origin = managementOrigin?.();
 		const session = context.state.managementSession;
+		const authOrigin = passkeys?.authOrigin
+			? passkeys.authOrigin()
+			: origin && `https://${authHostname(new URL(origin).host)}`;
 		const eligibility: UiPasskeyEligibility =
 			!session || !passkeys || !origin?.startsWith("https://")
 				? { state: "unavailable" }
 				: session.canEnrollPasskeys
 					? { state: "ready" }
-					: { state: "github-required", githubLoginUrl: githubLoginUrl(origin) };
+					: authOrigin
+						? { state: "github-required", githubLoginUrl: githubLoginUrl(origin, authOrigin) }
+						: { state: "unavailable" };
 		context.body = {
 			githubUsername: session?.userId,
 			passkeys: session && passkeys?.credentials.listDisplayMetadata(session.userId),

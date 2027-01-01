@@ -62,6 +62,7 @@ export class PasskeyAuthentication implements IPasskeyAuthentication {
 		private readonly rateLimit: IPasskeyLoginRateLimit,
 		/** Generates a fresh, cryptographically random cookie nonce. */
 		private readonly generateNonce: () => string,
+		private readonly authIngress?: () => { origin: string; revision: string } | undefined,
 	) {}
 
 	async begin(
@@ -70,7 +71,7 @@ export class PasskeyAuthentication implements IPasskeyAuthentication {
 		address: string,
 		previousNonce?: string,
 	): Promise<PasskeyAuthenticationLogin> {
-		this.requireOrigin(origin);
+		const revision = this.requireOrigin(origin);
 		if (!this.rateLimit.allow(address)) throw new PasskeyAuthenticationError("rateLimit");
 		const replaceNonce = previousNonce && this.attempts.has(previousNonce) ? previousNonce : undefined;
 		let options: PasskeyAuthenticationOptions;
@@ -81,19 +82,26 @@ export class PasskeyAuthentication implements IPasskeyAuthentication {
 		} catch (cause) {
 			throw new PasskeyAuthenticationError("unavailable", { cause });
 		}
-		if (!this.attempts.add(nonce, { challenge: options.challenge, redirectUri }, replaceNonce)) {
+		if (this.requireOrigin(origin) !== revision) throw new PasskeyAuthenticationError("attempt");
+		if (
+			!this.attempts.add(
+				nonce,
+				{ challenge: options.challenge, redirectUri, authRevision: revision },
+				replaceNonce,
+			)
+		) {
 			throw new PasskeyAuthenticationError(replaceNonce ? "attempt" : "capacity");
 		}
 		return { options, nonce };
 	}
 
 	async finish(nonce: string | undefined, origin: string | undefined, response: unknown): Promise<LoginResult> {
-		this.requireOrigin(origin);
+		const revision = this.requireOrigin(origin);
 		const parsed = this.webauthn.parseAssertion(response);
 		if (!parsed) throw new PasskeyAuthenticationError("verification");
 		const { challenge, response: assertion } = parsed;
 		const attempt = nonce ? this.attempts.consume(nonce, (pending) => pending.challenge === challenge) : undefined;
-		if (!attempt) throw new PasskeyAuthenticationError("attempt");
+		if (!attempt || attempt.authRevision !== revision) throw new PasskeyAuthenticationError("attempt");
 
 		let credential: PasskeyCredential | undefined;
 		try {
@@ -108,7 +116,8 @@ export class PasskeyAuthentication implements IPasskeyAuthentication {
 		let counter: number | undefined;
 		try {
 			counter = await this.webauthn.verifyAuthentication({
-				...this.settings,
+				rpId: this.settings.rpId,
+				origin: origin!,
 				challenge: attempt.challenge,
 				assertion,
 				credential,
@@ -117,6 +126,7 @@ export class PasskeyAuthentication implements IPasskeyAuthentication {
 			throw new PasskeyAuthenticationError("verification");
 		}
 		if (counter === undefined) throw new PasskeyAuthenticationError("verification");
+		if (this.requireOrigin(origin) !== revision) throw new PasskeyAuthenticationError("attempt");
 
 		let committed: boolean;
 		try {
@@ -136,7 +146,10 @@ export class PasskeyAuthentication implements IPasskeyAuthentication {
 		}
 	}
 
-	private requireOrigin(origin: string | undefined): void {
-		if (origin !== this.settings.origin) throw new PasskeyAuthenticationError("origin");
+	private requireOrigin(origin: string | undefined): string | undefined {
+		const ingress = this.authIngress?.();
+		const expected = this.authIngress ? ingress?.origin : this.settings.origin;
+		if (!expected || origin !== expected) throw new PasskeyAuthenticationError("origin");
+		return ingress?.revision;
 	}
 }

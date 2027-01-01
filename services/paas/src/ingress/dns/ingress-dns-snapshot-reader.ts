@@ -25,7 +25,8 @@ export class IngressDnsSnapshotReader implements IIngressDnsSnapshotReader {
 
 	async read(): Promise<IngressDnsSnapshot | undefined> {
 		const confirmed = this.confirmed();
-		if (!confirmed) return undefined;
+		const management = confirmed?.platform?.management;
+		if (!confirmed || !management) return undefined;
 		const services = this.config.getServices();
 		const paused = new Set<string>();
 		for (const service of Object.keys(services)) {
@@ -35,7 +36,7 @@ export class IngressDnsSnapshotReader implements IIngressDnsSnapshotReader {
 		if (!confirmed.isCurrent() || !isDeepStrictEqual(effective, confirmed.routes)) return undefined;
 		const ingress = this.config.getIngressConfig();
 		const tls = this.config.getTlsConfig();
-		const authEnabled = Boolean(ingress.httpsPort && tls && this.config.getAuthConfig());
+		const auth = confirmed.platform?.auth;
 		const status = this.gatewayStatus();
 		const gateway = this.gatewayEnabled()
 			? status.state === "enrolled" && status.forwardingReady && confirmed.gatewayReady
@@ -49,11 +50,9 @@ export class IngressDnsSnapshotReader implements IIngressDnsSnapshotReader {
 			isCurrent: confirmed.isCurrent,
 			intent: this.policy.project({
 				baseDomain: ingress.baseDomain,
-				managementNetwork: ingress.management.network,
-				authEnabled,
-				routes: Object.fromEntries(
-					Object.entries(effective).filter(([, endpoint]) => !endpoint.auth || authEnabled),
-				),
+				managementNetwork: management.network,
+				authNetwork: auth?.network,
+				routes: Object.fromEntries(Object.entries(effective).filter(([, endpoint]) => !endpoint.auth || auth)),
 				expected,
 				pausedOrRemoved: (service) => paused.has(service) || !Object.hasOwn(services, service),
 				gateway,

@@ -24,7 +24,10 @@ const registrationResponse = {
 	},
 };
 
-const fixture = async (mode: "enabled" | "disabled" | "storage-unavailable" = "enabled") => {
+const fixture = async (
+	mode: "enabled" | "disabled" | "storage-unavailable" = "enabled",
+	authOrigin?: () => string | undefined,
+) => {
 	const registration = {
 		begin: vi.fn<IPasskeyRegistration["begin"]>().mockResolvedValue({ challenge }),
 		finish: vi.fn<IPasskeyRegistration["finish"]>().mockResolvedValue(undefined),
@@ -55,7 +58,7 @@ const fixture = async (mode: "enabled" | "disabled" | "storage-unavailable" = "e
 		undefined,
 		undefined,
 		undefined,
-		mode === "enabled" ? { sessions, registration, credentials } : undefined,
+		mode === "enabled" ? { sessions, registration, credentials, authOrigin } : undefined,
 	);
 	const server = await startTestApi(new Koa().use(ui.routes()).use(ui.allowedMethods()));
 	const send = (suffix = "", body?: string, headers: Record<string, string> = {}) =>
@@ -111,7 +114,7 @@ test.each(["disabled", "storage-unavailable"] as const)("reports enrollment unav
 });
 
 test.each(["passkey", "legacy"])("requires GitHub reauthentication for a %s session", async (token) => {
-	const f = await fixture();
+	const f = await fixture("enabled", () => "https://auth.example.test:9443");
 	const headers = { cookie: `${cookieName}=${token}` };
 	try {
 		f.credentials.listDisplayMetadata.mockReturnValueOnce([{ transports: ["internal"] }]);
@@ -128,7 +131,7 @@ test.each(["passkey", "legacy"])("requires GitHub reauthentication for a %s sess
 		expect(f.sessions.verifyEnrollmentSession).not.toHaveBeenCalled();
 		expect(state).toBe("github-required");
 		const login = new URL(githubLoginUrl);
-		expect(login.origin + login.pathname).toBe("https://auth.example.test:8443/oauth/github/login");
+		expect(login.origin + login.pathname).toBe("https://auth.example.test:9443/oauth/github/login");
 		expect(login.searchParams.get("redirect_uri")).toBe(`${managementOrigin}/#/cluster/auth`);
 		expect((await f.send("/options", "{}", headers)).status).toBe(403);
 		expect((await f.send("/verify", JSON.stringify(registrationResponse), headers)).status).toBe(403);

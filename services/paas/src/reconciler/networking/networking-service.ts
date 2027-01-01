@@ -1,4 +1,6 @@
 import type { IEnvoyService } from "../../envoy/envoy-service.ts";
+import type { PlatformAdmission } from "../../ingress/platform-admission.ts";
+import type { PlatformAuthority, PlatformIngress } from "../../ingress/types.ts";
 import type { IEndpointsStore } from "./endpoints-store.ts";
 import { routeBinding } from "./route-binding.ts";
 import type { ConfirmedIngressRoutes, Endpoint, RoutingSnapshot } from "./types.ts";
@@ -55,6 +57,9 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 	private appliedGatewayAddress: string | undefined;
 	private gatewayConfirmed = true;
 	private gatewayReady = false;
+	private gatewayProbe: (() => Promise<boolean>) | undefined;
+	private confirmedPlatform: PlatformIngress | undefined;
+	private platformNeedsDrain = true;
 	private confirmedTailnet: Record<string, Endpoint> = {};
 	private confirmedRoutes: Record<string, Endpoint> | undefined;
 	private dnsRevision = 0;
@@ -66,13 +71,29 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 		private readonly endpoints: IEndpointsStore,
 		private readonly envoy: IEnvoyService,
 		private readonly ingressChanged?: () => void,
+		private readonly platform?: {
+			admission: PlatformAdmission;
+			select: (routes: Record<string, Endpoint>) => PlatformIngress;
+		},
 	) {}
+
+	getLoginRoutes(): Readonly<Record<string, Endpoint>> {
+		const routes = this.confirmedRoutes ?? {};
+		return this.gatewayReady
+			? routes
+			: Object.fromEntries(Object.entries(routes).filter(([, route]) => route.network === "internet"));
+	}
+
+	isPlatformCutoverPending(): boolean {
+		return this.platform !== undefined && this.platformNeedsDrain;
+	}
 
 	getConfirmedDnsRoutes(): ConfirmedIngressRoutes | undefined {
 		const revision = this.dnsRevision;
 		const isCurrent = () => revision === this.dnsRevision && revision === this.settledDnsRevision;
 		if (!this.confirmedRoutes || !isCurrent()) return undefined;
 		return {
+			platform: this.confirmedPlatform,
 			routes: structuredClone(this.confirmedRoutes),
 			expected: new Map(this.dnsPolicies),
 			gatewayReady: this.gatewayReady,
@@ -106,22 +127,26 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 		const operation = this.pending.then(async () => {
 			changed = !this.gatewayConfirmed || this.appliedGatewayAddress !== address;
 			this.gatewayAddress = address;
+			this.gatewayProbe = probe;
 			this.gatewayConfirmed = false;
 			try {
 				if (changed) {
 					this.confirmedTailnet = {};
 					this.gatewayReady = false;
+					this.revokeTailnetPlatform();
 					await this.publish(await this.endpoints.getAll(), true);
 				}
 				const ready = Boolean(address && probe && (await probe()));
 				if (ready !== this.gatewayReady) {
 					changed = true;
 					this.gatewayReady = ready;
+					if (!ready) this.revokeTailnetPlatform();
 					await this.publish(await this.endpoints.getAll(), true);
 				}
 			} catch (error) {
 				this.gatewayAddress = undefined;
 				this.gatewayReady = false;
+				this.revokeTailnetPlatform();
 				throw error;
 			}
 			this.appliedGatewayAddress = address;
@@ -280,7 +305,8 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 	}
 
 	private async apply(routes: Record<string, Endpoint>, verify?: boolean): Promise<void> {
-		if (this.gatewayAddress !== undefined)
+		if (this.platform) await this.applyPlatform(routes, verify);
+		else if (this.gatewayAddress !== undefined)
 			await this.envoy.configureRoutes(routes, verify, this.gatewayAddress, this.gatewayReady);
 		else if (verify) await this.envoy.configureRoutes(routes, true);
 		else await this.envoy.configureRoutes(routes);
@@ -288,6 +314,59 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 			? Object.fromEntries(Object.entries(routes).filter(([, endpoint]) => endpoint.network === "tailscale"))
 			: {};
 		this.confirmedRoutes = structuredClone(routes);
+	}
+
+	private revokeTailnetPlatform(): void {
+		const current = this.platform?.admission.current();
+		if (current?.management?.network === "tailscale" || current?.auth?.network === "tailscale") {
+			this.platformNeedsDrain = true;
+			this.platform?.admission.update({
+				management: current.management?.network === "internet" ? current.management : undefined,
+				auth: current.auth?.network === "internet" ? current.auth : undefined,
+			});
+		}
+	}
+
+	private async applyPlatform(routes: Record<string, Endpoint>, verify = false): Promise<void> {
+		const { admission, select } = this.platform!;
+		const desired = select(routes);
+		const current = admission.current();
+		const available = (host: PlatformAuthority | undefined) =>
+			host?.network === "tailscale" && !this.gatewayReady ? undefined : host;
+		const same = (a: PlatformAuthority | undefined, b: PlatformAuthority | undefined) =>
+			a?.network === b?.network && a?.origin === b?.origin;
+		const management = available(desired.management);
+		const auth = available(desired.auth);
+		const retained = {
+			management: same(management, current.management) ? current.management : undefined,
+			auth: same(auth, current.auth) ? current.auth : undefined,
+		};
+		const changed = this.platformNeedsDrain || !same(management, current.management) || !same(auth, current.auth);
+		admission.update(retained);
+		try {
+			if (changed && this.envoy.waitForDrain) {
+				await this.envoy.configureRoutes(routes, true, this.gatewayAddress, this.gatewayReady, retained);
+				await this.envoy.waitForDrain();
+			} else if (changed) throw new IngressCutoverError();
+			const next = { management: retained.management ?? management, auth: retained.auth ?? auth };
+			await this.envoy.configureRoutes(routes, verify || changed, this.gatewayAddress, this.gatewayReady, next);
+			const admitsTailnet = next.management?.network === "tailscale" || next.auth?.network === "tailscale";
+			if ((changed || verify) && admitsTailnet && !(await this.gatewayProbe?.())) {
+				this.gatewayReady = false;
+				this.revokeTailnetPlatform();
+				await this.envoy.configureRoutes(routes, true, this.gatewayAddress, false, admission.current());
+				throw new IngressCutoverError();
+			}
+			this.confirmedRoutes = structuredClone(routes);
+			admission.update(next);
+			this.confirmedPlatform = desired;
+			this.platformNeedsDrain = false;
+		} catch (error) {
+			admission.update({});
+			this.confirmedPlatform = undefined;
+			this.platformNeedsDrain = true;
+			throw error;
+		}
 	}
 
 	private async ensureTailnetCutover(id: string, endpoint: Endpoint): Promise<void> {

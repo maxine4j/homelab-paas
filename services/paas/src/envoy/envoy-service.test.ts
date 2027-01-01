@@ -47,6 +47,57 @@ const ordinaryRoutes = (hosts: TestVirtualHost[]): TestRoute[] =>
 		.flatMap((host) => host.routes)
 		.filter((route) => route.route && !route.route.idle_timeout && !route.route.upgrade_configs);
 
+test("places management and auth independently and excludes tailnet names from the public redirect", async () => {
+	let configuration: EnvoyConfiguration | undefined;
+	const service = new EnvoyService(
+		{
+			bootstrap: async () => {},
+			apply: async (value) => {
+				configuration = value;
+			},
+		},
+		testConfig({
+			ingress: {
+				baseDomain: "example.test",
+				httpPort: 8081,
+				httpsPort: 9443,
+				management: { network: "tailscale" },
+			},
+			services: { demo: { remote: "local", branch: "main", descriptorPath: "/demo.yaml" } },
+		}),
+	);
+	const hosts = (name: string) =>
+		configuredHosts(
+			{
+				clusters: [],
+				listeners: configuration!.listeners.filter((listener) => listener.name === name),
+			},
+			true,
+		);
+	const web = { address: "10.0.0.2", port: 3000, network: "internet" as const, auth: true };
+	await service.configureRoutes({ "app.demo": web }, false, "172.27.0.2", true);
+	expect(hosts("http").flatMap((host) => host.domains)).toEqual([
+		"auth.example.test",
+		"auth.example.test:*",
+		"app.demo.example.test",
+		"app.demo.example.test:*",
+	]);
+	expect(hosts("https").map((host) => host.name)).toEqual(["auth", "app.demo"]);
+	const gateway = "tailscale-172.27.0.2";
+	expect(hosts(gateway).map((host) => host.name)).toEqual(["health", "management"]);
+	const management = hosts(gateway).find(({ name }) => name === "management")!;
+	expect(management.domains).toEqual(["example.test:8443"]);
+	expect(
+		management.routes.filter((route) => route.route).every((route) => route.route!.cluster === "paas-tailscale"),
+	).toBe(true);
+	await service.configureRoutes({ "app.demo": { ...web, auth: false } }, false, "172.27.0.2", true);
+	expect(hosts("https").map((host) => host.name)).toEqual(["app.demo"]);
+	expect(hosts(gateway).map((host) => host.name)).toEqual(["health", "auth", "management"]);
+	await service.configureRoutes({}, false, "172.27.0.2", false);
+	expect(hosts(gateway).map((host) => host.name)).toEqual(["health"]);
+	expect(hosts("http")).toEqual([]);
+});
+
 test.each([443])("binds gateway health exclusively to its IPv4 bridge address (TLS %s)", async (httpsPort) => {
 	let configuration: EnvoyConfiguration | undefined;
 	const envoy = new EnvoyService(
@@ -370,6 +421,7 @@ test.each([undefined, 443])(
 		expect(text).toContain('"domains":["admin.demo.example.test","admin.demo.example.test:*"]');
 		expect(configuration?.clusters.map(({ name }) => name)).toEqual([
 			"paas",
+			"paas-tailscale",
 			"paas-auth",
 			"paas-auth-tailscale",
 			"service-admin.demo",
@@ -451,6 +503,7 @@ test("formats service destinations, health checks, stable hostnames, and withdra
 	await service.configureRoutes({});
 	expect(configurations.at(-1)?.clusters.map(({ name }) => name)).toEqual([
 		"paas",
+		"paas-tailscale",
 		"paas-auth",
 		"paas-auth-tailscale",
 	]);
@@ -534,7 +587,7 @@ test("secures external traffic with SDS, fail-closed authorization and isolated 
 	expect(text).toContain('"failure_mode_allow":false');
 	expect(text).toContain('"path_prefix":"/auth/check"');
 	expect(text).toContain('"allowed_upstream_headers":{"patterns":[{"exact":"cookie"},{"exact":"location"},');
-	expect(text).toContain('"name":"management","domains":["apps.example.com","apps.example.com:*"]');
+	expect(text).toContain('"name":"management","domains":["apps.example.com"]');
 	expect(text).toContain('"match":{"prefix":"/"},"route":{"cluster":"paas","timeout":"60s"}');
 	expect(text).toContain('"match":{"prefix":"/auth/"},"direct_response":{"status":404}');
 });

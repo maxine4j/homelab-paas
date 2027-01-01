@@ -46,7 +46,7 @@ The control plane's private metrics and target discovery listener uses port 9090
 
 ### Tailscale ingress DNS
 
-Optional [DigitalOcean DNS automation](configuration.md#implemented-deployment-mvp) publishes exact 300-second A and AAAA records for confirmed protected web and static hostnames and their current primary aliases. Addresses come from the verified enrolled, forwarding-ready node. IP changes update existing records of the same type in place when possible. Management uses the public base domain and enabled authentication uses the public `auth.{baseDomain}` authority. Existing HTTPS ports, OAuth URLs, certificate coverage, and ACME DNS-01 TXT handling retain their own contracts.
+Optional [DigitalOcean DNS automation](configuration.md#implemented-deployment-mvp) publishes exact 300-second A and AAAA records for confirmed protected web and static hostnames, their current primary aliases, and platform hostnames selected for tailnet ingress. Platform and workload selections come from the same confirmed routing generation. Addresses come from the verified enrolled, forwarding-ready node. IP changes update existing records of the same type in place when possible. Cached DNS answers confer no access.
 
 The DNS worker waits for the [ingress cutover barrier](#internet-to-tailscale-cutover) and listener and forwarding confirmation. It holds existing records during uncertain observations and retries provider failures independently of deployments. Confirmed pause, withdrawal, removal, or explicit disable restores adopted public records and removes platform-created private answers. When a hostname returns to internet ingress, the worker verifies the restored RRset or the public wildcard revealed by removal. A missing public fallback keeps the work pending. Keep credentials available until cleanup completes.
 
@@ -98,7 +98,7 @@ The gateway runs the digest-pinned official `tailscale/tailscale:v1.94.2` image 
 tailscale serve --bg --tcp=8443 tcp://envoy-target:18443
 ```
 
-The control plane reconciles the entire Serve mapping on this dedicated node. It withdraws the responder when disabled or when it detects an unsafe Docker topology. The control plane verifies the Serve mapping and probes HTTPS for a 204 at `https://envoy-target:18443/_paas/tailscale-ready`. Envoy reserves that response for the exact internal authority and path. Tailnet grants and device policy are operator-owned. Tailnet management ingress, DNS automation, Funnel, subnet routing, exit nodes, outbound proxies and per-app gateways are out of scope. See [enrollment and recovery](configuration.md#management-ingress-and-tailscale-enrollment).
+The control plane reconciles the entire Serve mapping on this dedicated node. It withdraws the responder when disabled or when it detects an unsafe Docker topology. The control plane verifies the Serve mapping and probes HTTPS for a 204 at `https://envoy-target:18443/_paas/tailscale-ready`. Envoy reserves that response for the exact internal authority and path. Tailnet grants and device policy are operator-owned. Funnel, subnet routing, exit nodes, outbound proxies and per-app gateways are out of scope. See [enrollment and recovery](configuration.md#management-ingress-and-tailscale-enrollment).
 
 The management API reports local forwarding readiness when the daemon has assigned addresses, the structured Serve mapping matches the generated intent and an HTTPS probe from inside the gateway receives 204. Tailnet clients also need a working peer path and permission under tailnet policy. Use a permitted tailnet peer to verify end-to-end reachability.
 
@@ -156,7 +156,7 @@ Every web or static resource, including a sole implicit primary, has this extern
 https://{resourceId}.{serviceId}.{baseDomain}
 ```
 
-The [primary resource](configuration.md#service-descriptors), selected across web and static resources together, also receives `https://{serviceId}.{baseDomain}`. Both hostnames use the resource's selected network and authentication policy. The public HTTPS listener and its HTTP redirect include only internet workload hostnames and platform hosts. Without TLS, local HTTP serves eligible internet workloads directly. The bridge listener serves only Tailscale workload hostnames over HTTPS through the tailnet node on port 8443. Matching Host and SNI cannot select a workload on a different network's listener.
+The [primary resource](configuration.md#service-descriptors), selected across web and static resources together, also receives `https://{serviceId}.{baseDomain}`. Both hostnames use the resource's selected network and authentication policy. The public HTTPS listener and its HTTP redirect include internet workload hostnames and platform hosts selected for internet ingress. Without TLS, local HTTP serves eligible internet workloads directly. The bridge listener serves tailnet workloads and selected platform hosts over HTTPS through the tailnet node on port 8443. Matching Host and SNI cannot select a workload on a different network's listener.
 
 ### Static ingress transport
 
@@ -179,7 +179,17 @@ ingress:
     port: 3000
 ```
 
-See [management ingress and enrollment](configuration.md#management-ingress-and-tailscale-enrollment) for management network and Tailscale configuration.
+### Platform ingress
+
+`ingress.management.network` applies to the entire base hostname, including the UI, assets, API, edits, passkey enrollment and live upgrades. Internet management uses the configured HTTPS port and is included in the public HTTP redirect. Tailnet management requires auth and TLS and uses HTTPS on port 8443. Management always requires an allowlisted session with auth and TLS configured. Trusted local development without auth and TLS serves management over HTTP.
+
+With authentication enabled, `auth.{baseDomain}` uses the public HTTPS port when management is internet-facing or a published internet web or static endpoint requires PaaS login. Otherwise it uses tailnet HTTPS on port 8443. An endpoint with `auth: false` or without a published route does not influence auth placement. Gateway outages affect readiness and leave the selected network in effect.
+
+Envoy forwards platform requests through private network-specific Unix sockets. The control plane checks the socket network, exact authority and current routing admission. TCP port 8080 serves health only with auth and TLS configured. Startup and platform cutover revoke affected admission and terminate affected HTTP and live connections before withdrawing routes. Replacement admission waits for active xDS confirmation and confirmed listener drain. Drain confirmation uses up to 90 attempts one second apart. Tailnet admission additionally requires verified gateway forwarding. Failed publication or drain keeps affected admission closed until reconciliation succeeds.
+
+For a tailnet management outage, use the host-local `/etc/homelab-paas/config.yaml` to repair [Tailscale enrollment](configuration.md#management-ingress-and-tailscale-enrollment). If internet access is needed during recovery, set `ingress.management.network: internet` and restart the control plane. Restore tailnet placement through the same host-local edit and restart after forwarding is healthy. Check the selected OAuth callback after changing placement.
+
+### Workload authorization
 
 Every workload request passes through Envoy's HTTP authorization filter, including local HTTP and WebSocket handshakes. Envoy selects `auth.sock` for internet traffic and `tail-auth.sock` for Tailscale traffic. The receiving Unix socket supplies the trusted ingress network. The TCP application listener rejects authorization checks and has no static serving handler.
 
@@ -187,7 +197,7 @@ Envoy discards caller-supplied route bindings and writes `x-paas-route-binding` 
 
 A resource with `auth: true` requires a valid platform session and receives verified identity headers. A resource with `auth: false` uses its own application authentication and receives no platform identity. Envoy removes caller-supplied identity headers in both modes. The check strips platform session, OAuth and passkey cookies while preserving application cookies and the application `Authorization` header. Missing or inconsistent route policy and authorization errors fail closed.
 
-The public auth virtual host serves sign-in. The return URL must use the HTTPS authority of a configured internet or Tailscale workload, including port 8443 for Tailscale, or the configured management authority.
+The selected auth virtual host serves sign-in. Return URLs must use the selected management HTTPS authority or the HTTPS authority of an eligible published workload hostname or current primary alias, including port 8443 for Tailscale. The chooser and both providers validate destinations at initiation and completion and preserve paths and queries.
 
 ### Workload WebSockets
 
@@ -201,7 +211,7 @@ Platform authorization is checked only at the initial handshake. Session expiry 
 
 The configured GitHub user allowlist governs both GitHub OAuth and passkey access. `AuthService` derives the GitHub callback URL from the configured ingress domain and HTTPS port and supplies the same URL to GitHub for authorization and token exchange. See [configuration](configuration.md#implemented-deployment-mvp) for the URL to register.
 
-Workload and management requests that require a session redirect to `https://auth.{baseDomain}/auth/login` on the configured public HTTPS port, carrying the original URL as `redirect_uri`. The chooser and both providers share the [return authority validation](#ingress-authorization).
+Workload and management requests that require a session redirect to the [selected auth authority](#platform-ingress) at `/auth/login`, carrying the original URL as `redirect_uri`. Register `https://auth.{baseDomain}/auth/callback` with the GitHub OAuth application, including the configured nondefault public HTTPS port or `:8443` when auth is on the tailnet. Authorization and token exchange use the same server-derived callback. OAuth state and passkey login attempts expire when their auth admission is superseded.
 
 Only the auth virtual host routes the exact chooser (`/auth/login`), GitHub OAuth (`/oauth/github/login` and `/auth/callback`), and passkey sign-in (`/auth/passkey/options` and `/auth/passkey/verify`) paths. It also serves built files under `/assets/`, rejects management and authorization paths, and has no SPA fallback. The chooser renders **Continue with GitHub** using the server-validated destination so the link works without JavaScript. JavaScript preserves any inherited URL fragment and enables **Sign in with a passkey** for supported browsers and destinations. The chooser prohibits framing and suppresses referrers. Signed, ten-minute OAuth state is bound to a random browser nonce in a host-only, secure, HTTP-only cookie and cleared on callback.
 

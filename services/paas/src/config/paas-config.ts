@@ -505,10 +505,8 @@ export function parseConfig(value: unknown): PlatformConfig {
 	const { data } = result;
 	if (Boolean(data.auth) !== Boolean(data.tls) || (!data.tls && data.ingress.httpsPort !== undefined))
 		throw new Error("Invalid platform configuration: auth and TLS must be configured together");
-	if (data.ingress.management.network === "tailscale") {
-		if (!data.tls) throw new Error("Invalid platform configuration: Tailscale management ingress requires TLS");
-		throw new Error("Invalid platform configuration: Tailscale management ingress is unsupported");
-	}
+	if (data.ingress.management.network === "tailscale" && !data.tls)
+		throw new Error("Invalid platform configuration: Tailscale management ingress requires TLS");
 	if (data.auth) {
 		data.ingress.httpsPort ??= 443;
 		if (data.ingress.httpPort === data.ingress.httpsPort || "auth" in data.services)

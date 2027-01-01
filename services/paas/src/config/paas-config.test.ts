@@ -264,9 +264,7 @@ test("management network defaults to internet and has no authentication override
 	expect(() => parseConfig({ ...authenticatedConfig, ingress, auth: undefined, tls: undefined })).toThrow(
 		"Tailscale management ingress requires TLS",
 	);
-	expect(() => parseConfig({ ...authenticatedConfig, ingress })).toThrow(
-		"Tailscale management ingress is unsupported",
-	);
+	expect(parseConfig({ ...authenticatedConfig, ingress }).ingress.management).toEqual({ network: "tailscale" });
 });
 
 test.each([
@@ -386,6 +384,7 @@ test.each([
 	{ ingress: { baseDomain: "other.example.com" } },
 	{ ingress: { baseDomain: "apps.example.com", httpPort: 8080 } },
 	{ ingress: { baseDomain: "apps.example.com", httpsPort: 8443 } },
+	{ ingress: { ...authenticatedConfig.ingress, management: { network: "tailscale" } } },
 	{ auth: undefined, tls: undefined },
 ])("rejects startup topology changes while preserving every previous setting: %j", async (change) => {
 	let content = JSON.stringify(authenticatedConfig);

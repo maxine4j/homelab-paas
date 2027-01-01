@@ -244,6 +244,7 @@ test("drain confirmation requires both gauges at zero and retries missing stats 
 			[chains, 0],
 		]),
 	];
+	const allSamples = [...samples];
 	transport.readDrainStats = async () => {
 		const sample = samples.shift();
 		if (!sample) throw new Error("Admin timeout");
@@ -253,5 +254,8 @@ test("drain confirmation requires both gauges at zero and retries missing stats 
 		new EnvoyClient(transport, async () => {}, { attempts: 3, intervalMs: 0 }).waitForDrain(),
 	).rejects.toThrow(EnvoyClientError);
 	await new EnvoyClient(transport, async () => {}, { attempts: 1, intervalMs: 0 }).waitForDrain();
+	expect(samples).toEqual([]);
+	samples.push(...allSamples);
+	await new EnvoyClient(transport, async () => {}, { attempts: 1, intervalMs: 0, drainAttempts: 4 }).waitForDrain();
 	expect(samples).toEqual([]);
 });

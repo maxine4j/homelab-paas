@@ -34,7 +34,7 @@ const assertion: PasskeyAssertion = {
 	},
 };
 
-const fixture = () => {
+const fixture = (authIngress?: () => { origin: string; revision: string }) => {
 	let now = 0;
 	const attempts = new PasskeyAttempts<PasskeyAuthenticationAttempt>(() => now);
 	const rateLimit = new PasskeyLoginRateLimit(() => now);
@@ -66,6 +66,7 @@ const fixture = () => {
 		attempts,
 		rateLimit,
 		generateNonce,
+		authIngress,
 	);
 	return {
 		service,
@@ -83,6 +84,16 @@ const fixture = () => {
 		},
 	};
 };
+
+test("rejects a pending assertion when the auth admission has been replaced on the same origin", async () => {
+	let revision = "first";
+	const f = fixture(() => ({ origin, revision }));
+	await f.begin();
+	revision = "replacement";
+	await expect(f.finish()).rejects.toMatchObject({ code: "attempt" });
+	expect(f.webauthn.verifyAuthentication).not.toHaveBeenCalled();
+	expect(f.issue).not.toHaveBeenCalled();
+});
 
 test.each([0, 7])(
 	"commits counter %i and returns the stored destination with the credential owner's session",

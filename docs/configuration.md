@@ -32,7 +32,7 @@ Migration: the temporary `git.fetchIntervalSeconds` field is removed and rejecte
 
 The optional top-level `releaseTrack` selects the control-plane release track for [Cluster → Versions](management-ui.md#paas-version-discovery). It accepts `stable` (default) or `latest` and is editable without restarting.
 
-GitHub client ID, client secret, and a nonempty username allowlist are required when authentication is enabled. Username matching is case-insensitive. `AuthService` derives the callback as `https://auth.{baseDomain}/auth/callback`, including `:{httpsPort}` for a nonstandard HTTPS port; `callbackUrl` is not a configurable field. Register this derived URL in the GitHub OAuth application. The service ID `auth` is reserved in this mode. Session issuer, audience, signing key (at least 32 characters), and positive integer lifetime in seconds are required. TLS requires an ACME email and DigitalOcean API token; provider selection is fixed to `digitalocean`. Certificate paths, production ACME directory, and renewal timing are platform-owned; see [TLS](networking-and-auth.md#tls).
+GitHub client ID, client secret, and a nonempty username allowlist are required when authentication is enabled. Username matching is case-insensitive. Register the [server-derived OAuth callback](networking-and-auth.md#github-passkeys-and-jwt-sessions) in the GitHub OAuth application. The service ID `auth` is reserved in this mode. Session issuer, audience, signing key (at least 32 characters), and positive integer lifetime in seconds are required. TLS requires an ACME email and DigitalOcean API token. Provider selection is fixed to `digitalocean`. See [TLS](networking-and-auth.md#tls) for platform-owned certificate paths, the ACME directory and renewal timing.
 
 `tls.dns.reconcileTailscale` defaults to `false`. Set it to `true` to reconcile exact protected workload names and their primary aliases in DigitalOcean DNS. Use the [ingress DNS runbook](networking-and-auth.md#tailscale-ingress-dns) to prepare public records, authorize takeover, or disable automation.
 
@@ -61,7 +61,7 @@ services:
 
 ### Management ingress and Tailscale enrollment
 
-`ingress.management.network` defaults to `internet` and accepts `internet` or `tailscale`. The management object accepts only `network`. With platform auth and TLS configured, management requires a platform session. Trusted local development without auth/TLS continues to serve unauthenticated HTTP. Selecting `tailscale` requires TLS and is rejected at startup and reload until tailnet routing is supported. Rejected reloads retain the last accepted configuration.
+`ingress.management.network` defaults to `internet` and accepts `internet` or `tailscale`. The management object accepts only `network`. Selecting `tailscale` requires auth and TLS. Ingress changes require a control-plane restart. Rejected reloads retain the last accepted configuration. See [platform ingress](networking-and-auth.md#platform-ingress) for network selection, access and outage recovery.
 
 The optional top-level `tailscale` section enables one persistent gateway on the next accepted configuration reload. Add `tailscale: {}` for keyless operation. Omit the section to disable the gateway, remove its container and withdraw its dedicated health listener. The enrollment record and daemon state are retained on disable. Port 18443 is reserved for the gateway HTTPS listener while enabled.
 

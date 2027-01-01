@@ -6,6 +6,7 @@ import type { Frontend } from "../../frontend/frontend-service.ts";
 import { routeBindingHeader, workloadHostId } from "../../reconciler/networking/route-binding.ts";
 import { logger } from "../../util/logger.ts";
 import type { AuthorizationLogFields } from "../../util/types.ts";
+import type { PlatformIngress } from "../types.ts";
 import type { IAuthService } from "./auth-service.ts";
 import { AuthenticationError } from "./auth-service.ts";
 import type { IPasskeyAuthentication } from "./passkey-authentication.ts";
@@ -17,20 +18,30 @@ const stateCookie = "__Host-paas_oauth";
 interface AuthRouterDependencies {
 	frontend?: Frontend;
 	passkeys?: IPasskeyAuthentication;
+	platform?: () => PlatformIngress;
+	validTarget?: (value: unknown) => string | undefined;
 }
 
 const createRouter = (
 	auth: IAuthService | undefined,
 	config: IPaasConfig,
 	dependencies?: AuthRouterDependencies,
-	checks?: { network: IngressNetwork; authorize: IAuthService["authorize"] },
+	checks?: { network: IngressNetwork; authorize: IAuthService["authorize"]; platform?: () => PlatformIngress },
 ): Router => {
 	const routing = () => {
+		const selected = (checks?.platform ?? dependencies?.platform)?.();
+		if (selected)
+			return {
+				authAuthority: selected.auth?.authority ?? "",
+				managementAuthority: selected.management?.authority,
+				managementNetwork: selected.management?.network,
+			};
 		const { baseDomain, httpsPort } = config.getIngressConfig();
 		const authority = (host: string) => `${host}${httpsPort === 443 ? "" : `:${httpsPort}`}`;
 		return {
 			authAuthority: authority(`auth.${baseDomain}`),
 			managementAuthority: authority(baseDomain),
+			managementNetwork: "internet",
 		};
 	};
 	const routeIdentity = (host: string, network: IngressNetwork = "internet"): string | undefined => {
@@ -50,11 +61,11 @@ const createRouter = (
 	};
 	if (checks)
 		return new Router().all(/^\/auth\/check(?:\/.*)?$/, async (ctx) => {
-			const { authAuthority, managementAuthority } = routing();
+			const { authAuthority, managementAuthority, managementNetwork } = routing();
 
 			ctx.set("Cache-Control", "no-store");
 			const serviceId = routeIdentity(ctx.get("host"), checks.network);
-			const management = checks.network === "internet" && ctx.get("host") === managementAuthority;
+			const management = checks.network === managementNetwork && ctx.get("host") === managementAuthority;
 			const fields: AuthorizationLogFields = { authReason: "unknown-host" };
 			ctx.state["authorization"] = fields;
 			if (!serviceId && !management) {
@@ -79,7 +90,7 @@ const createRouter = (
 				if (decision === "login") {
 					fields.authReason = "login-required";
 					const path = ctx.originalUrl.slice("/auth/check".length);
-					if (!auth || !path.startsWith("/") || path.startsWith("//")) {
+					if (!auth || !authAuthority || !path.startsWith("/") || path.startsWith("//")) {
 						fields.authReason = "invalid-path";
 						ctx.status = 403;
 						return;
@@ -119,25 +130,27 @@ const createRouter = (
 			}
 		});
 	if (!auth) throw new Error("Sign-in requires authentication");
-	const validTarget = (value: unknown): string | undefined => {
-		const { authAuthority, managementAuthority } = routing();
+	const validTarget =
+		dependencies?.validTarget
+		?? ((value: unknown): string | undefined => {
+			const { authAuthority, managementAuthority } = routing();
 
-		if (typeof value !== "string") return undefined;
-		try {
-			const url = new URL(value);
-			return url.protocol === "https:"
-				&& !url.username
-				&& !url.password
-				&& url.host !== authAuthority
-				&& (routeIdentity(url.host) !== undefined
-					|| routeIdentity(url.host, "tailscale") !== undefined
-					|| url.host === managementAuthority)
-				? url.href
-				: undefined;
-		} catch {
-			return undefined;
-		}
-	};
+			if (typeof value !== "string") return undefined;
+			try {
+				const url = new URL(value);
+				return url.protocol === "https:"
+					&& !url.username
+					&& !url.password
+					&& url.host !== authAuthority
+					&& (routeIdentity(url.host) !== undefined
+						|| routeIdentity(url.host, "tailscale") !== undefined
+						|| url.host === managementAuthority)
+					? url.href
+					: undefined;
+			} catch {
+				return undefined;
+			}
+		});
 	const sessionHeader = (session: string) =>
 		`${sessionCookie}=${session}; Domain=${config.getIngressConfig().baseDomain}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${config.getAuthConfig()!.session.ttlSeconds}`;
 	const passkeyLogin = createPasskeyLoginRouter(
@@ -237,4 +250,5 @@ export const createAuthorizationRouter = (
 	authorize: IAuthService["authorize"],
 	network: IngressNetwork,
 	auth?: IAuthService,
-): Router => createRouter(auth, config, undefined, { network, authorize });
+	platform?: () => PlatformIngress,
+): Router => createRouter(auth, config, undefined, { network, authorize, platform });

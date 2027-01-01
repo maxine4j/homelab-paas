@@ -41,7 +41,13 @@ export class JwtClient implements IJwtClient {
 			const common = z.object({ purpose: z.literal(purpose), exp: z.number().finite() });
 			return purpose === "session"
 				? sessionSchema.parse(common.passthrough().parse(payload))
-				: common.extend({ nonce: z.string().min(1), redirectUri: z.string().min(1) }).parse(payload);
+				: common
+						.extend({
+							nonce: z.string().min(1),
+							redirectUri: z.string().min(1),
+							authRevision: z.string().min(1).optional(),
+						})
+						.parse(payload);
 		} catch {
 			return undefined;
 		}

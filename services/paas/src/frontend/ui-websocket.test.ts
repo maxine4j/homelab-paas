@@ -4,8 +4,61 @@ import { createServer } from "node:http";
 import { expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
 
+import { PlatformAdmission } from "../ingress/platform-admission.ts";
+import type { PlatformAuthority } from "../ingress/types.ts";
 import { sleep } from "../util/sleep.ts";
 import { UiWebSocket } from "./ui-websocket.ts";
+
+test("cancels live subscriptions synchronously when ingress admission is revoked", async () => {
+	const management: PlatformAuthority = {
+		network: "tailscale",
+		authority: "management.test:8443",
+		origin: "https://management.test:8443",
+	};
+	const ingress = new PlatformAdmission();
+	ingress.update({ management });
+	const cancel = vi.fn();
+	const server = createServer();
+	const adapter = new UiWebSocket(
+		{
+			subscribe: (id, target, receive) => {
+				receive({ type: "snapshot", id, target, data: [] });
+				return cancel;
+			},
+		},
+		() => management.origin,
+		undefined,
+		sleep,
+		{
+			allowed: (request) => ingress.match("tailscale", request.headers.host) === management,
+			retain: (_request, terminate) => ingress.retain(management, terminate),
+		},
+	);
+	adapter.attach(server);
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	const address = server.address();
+	if (!address || typeof address === "string") throw new Error("Missing test server address");
+	const url = `ws://127.0.0.1:${address.port}/api/ui/live`;
+	const headers = { host: management.authority, origin: management.origin };
+	const socket = new WebSocket(url, { headers });
+	try {
+		await once(socket, "open");
+		const first = once(socket, "message");
+		socket.send(JSON.stringify({ type: "subscribe", id: "1", target: { kind: "services" } }));
+		await first;
+		const closed = once(socket, "close");
+		ingress.update({});
+		expect(cancel).toHaveBeenCalledOnce();
+		await closed;
+		const stale = new WebSocket(url, { headers });
+		await expect(once(stale, "open")).rejects.toThrow("403");
+	} finally {
+		socket.terminate();
+		await adapter.close();
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	}
+});
 
 test("upgrade protects origin/session, pushes initial subscriptions, closes malformed messages and cleans up", async () => {
 	const server = createServer();

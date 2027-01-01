@@ -18,6 +18,7 @@ export interface SessionClaims extends AuthedUserDetails {
 export interface TokenClaims extends Partial<SessionClaims> {
 	nonce?: string;
 	redirectUri?: string;
+	authRevision?: string;
 }
 export interface EnrollmentSession {
 	userId: string;
@@ -109,6 +110,7 @@ export interface PasskeyAuthenticationOptions {
 export interface PasskeyAuthenticationAttempt {
 	challenge: string;
 	redirectUri: string;
+	authRevision?: string;
 }
 
 export interface PasskeyAuthenticationLogin {

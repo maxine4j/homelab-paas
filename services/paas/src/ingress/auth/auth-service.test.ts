@@ -52,7 +52,11 @@ test("denies an alias check from an old listener after desired primary policy ch
 	expect(await f.service.authorize("demo", undefined, "admin.demo;v2-internet-session-web")).toBe("missing");
 	expect(await f.service.authorize("demo", undefined, "admin.demo;v2-internet-anonymous-web")).toBe("allowed");
 });
-const fixture = (httpsPort = 443, baseDomain = "example.test") => {
+const fixture = (
+	httpsPort = 443,
+	baseDomain = "example.test",
+	authIngress?: () => { origin: string; revision: string },
+) => {
 	let now = 1_800_000_000_000;
 	const config = testConfig({ ingress: { httpPort: 80, baseDomain, httpsPort } });
 	const tokens = new JwtClient(config, () => now);
@@ -73,6 +77,7 @@ const fixture = (httpsPort = 443, baseDomain = "example.test") => {
 			config,
 			() => (nextId++ === 0 ? "random-nonce" : `random-id-${nextId}`),
 			{ getAll },
+			authIngress,
 		),
 		tokens,
 		config,
@@ -83,6 +88,19 @@ const fixture = (httpsPort = 443, baseDomain = "example.test") => {
 		},
 	};
 };
+
+test("uses the selected callback for exchange and rejects state after admission changes", async () => {
+	const origin = "https://auth.example.test:8443";
+	let revision = "first";
+	const f = fixture(9443, "example.test", () => ({ origin, revision }));
+	const login = f.service.beginLogin("https://example.test:8443/path?q=1");
+	expect(f.provider.getLoginUrl).toHaveBeenCalledWith(login.state, `${origin}/auth/callback`);
+	await f.service.completeLogin("code", login.state, login.nonce);
+	expect(f.provider.fetchAccessToken).toHaveBeenCalledExactlyOnceWith("code", `${origin}/auth/callback`);
+	revision = "replacement";
+	await expect(f.service.completeLogin("code", login.state, login.nonce)).rejects.toThrow("Authentication failed");
+	expect(f.provider.fetchAccessToken).toHaveBeenCalledOnce();
+});
 
 test("binds login state to the browser and return target before issuing an allowlisted session", async () => {
 	const f = fixture();
