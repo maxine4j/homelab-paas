@@ -9,6 +9,7 @@ import { ConfigEditError } from "../config/paas-config.ts";
 import { SecretEditError } from "../config/secret-store.ts";
 import { GitRefreshError } from "../git/git-refresh-service.ts";
 import { RedeployError, ServiceLifecycleError } from "../reconciler/reconciler-service.ts";
+import type { ITailscaleManagement } from "../tailscale/tailscale-reconciler.ts";
 import { UpdateLaunchError } from "../update/update-launcher.ts";
 import { UpdateStore, type IUpdateStore } from "../update/update-store.ts";
 import * as files from "../util/file.ts";
@@ -23,7 +24,11 @@ const updateImage = `ghcr.io/example/paas@sha256:${"a".repeat(64)}`;
 const updateHeaders = { origin: updateOrigin, "x-paas-update": "1", "content-type": "application/json" };
 const updateBody = JSON.stringify({ image: updateImage });
 
-const fixture = async (authenticated: boolean | "unconfigured" = true, updateStatus?: IUpdateStore["readLatest"]) => {
+const fixture = async (
+	authenticated: boolean | "unconfigured" = true,
+	updateStatus?: IUpdateStore["readLatest"],
+	tailscale?: ITailscaleManagement,
+) => {
 	const calls: unknown[] = [];
 	const updateConfig = vi.fn(async (_update: unknown) => ({ config: {}, revision: "saved", fields: [] }));
 	const service: IPaasUiService = {
@@ -104,6 +109,7 @@ const fixture = async (authenticated: boolean | "unconfigured" = true, updateSta
 		undefined,
 		{ discover },
 		{ launch, readLatest, history, release },
+		tailscale,
 	);
 	const responseClosed = Promise.withResolvers<void>();
 	const requestHandled = Promise.withResolvers<void>();
@@ -137,6 +143,45 @@ const fixture = async (authenticated: boolean | "unconfigured" = true, updateSta
 		requestHandled: requestHandled.promise,
 	};
 };
+
+test("Tailscale status and recovery require an authenticated session and recovery requires same-origin JSON", async () => {
+	const authKey = "recovery-sentinel";
+	const getStatus = vi.fn<ITailscaleManagement["getStatus"]>(() => ({
+		state: "recovery-required",
+		reason: "identity-lost",
+		addresses: [],
+		forwardingReady: false,
+	}));
+	const requestRecovery = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+	const tailscale = { getStatus, requestRecovery };
+	const unauthenticated = await fixture("unconfigured", undefined, tailscale);
+	const authenticated = await fixture(true, undefined, tailscale);
+	const path = "/api/ui/cluster/tailscale";
+	const post = (origin: string, headers: Record<string, string>, body = JSON.stringify({ authKey })) =>
+		fetch(`${origin}${path}/re-enroll`, { method: "POST", headers, body });
+	const validHeaders = { origin: authenticated.origin, "x-paas-config": "1", "content-type": "application/json" };
+	const logs = captureLogs();
+	try {
+		expect((await fetch(unauthenticated.origin + path)).status).toBe(401);
+		expect((await post(unauthenticated.origin, validHeaders)).status).toBe(401);
+		expect((await post(authenticated.origin, { ...validHeaders, origin: "https://other.test" })).status).toBe(403);
+		expect((await post(authenticated.origin, { ...validHeaders, "x-paas-config": "" })).status).toBe(403);
+		expect((await post(authenticated.origin, { ...validHeaders, "content-type": "text/plain" })).status).toBe(415);
+		expect((await post(authenticated.origin, validHeaders, `{"authKey":"${authKey}`)).status).toBe(400);
+		expect(requestRecovery).not.toHaveBeenCalled();
+		const accepted = await post(authenticated.origin, validHeaders);
+		expect(accepted.status).toBe(202);
+		expect((await accepted.text()).includes(authKey)).toBe(false);
+		expect(requestRecovery).toHaveBeenCalledWith({ authKey });
+		expect((await post(authenticated.origin, validHeaders)).status).toBe(409);
+		expect(await (await fetch(authenticated.origin + path)).json()).toEqual(getStatus());
+		expect(logs.lines.join("").includes(authKey)).toBe(false);
+	} finally {
+		logs.restore();
+		await unauthenticated.close();
+		await authenticated.close();
+	}
+});
 
 test.each([false, "unconfigured"] as const)("update requires a management session (%s)", async (authenticated) => {
 	const f = await fixture(authenticated, async () => undefined);

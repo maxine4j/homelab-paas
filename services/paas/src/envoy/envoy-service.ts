@@ -12,7 +12,7 @@ export interface IEnvoyService {
 	/** Seed missing discovery before accepting startup traffic. Rejects with EnvoyClientError. */
 	bootstrap(): Promise<void>;
 	/** Replace service routes and confirm activation. Rejects with EnvoyClientError. */
-	configureRoutes(endpoints: Record<string, Endpoint>, verify?: boolean): Promise<void>;
+	configureRoutes(endpoints: Record<string, Endpoint>, verify?: boolean, gatewayAddress?: string): Promise<void>;
 }
 
 /** Generates external routing, authorization and filesystem SDS configuration. */
@@ -26,7 +26,9 @@ export class EnvoyService implements IEnvoyService {
 		await this.client.bootstrap();
 	}
 
-	async configureRoutes(endpoints: Record<string, Endpoint>, verify = false): Promise<void> {
+	async configureRoutes(endpoints: Record<string, Endpoint>, verify = false, gatewayAddress?: string): Promise<void> {
+		if (gatewayAddress !== undefined && isIP(gatewayAddress) !== 4) throw new EnvoyClientError();
+		const gateway = gatewayAddress ? [this.gatewayListener(gatewayAddress)] : [];
 		const ingress = this.config.getIngressConfig();
 		const entries = Object.entries(endpoints).sort(([a], [b]) => a.localeCompare(b));
 		for (const [, endpoint] of entries) {
@@ -86,7 +88,7 @@ export class EnvoyService implements IEnvoyService {
 			})),
 		];
 		if (ingress.httpsPort) {
-			await this.client.apply({ clusters, listeners: this.secureListeners(entries) }, verify);
+			await this.client.apply({ clusters, listeners: [...this.secureListeners(entries), ...gateway] }, verify);
 			return;
 		}
 		if (entries.some(([, endpoint]) => endpoint.public === false)) throw new EnvoyClientError();
@@ -94,6 +96,7 @@ export class EnvoyService implements IEnvoyService {
 			{
 				clusters,
 				listeners: [
+					...gateway,
 					{
 						"@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
 						name: "http",
@@ -146,6 +149,49 @@ export class EnvoyService implements IEnvoyService {
 			},
 			verify,
 		);
+	}
+
+	private gatewayListener(address: string) {
+		return {
+			"@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
+			name: `tailscale-health-${address}`,
+			address: socket(address, 18443),
+			// Envoy can load the persisted snapshot before Docker repairs its bridge attachment.
+			freebind: true,
+			filter_chains: [
+				{
+					filters: [
+						{
+							name: "envoy.filters.network.http_connection_manager",
+							typed_config: {
+								"@type":
+									"type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+								stat_prefix: "tailscale_health",
+								route_config: {
+									name: "tailscale-health",
+									virtual_hosts: [
+										{
+											name: "health",
+											domains: ["*"],
+											routes: [{ match: { prefix: "/" }, direct_response: { status: 204 } }],
+										},
+									],
+								},
+								http_filters: [
+									{
+										name: "envoy.filters.http.router",
+										typed_config: {
+											"@type":
+												"type.googleapis.com/envoy.extensions.filters.http.router.v3.Router",
+										},
+									},
+								],
+							},
+						},
+					],
+				},
+			],
+		};
 	}
 
 	private ingressHeaders(https: boolean) {

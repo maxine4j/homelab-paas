@@ -4,6 +4,8 @@ import fs from "node:fs/promises";
 export interface FileWriteOptions {
 	mode?: number;
 	flag?: string;
+	/** Atomic writers run this after staging the replacement and before renaming it. */
+	beforeRename?: () => Promise<void>;
 }
 export type FileWriter = (path: string, data: string | Uint8Array, options?: FileWriteOptions) => Promise<void>;
 export const writeFile: FileWriter = async (path, data, options) => {
@@ -40,6 +42,7 @@ export const atomicWriteFile: FileWriter = async (path, data, options) => {
 		} finally {
 			await handle.close();
 		}
+		await options?.beforeRename?.();
 		await fs.rename(temporary, path);
 	} finally {
 		await fs.rm(temporary, { force: true });

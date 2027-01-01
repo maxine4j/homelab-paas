@@ -72,4 +72,10 @@ Application volumes support generated resource-scoped storage, service-scoped na
 
 Configuration and credential files must have restricted permissions. Secrets must not appear in status responses. Operator logs retain full failure diagnostics under the [backend logging contract](development.md#backend-logging).
 
+### Tailscale gateway state
+
+The cluster-bound enrollment record lives at `/var/homelab-paas/_paas/tailscale/enrollment.json`. Keep it alongside the corresponding `node/` daemon state, which contains private node credentials. The gateway mounts only `node/` and the generated `forward/` directory. Enrollment records, daemon state and archived state are retained by cleanup. Directories use mode `0700` and credential and record files use `0600`.
+
+To back up or restore a gateway, disable it and wait for the gateway container to be removed. Back up or restore `enrollment.json` and the corresponding `node/` together with their original permissions and ownership for the same cluster ID. Re-enable with `tailscale: {}`. Keep backup copies protected as credentials. Losing both the record and daemon state is indistinguishable from a fresh installation without an external record.
+
 See [configuration](configuration.md) for input formats, [networking and authentication](networking-and-auth.md) for traffic and identity, [reconciliation and deployments](reconciliation-and-deployments.md) for lifecycle behaviour, and [managed resources](managed-resources.md) for database and broker presets.

@@ -5,7 +5,9 @@ import { expect, test } from "vitest";
 import { readFile } from "../util/file.ts";
 import { TestPaasConfig as PaasConfig } from "../util/test/config.ts";
 import { captureLogs } from "../util/test/logs.ts";
-import { decodeDescriptorYaml, parseConfig } from "./paas-config.ts";
+import { parseYaml } from "../util/yaml.ts";
+import { FileConfigStore } from "./config-store.ts";
+import { decodeDescriptorYaml, parseConfig, PaasConfig as WritablePaasConfig } from "./paas-config.ts";
 
 test("Forgejo keeps authenticated internet HTTP and a separate SSH host port", async () => {
 	const content = await readFile(fileURLToPath(new URL("../../../git/git.sd.yaml", import.meta.url)));
@@ -268,7 +270,6 @@ test("management network defaults to internet and has no authentication override
 });
 
 test.each([
-	{},
 	{ authKey: "" },
 	{ authKey: "  " },
 	{ authKey: 1 },
@@ -280,6 +281,48 @@ test.each([
 	expect(() => parseConfig({ ...authenticatedConfig, tailscale })).toThrow(
 		new Error("Invalid platform configuration: check Tailscale enrollment settings"),
 	);
+});
+
+test("claims only the accepted Tailscale key revision and reloads enablement", async () => {
+	const value = { ...authenticatedConfig, tailscale: { authKey: "test-enrollment-sentinel" } };
+	let content = JSON.stringify(value);
+	let editBeforeRename: string | undefined;
+	const config = new WritablePaasConfig(
+		new FileConfigStore(
+			async () => content,
+			async (_path, next, options) => {
+				if (editBeforeRename !== undefined) content = editBeforeRename;
+				await options?.beforeRename?.();
+				content = String(next);
+			},
+		),
+	);
+	await config.load();
+	const claim = config.getTailscaleClaim()!;
+	expect(JSON.stringify(config.getEditableConfig())).not.toContain(claim.authKey);
+	content = JSON.stringify({ ...value, releaseTrack: "stable" });
+	expect(await config.consumeTailscaleKey(claim.revision, claim.authKey!)).toBe(false);
+	expect(content).toContain(claim.authKey);
+	await config.reload();
+	editBeforeRename = JSON.stringify({
+		...value,
+		releaseTrack: "stable",
+		git: { ...value.git, pollIntervalSeconds: 37 },
+	});
+	expect(await config.consumeTailscaleKey(config.getTailscaleClaim()!.revision, claim.authKey!)).toBe(false);
+	expect(content).toBe(editBeforeRename);
+	editBeforeRename = undefined;
+	await config.reload();
+	expect(await config.consumeTailscaleKey(config.getTailscaleClaim()!.revision, claim.authKey!)).toBe(true);
+	expect(parseYaml(content, "test platform config")).toMatchObject({
+		tailscale: {},
+		releaseTrack: "stable",
+		git: { pollIntervalSeconds: 37 },
+	});
+	expect(content).not.toContain(claim.authKey);
+	content = JSON.stringify(authenticatedConfig);
+	await config.reload();
+	expect(config.getTailscaleClaim()).toBeUndefined();
 });
 
 test("reload publishes validated settings atomically and getters return independent values", async () => {

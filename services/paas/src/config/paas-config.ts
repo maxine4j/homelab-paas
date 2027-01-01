@@ -13,7 +13,7 @@ import type { IChangeBus } from "../events/change-bus.ts";
 import type { GitFileSource } from "../git/types.ts";
 import { createLogger } from "../util/logger.ts";
 import { parseYaml } from "../util/yaml.ts";
-import type { IConfigStore } from "./config-store.ts";
+import { ConfigRevisionConflict, type IConfigStore } from "./config-store.ts";
 import { resolveDomainTemplate } from "./domain-template-resolver.ts";
 import { resolveImageTag } from "./image-tag-resolver.ts";
 import { LogRedactor, type ILogRedactor } from "./log-redactor.ts";
@@ -176,7 +176,40 @@ export class PaasConfig implements IPaasConfig {
 			});
 		};
 		visit(current, "");
+		if (current.tailscale && !current.tailscale.authKey)
+			fields.push({
+				path: "tailscale.authKey",
+				kind: "secret",
+				configured: false,
+				managedByEnvironment: false,
+				readOnly: false,
+			});
 		return { config: this.sanitize(current), revision: this.document!.revision, fields };
+	}
+
+	getTailscaleClaim(): { revision: string; authKey?: string } | undefined {
+		const tailscale = this.requireConfig().tailscale;
+		return tailscale && { revision: this.document!.revision, authKey: tailscale.authKey };
+	}
+
+	consumeTailscaleKey(revision: string, authKey: string): Promise<boolean> {
+		return this.serial(async () => {
+			const document = await this.store.read();
+			if (document.revision !== revision || this.document?.revision !== revision) return false;
+			const candidate = structuredClone(document.value) as { tailscale?: { authKey?: string } };
+			if (candidate.tailscale?.authKey !== authKey) return false;
+			delete candidate.tailscale.authKey;
+			const next = this.parseDocument(candidate);
+			const saved = await this.store.write(candidate, revision).catch((cause: unknown) => {
+				if (cause instanceof ConfigRevisionConflict) return undefined;
+				throw cause;
+			});
+			if (!saved) return false;
+			this.current = next;
+			this.document = saved;
+			this.changes?.publish({ desiredInputs: true });
+			return true;
+		});
 	}
 
 	async updateConfig(update: UiConfigUpdate): Promise<UiEditableConfig> {
@@ -303,12 +336,9 @@ export class PaasConfig implements IPaasConfig {
 			this.current
 			&& (next.metadata.clusterId !== this.current.metadata.clusterId
 				|| JSON.stringify(next.ingress) !== JSON.stringify(this.current.ingress)
-				|| Boolean(next.auth) !== Boolean(this.current.auth)
-				|| Boolean(next.tailscale) !== Boolean(this.current.tailscale))
+				|| Boolean(next.auth) !== Boolean(this.current.auth))
 		)
-			throw new Error(
-				"Platform identity, ingress, auth/TLS and enrollment mode changes require a control-plane restart",
-			);
+			throw new Error("Platform identity, ingress and auth/TLS mode changes require a control-plane restart");
 	}
 
 	private parseDocument(raw: unknown): PlatformConfig {
@@ -450,7 +480,9 @@ const config = z.strictObject({
 		.strictObject({
 			authKey: z
 				.string()
-				.refine((key) => key.trim().length > 0 && key.trim() !== "[redacted]" && !/\p{Cc}/u.test(key)),
+				.max(1024)
+				.refine((key) => /^\S+$/.test(key) && key !== "[redacted]" && !/\p{Cc}/u.test(key))
+				.optional(),
 		})
 		.optional(),
 	auth: auth.optional(),
@@ -481,6 +513,8 @@ export function parseConfig(value: unknown): PlatformConfig {
 		if (data.ingress.httpPort === data.ingress.httpsPort || "auth" in data.services)
 			throw new Error("Invalid platform configuration: check ingress ports and reserved auth hostname");
 	}
+	if (data.tailscale && (data.ingress.httpPort === 18443 || data.ingress.httpsPort === 18443))
+		throw new Error("Invalid platform configuration: Tailscale reserves ingress port 18443");
 	const services: Record<string, GitFileSource> = {};
 	for (const [serviceId, entry] of Object.entries(result.data.services)) {
 		const ssh =

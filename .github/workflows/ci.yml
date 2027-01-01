@@ -168,6 +168,11 @@ jobs:
                   PAAS_IMAGE: ${{ steps.image.outputs.ref }}
                   TEST_SERVICE_IMAGE: ${{ steps.image.outputs.test-service-image }}:${{ steps.image.outputs.short-sha }}
               run: pnpm test:containers e2e
+            - name: Tailscale gateway integration
+              env:
+                  PAAS_IMAGE: ${{ steps.image.outputs.ref }}
+                  TEST_SERVICE_IMAGE: ${{ steps.image.outputs.test-service-image }}:${{ steps.image.outputs.short-sha }}
+              run: pnpm test:containers integration tailscale-gateway
             - name: Retain E2E diagnostics
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

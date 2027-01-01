@@ -44,6 +44,7 @@ export class DockerEventWatcher implements IDockerEventWatcher {
 		private readonly sleep: ISleep,
 		private readonly generateTaskId: () => string,
 		private readonly scraperNetworking?: { reconcile(): Promise<void> },
+		private readonly gatewayHint?: () => void,
 	) {}
 
 	start(): Promise<void> {
@@ -88,6 +89,17 @@ export class DockerEventWatcher implements IDockerEventWatcher {
 						failures = 0;
 						const cluster = event.attributes["homelab-paas.cluster"];
 						if (cluster && cluster !== this.config.getClusterId()) continue;
+						const role = event.attributes["homelab-paas.role"];
+						const name = event.attributes["name"];
+						const gatewayName = `${this.config.getClusterId()}-tailscale`;
+						if (
+							role === "envoy"
+							|| role === "tailscale"
+							|| name === gatewayName
+							|| name?.startsWith(`${gatewayName}-`)
+						)
+							this.gatewayHint?.();
+						if (role?.startsWith("tailscale")) continue;
 						if (event.type === "container" && cluster) this.labels(event.attributes, event.action);
 						else this.enqueue(event);
 					}

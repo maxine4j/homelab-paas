@@ -145,6 +145,8 @@ export interface DockerNetwork {
 	driver: string;
 	labels: Labels;
 	containerIds: string[];
+	internal?: boolean;
+	options?: Record<string, string>;
 }
 
 export interface ServiceContainer {

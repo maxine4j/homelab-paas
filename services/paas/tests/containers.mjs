@@ -43,9 +43,9 @@ const run = (args, quiet = false) =>
 	});
 
 // Stream exact existing image layers into the private Engine. No test/publication rebuild.
-const loadImages = () =>
+const loadImages = (withBrowser) =>
 	new Promise((resolve, reject) => {
-		const save = spawn("docker", ["save", paas, workload, browser, envoy], {
+		const save = spawn("docker", ["save", paas, workload, ...(withBrowser ? [browser] : []), envoy], {
 			cwd: root,
 			stdio: ["ignore", "pipe", "inherit"],
 			signal: abort.signal,
@@ -112,14 +112,20 @@ try {
 		60_000,
 		abort.signal,
 	);
-	if (mode !== "e2e") await run(["exec", id, "pnpm", "test:integration"]);
-	if (mode !== "integration") {
+	const gateway = mode === "all" || (mode === "integration" && args.some((arg) => arg.includes("tailscale-gateway")));
+	if (mode !== "integration" || gateway) {
 		try {
 			await run(["image", "inspect", envoy], true);
 		} catch {
 			await run(["pull", envoy]);
 		}
-		await loadImages();
+		await loadImages(mode !== "integration");
+	}
+	if (mode !== "e2e") {
+		const flags = gateway ? ["-e", "PAAS_TEST_TAILSCALE_GATEWAY=1"] : [];
+		await run(["exec", ...flags, id, "pnpm", "test:integration", ...(mode === "integration" ? args : [])]);
+	}
+	if (mode !== "integration") {
 		await run(["exec", id, "pnpm", "test:e2e", ...args]);
 	}
 } catch (error) {

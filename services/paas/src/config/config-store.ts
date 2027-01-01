@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type { FileReader, FileWriter } from "../util/file.ts";
+import type { FileReader, FileWriteOptions, FileWriter } from "../util/file.ts";
 import { parseYaml, stringifyYaml, YamlError } from "../util/yaml.ts";
 import type { ConfigDocument } from "./types.ts";
 
@@ -9,9 +9,11 @@ const CONFIG_PATH = "/etc/homelab-paas/config.yaml";
 export interface IConfigStore {
 	/** Reads parsed YAML and an opaque content revision; throws a sanitized infrastructure error. */
 	read(): Promise<ConfigDocument>;
-	/** Atomically replaces YAML with restricted permissions; throws without publishing on failure. */
-	write(value: unknown): Promise<ConfigDocument>;
+	/** Atomically replaces YAML with restricted permissions. A supplied revision is checked just before replacement. */
+	write(value: unknown, expectedRevision?: string): Promise<ConfigDocument>;
 }
+
+export class ConfigRevisionConflict extends Error {}
 
 export class FileConfigStore implements IConfigStore {
 	constructor(
@@ -30,13 +32,22 @@ export class FileConfigStore implements IConfigStore {
 			);
 		}
 	}
-	async write(value: unknown): Promise<ConfigDocument> {
+	async write(value: unknown, expectedRevision?: string): Promise<ConfigDocument> {
 		try {
 			const content = stringifyYaml(value);
 			const document = this.document(content);
-			await this.writeFile(CONFIG_PATH, content, { mode: 0o600 });
+			const options: FileWriteOptions = { mode: 0o600 };
+			if (expectedRevision !== undefined) {
+				options.beforeRename = async () => {
+					const current = await this.readFile(CONFIG_PATH);
+					if (current === undefined || this.revision(current) !== expectedRevision)
+						throw new ConfigRevisionConflict("Platform configuration changed before replacement");
+				};
+			}
+			await this.writeFile(CONFIG_PATH, content, options);
 			return document;
 		} catch (cause) {
+			if (cause instanceof ConfigRevisionConflict) throw cause;
 			throw new Error("Cannot save platform configuration", { cause });
 		}
 	}
@@ -44,12 +55,16 @@ export class FileConfigStore implements IConfigStore {
 		try {
 			return {
 				value: parseYaml(content, CONFIG_PATH),
-				revision: createHash("sha256").update(content).digest("hex"),
+				revision: this.revision(content),
 			};
 		} catch (error) {
 			if (!(error instanceof YamlError)) throw error;
 			// YAML parser diagnostics can quote the input line, including enrollment credentials.
 			throw new Error(`${error.location}: ${error.message}`);
 		}
+	}
+
+	private revision(content: string): string {
+		return createHash("sha256").update(content).digest("hex");
 	}
 }

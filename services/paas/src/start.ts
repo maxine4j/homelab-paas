@@ -113,6 +113,10 @@ import {
 	staticIngressSocketPath,
 } from "./store/internal-storage.ts";
 import { ServiceStorage } from "./store/service-storage.ts";
+import { TailscaleDocker } from "./tailscale/tailscale-docker.ts";
+import { TailscaleEnrollment } from "./tailscale/tailscale-enrollment.ts";
+import { TailscaleReconciler } from "./tailscale/tailscale-reconciler.ts";
+import { gatewayDirectory, TailscaleStorage } from "./tailscale/tailscale-storage.ts";
 import { PeriodicTaskRunner } from "./task/periodic.ts";
 import type { StartOptions } from "./types.ts";
 import { BootstrapStore } from "./update/bootstrap-store.ts";
@@ -224,6 +228,35 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	);
 	await envoy.bootstrap();
 	const networking = new NetworkingService(endpoints, envoy);
+	const gatewayDocker = new TailscaleDocker(
+		dockerClient,
+		hostPaths,
+		config.getClusterId(),
+		gatewayDirectory,
+		options.tailscaleCoordinator,
+		options.tailscaleImage,
+	);
+	const enrollment = new TailscaleEnrollment(
+		gatewayDocker,
+		new TailscaleStorage(staticFiles, gatewayDirectory, process.geteuid!(), config.getClusterId()),
+		(revision, key) => config.consumeTailscaleKey(revision, key),
+		config.getClusterId(),
+		Date.now,
+		nanoid,
+		sleep,
+	);
+	const tailscale = new TailscaleReconciler(config, gatewayDocker, enrollment, networking, sleep, Date.now);
+	let gatewayStarted = false;
+	const gatewayHint = () => {
+		if (gatewayStarted) tailscale.trigger();
+	};
+	const unsubscribeGateway = changes.subscribe((change) => {
+		if (change.desiredInputs) gatewayHint();
+	});
+	lifecycle.registerShutdownHandler(async () => {
+		unsubscribeGateway();
+		await tailscale.stop();
+	});
 	const routing = new ResourceRoutingPolicy();
 	const git = new GitService(new GitClient(new NodeGitTransport(config)), `${STATE_DIRECTORY}/git`, storage);
 	const staticStore = new StaticStore(SERVICE_DIRECTORY, staticFiles, storage);
@@ -451,6 +484,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		orphanCleanup,
 		scraperNetworking,
 		dashboards,
+		gatewayHint,
 	);
 	const watcher = new DockerEventWatcher(
 		new DockerEventClient(dockerTransport),
@@ -463,6 +497,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		sleep,
 		nanoid,
 		scraperNetworking,
+		gatewayHint,
 	);
 	lifecycle.registerShutdownHandler(() => audit.stop());
 	lifecycle.registerShutdownHandler(() => watcher.stop());
@@ -515,6 +550,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			history: () => updateLauncher.history(),
 			release: (attemptId) => updateStore.release(attemptId),
 		},
+		tailscale,
 	);
 	app.use(ui.routes()).use(ui.allowedMethods());
 	app.use(createFrontendRouter(frontend, authAuthority).routes());
@@ -573,6 +609,8 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	}
 	if (!lifecycle.isOpen()) return;
 	await scheduler.start();
+	gatewayStarted = true;
+	gatewayHint();
 	let initialAuditCompleted = true;
 	const runners = [
 		new PeriodicTaskRunner({
@@ -671,7 +709,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		}),
 		new PeriodicTaskRunner({
 			lifecycle,
-			periodMs: 60_000,
+			periodMs: options.configReloadPeriodMs ?? 60_000,
 			taskName: "config-reload",
 			generateTaskId: nanoid,
 			task: { run: () => config.reload() },

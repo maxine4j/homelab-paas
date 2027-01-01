@@ -53,10 +53,12 @@ export class DriftAudit implements IDriftAudit {
 		private readonly orphanCleanup?: { run: IOrphanCleanup["run"] },
 		private readonly scraperNetworking?: { reconcile(): Promise<void> },
 		private readonly dashboards?: IDashboardInspector,
+		private readonly gatewayHint?: () => void,
 	) {}
 
 	run(serviceId?: string): Promise<void> {
 		if (this.stopped) return Promise.resolve();
+		if (serviceId === undefined) this.gatewayHint?.();
 		for (const id of serviceId === undefined ? Object.keys(this.config.getServices()) : [serviceId]) {
 			if (Object.hasOwn(this.config.getServices(), id)) this.pending.add(id);
 		}

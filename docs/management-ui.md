@@ -10,6 +10,12 @@ The React management UI is served by the control plane at the cluster's base hos
 
 Without auth/TLS, the base hostname serves HTTP without authentication for trusted local development only. See [management ingress and enrollment](configuration.md#management-ingress-and-tailscale-enrollment) for the network setting and enrollment key editor contract. Bootstrap port publication remains operator-owned.
 
+### Tailscale gateway API
+
+`GET /api/ui/cluster/tailscale` requires an authenticated management session. It returns enrollment state, validated addresses, local forwarding readiness, observation time when available, and a fixed reason code. See [Tailscale TCP forwarding](networking-and-auth.md#tailscale-tcp-forwarding) for the readiness signal.
+
+`POST /api/ui/cluster/tailscale/re-enroll` requires the same session, a same-origin JSON request, and the `X-Paas-Config: 1` header. Send `{ "authKey": "<fresh key>" }` when status reports `recovery-required`. HTTP 202 means the control plane admitted one in-memory request. Poll the GET endpoint for its result. HTTP 409 means recovery is ineligible or already running. See the [key and recovery procedure](configuration.md#management-ingress-and-tailscale-enrollment).
+
 ## Install on a phone
 
 Open the management UI in your phone browser at the cluster's base hostname over trusted HTTPS and sign in.

@@ -15,6 +15,7 @@ import {
 	type IServiceRedeployer,
 } from "../reconciler/reconciler-service.ts";
 import type { IVersionDiscovery } from "../releases/version-discovery.ts";
+import type { ITailscaleManagement } from "../tailscale/tailscale-reconciler.ts";
 import { UpdateLaunchError, type IUpdateLauncher } from "../update/update-launcher.ts";
 import type { IUpdateStore } from "../update/update-store.ts";
 import { logger } from "../util/logger.ts";
@@ -58,6 +59,7 @@ export const createPaasUiRouter = (
 	passkeys?: PasskeyEnrollmentDependencies,
 	versions?: IVersionDiscovery,
 	update?: Pick<IUpdateLauncher, "launch" | "history"> & Pick<IUpdateStore, "readLatest" | "release">,
+	tailscale?: ITailscaleManagement,
 ): Router<ManagementRequestState> => {
 	const router = new Router<ManagementRequestState>({ prefix: "/api/ui" });
 	router.use(async (context, next) => {
@@ -143,6 +145,59 @@ export const createPaasUiRouter = (
 		if (!secrets) throw new SecretEditError("unavailable");
 		context.body = await secrets.read(context.params["serviceId"]!);
 	});
+	if (tailscale) {
+		const path = "/cluster/tailscale";
+		router.get(path, (context) => {
+			if (!context.state.managementSession) {
+				context.status = 401;
+				return;
+			}
+			context.body = tailscale.getStatus();
+		});
+		router.post(
+			`${path}/re-enroll`,
+			async (context, next) => {
+				if (!context.state.managementSession) {
+					context.status = 401;
+					return;
+				}
+				if (
+					context.get("origin") !== (managementOrigin?.() ?? `${context.protocol}://${context.host}`)
+					|| context.get("x-paas-config") !== "1"
+				) {
+					context.status = 403;
+					return;
+				}
+				if (!context.is("application/json")) {
+					context.status = 415;
+					return;
+				}
+				await next();
+			},
+			bodyParser({
+				enableTypes: ["json"],
+				jsonLimit: "4kb",
+				onError(error) {
+					throw new UiRequestError(
+						"status" in error && error.status === 413 ? 413 : 400,
+						"Invalid Tailscale recovery request",
+					);
+				},
+			}),
+			(context) => {
+				const request = z
+					.strictObject({
+						authKey: z
+							.string()
+							.max(1024)
+							.regex(/^\S+$/)
+							.refine((key) => key !== "[redacted]" && !/\p{Cc}/u.test(key)),
+					})
+					.safeParse(context.request.body);
+				context.status = !request.success ? 400 : tailscale.requestRecovery(request.data) ? 202 : 409;
+			},
+		);
+	}
 	router.put(
 		"/services/:serviceId/secrets",
 		async (context, next) => {

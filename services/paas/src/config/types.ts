@@ -12,7 +12,7 @@ export interface PlatformConfig {
 	releaseTrack: UiPaasReleaseTrack;
 	metadata: { clusterId: string };
 	ingress: { baseDomain: string; httpPort: number; httpsPort?: number; management: { network: IngressNetwork } };
-	tailscale?: { authKey: string };
+	tailscale?: { authKey?: string };
 	auth?: {
 		github: { clientId: string; clientSecret: string; allowedUsers: string[] };
 		session: { issuer: string; audience: string; signingKey: string; ttlSeconds: number };

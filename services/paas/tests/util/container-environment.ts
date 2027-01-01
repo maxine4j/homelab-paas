@@ -35,7 +35,7 @@ interface UpdateFixture {
 export class ContainerEnvironment {
 	readonly cluster = `e2e-${randomUUID().slice(0, 8)}`;
 	readonly github = new MockGitHub();
-	readonly image = process.env["TEST_SERVICE_IMAGE"] ?? "homelab-paas/test-service:ci";
+	readonly image: string;
 	readonly paasImage = process.env["PAAS_IMAGE"] ?? "homelab-paas/paas:ci";
 	directory = "";
 	git!: TestGit;
@@ -48,6 +48,18 @@ export class ContainerEnvironment {
 	private installedBootstrap: string | undefined;
 	private originalHosts: string | undefined;
 	private registryTrustCreated = false;
+
+	constructor(
+		private readonly tailscaleCoordinator?: string,
+		image?: string,
+		private tailscaleImage?: string,
+	) {
+		this.image = image ?? process.env["TEST_SERVICE_IMAGE"] ?? "homelab-paas/test-service:ci";
+	}
+
+	setTailscaleImage(image: string): void {
+		this.tailscaleImage = image;
+	}
 
 	async start(mode: "update", candidate?: "unstartable"): Promise<UpdateFixture>;
 	async start(mode?: boolean): Promise<void>;
@@ -67,7 +79,7 @@ export class ContainerEnvironment {
 		await new ImageRetention(this.cluster, (args) => this.docker(args)).retain([
 			this.paasImage,
 			this.image,
-			process.env["PLAYWRIGHT_IMAGE"] ?? "homelab-paas/playwright:ci",
+			...(this.tailscaleCoordinator ? [] : [process.env["PLAYWRIGHT_IMAGE"] ?? "homelab-paas/playwright:ci"]),
 			"envoyproxy/envoy:v1.37.0",
 		]);
 		this.config = parseYaml((await readFile(join(fixtures, "config.yaml")))!, "test config") as PlatformConfig;
@@ -115,7 +127,12 @@ export class ContainerEnvironment {
 							volumes: [
 								`${resolve(import.meta.dirname, "../bootstrap.mjs")}:/app/services/paas/tests/bootstrap.mjs:ro`,
 							],
-							environment: { MOCK_GITHUB_ORIGIN: origin, MOCK_GITHUB_BROWSER_ORIGIN: origin },
+							environment: {
+								MOCK_GITHUB_ORIGIN: origin,
+								MOCK_GITHUB_BROWSER_ORIGIN: origin,
+								PAAS_TEST_TAILSCALE_COORDINATOR: this.tailscaleCoordinator,
+								PAAS_TEST_TAILSCALE_IMAGE: this.tailscaleImage,
+							},
 						},
 					},
 				}),

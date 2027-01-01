@@ -6,6 +6,39 @@ import type { IDockerTransport } from "./docker-transport.ts";
 const previousImage = `sha256:${"a".repeat(64)}`;
 const startedAt = "2026-01-01T00:00:00.123456789Z";
 const completedAt = "2026-01-01T00:00:01.123456789Z";
+
+test("sends an enrollment secret only on attached stdin and discards exec output", async () => {
+	const sentinel = "private-enrollment-sentinel";
+	const client = new DockerClient({
+		async request(method, path, body, timeoutMs) {
+			expect(timeoutMs).toBe(4000);
+			expect(JSON.stringify({ method, path, body })).not.toContain(sentinel);
+			if (method === "POST") {
+				expect(body).toMatchObject({ AttachStdin: true, AttachStdout: true, AttachStderr: false });
+				return { status: 201, body: JSON.stringify({ Id: "enrollment" }) };
+			}
+			return { status: 200, body: JSON.stringify({ Running: false, ExitCode: 1 }) };
+		},
+		async execStream(path, stdin, timeoutMs) {
+			expect(path).toBe("/exec/enrollment/start");
+			expect(stdin).toBe(sentinel);
+			expect(timeoutMs).toBe(25_000);
+			return Buffer.from(sentinel);
+		},
+	});
+	expect(await client.exec("gateway", ["enroll"], sentinel)).toEqual({ exitCode: 1, output: "" });
+});
+
+test("drops infrastructure errors that could carry enrollment input", async () => {
+	const sentinel = "private-enrollment-sentinel";
+	const client = new DockerClient({
+		request: async () => ({ status: 201, body: JSON.stringify({ Id: "enrollment" }) }),
+		execStream: async () => {
+			throw new Error(sentinel);
+		},
+	});
+	await expect(client.exec("gateway", ["enroll"], sentinel)).rejects.toEqual(new DockerClientError("unavailable"));
+});
 const controlPlaneInspect = {
 	Id: "b".repeat(64),
 	Name: "/bootstrap-paas-1",

@@ -43,11 +43,37 @@ export interface IIngressWithdrawal {
 export class NetworkingService implements INetworkingService, IRouteVerifier, IRouteCleanup, IIngressWithdrawal {
 	private pending: Promise<void> = Promise.resolve();
 	private generation = 0;
+	private gatewayAddress: string | undefined;
+	private appliedGatewayAddress: string | undefined;
+	private gatewayConfirmed = true;
 
 	constructor(
 		private readonly endpoints: IEndpointsStore,
 		private readonly envoy: IEnvoyService,
 	) {}
+
+	setGatewayAddress(address: string | undefined): Promise<void> {
+		const operation = this.pending.then(async () => {
+			if (this.gatewayConfirmed && this.appliedGatewayAddress === address) return;
+			this.gatewayAddress = address;
+			this.gatewayConfirmed = false;
+			try {
+				await this.publish(await this.endpoints.getAll(), true);
+			} catch (error) {
+				this.gatewayAddress = undefined;
+				throw error;
+			}
+			this.appliedGatewayAddress = address;
+			this.gatewayConfirmed = true;
+		});
+		this.pending = operation.catch(() => {});
+		return operation;
+	}
+
+	private publish(routes: Record<string, Endpoint>, verify?: boolean): Promise<void> {
+		if (this.gatewayAddress !== undefined) return this.envoy.configureRoutes(routes, verify, this.gatewayAddress);
+		return verify ? this.envoy.configureRoutes(routes, true) : this.envoy.configureRoutes(routes);
+	}
 
 	routeTo(serviceId: string, endpoint: Endpoint): Promise<void> {
 		return this.update(serviceId, { ...endpoint });
@@ -62,7 +88,7 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 		const operation = this.pending.then(async () => {
 			try {
 				await this.endpoints.withdrawResources(serviceId, resourceIds);
-				await this.envoy.configureRoutes(await this.endpoints.getAll());
+				await this.publish(await this.endpoints.getAll());
 			} catch (cause) {
 				throw new NetworkingError({ cause });
 			}
@@ -83,7 +109,7 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 					}
 					for (const [id, endpoint] of Object.entries(snapshot)) await this.endpoints.set(id, endpoint);
 				}
-				await this.envoy.configureRoutes(await this.endpoints.getAll(), true);
+				await this.publish(await this.endpoints.getAll(), true);
 			} catch (cause) {
 				throw new NetworkingError({ cause });
 			}
@@ -105,7 +131,7 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 					if (!isConfigured(service)) await this.endpoints.set(route, undefined);
 				}
 				const routes = await this.endpoints.getAll();
-				await this.envoy.configureRoutes(routes);
+				await this.publish(routes);
 				return { routes, generation };
 			} catch (cause) {
 				throw new NetworkingError({ cause });
@@ -123,7 +149,7 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 		const operation = this.pending.then(async () => {
 			try {
 				await this.endpoints.set(serviceId, endpoint);
-				await this.envoy.configureRoutes(await this.endpoints.getAll());
+				await this.publish(await this.endpoints.getAll());
 			} catch (cause) {
 				throw new NetworkingError({ cause });
 			}

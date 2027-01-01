@@ -257,3 +257,36 @@ export interface UiPaasUpdateConflict {
 	message: string;
 	attemptId?: string;
 }
+export interface UiTailscaleRecoveryRequest {
+	authKey: string;
+}
+
+export interface UiTailscaleStatus {
+	state:
+		| "disabled"
+		| "waiting-for-key"
+		| "enrolling"
+		| "pending-approval"
+		| "enrolled"
+		| "outage"
+		| "recovery-required";
+	reason:
+		| "disabled"
+		| "bootstrap-key-required"
+		| "enrollment-unsettled"
+		| "device-approval"
+		| "ready"
+		| "coordinator-unavailable"
+		| "daemon-unavailable"
+		| "identity-lost"
+		| "identity-rejected"
+		| "enrollment-failed"
+		| "forwarding-unavailable"
+		| "unsafe-topology"
+		| "name-collision"
+		| "unexpected-attachment"
+		| "gateway-unavailable";
+	addresses: string[];
+	forwardingReady: boolean;
+	observedAt?: string;
+}

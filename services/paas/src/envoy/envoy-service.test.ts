@@ -43,6 +43,32 @@ const ordinaryRoutes = (hosts: TestVirtualHost[]): TestRoute[] =>
 		.flatMap((host) => host.routes)
 		.filter((route) => route.route && !route.route.idle_timeout && !route.route.upgrade_configs);
 
+test.each([undefined, 443])(
+	"binds gateway health exclusively to its IPv4 bridge address (TLS %s)",
+	async (httpsPort) => {
+		let configuration: EnvoyConfiguration | undefined;
+		const envoy = new EnvoyService(
+			{
+				bootstrap: async () => {},
+				apply: async (value) => {
+					configuration = value;
+				},
+			},
+			testConfig({ ingress: { baseDomain: "example.test", httpPort: 80, httpsPort } }),
+		);
+		await envoy.configureRoutes({}, false, "172.27.0.2");
+		expect(configuration?.listeners.find(({ name }) => name === "tailscale-health-172.27.0.2")).toMatchObject({
+			address: { socket_address: { address: "172.27.0.2", port_value: 18443 } },
+			freebind: true,
+		});
+		expect(configuredHosts(configuration).find((host) => host.name === "health")?.routes).toMatchObject([
+			{ direct_response: { status: 204 } },
+		]);
+		await envoy.configureRoutes({});
+		expect(configuration?.listeners.some(({ name }) => name.startsWith("tailscale-health-"))).toBe(false);
+	},
+);
+
 test.each([undefined, 443])("enforces HTTPS-only HSTS at the listener (TLS %s)", async (httpsPort) => {
 	let configuration: EnvoyConfiguration | undefined;
 	await new EnvoyService(

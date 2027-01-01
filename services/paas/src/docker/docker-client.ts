@@ -24,6 +24,11 @@ export interface CreateContainerOptions {
 	name: string;
 	image: string;
 	command?: string[];
+	entrypoint?: string[];
+	capDrop?: string[];
+	noNewPrivileges?: boolean;
+	tmpfs?: Record<string, string>;
+	disableLogs?: boolean;
 	env?: Record<string, string>;
 	volumes?: DockerVolume[];
 	devices?: ResourceDevice[];
@@ -35,6 +40,7 @@ export interface CreateContainerOptions {
 	limits?: ResourceLimits;
 	labels?: Labels;
 	network?: string;
+	gatewayPriority?: number;
 	aliases?: string[];
 	restartPolicy?: "no" | "always" | "unless-stopped" | "on-failure";
 }
@@ -44,7 +50,13 @@ export interface CreateContainerOptions {
  * reject with not-found; callers decide whether absence is acceptable.
  */
 export interface IDockerClient {
-	createNetwork(options: { name: string; driver: string; labels?: Labels }): Promise<string>;
+	createNetwork(options: {
+		name: string;
+		driver: string;
+		labels?: Labels;
+		internal?: boolean;
+		options?: Record<string, string>;
+	}): Promise<string>;
 	inspectNetwork(id: string): Promise<DockerNetwork | null>;
 	connectNetwork(networkId: string, containerId: string, aliases?: string[]): Promise<void>;
 	disconnectNetwork(networkId: string, containerId: string): Promise<void>;
@@ -124,14 +136,56 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 		return response;
 	}
 
-	async createNetwork(options: { name: string; driver: string; labels?: Labels }): Promise<string> {
+	async createNetwork(options: {
+		name: string;
+		driver: string;
+		labels?: Labels;
+		internal?: boolean;
+		options?: Record<string, string>;
+	}): Promise<string> {
 		const response = await this.request(
 			"POST",
 			"/networks/create",
-			{ Name: options.name, Driver: options.driver, Labels: options.labels },
+			{
+				Name: options.name,
+				Driver: options.driver,
+				Labels: options.labels,
+				Internal: options.internal,
+				Options: options.options,
+			},
 			[201],
 		);
 		return decode(identity, response.body).Id;
+	}
+
+	async exec(id: string, command: string[], stdin?: string): Promise<{ exitCode: number; output: string }> {
+		try {
+			if (!this.transport.execStream) throw new Error("Docker exec transport is unavailable");
+			const created = await this.request(
+				"POST",
+				`/containers/${encodeURIComponent(id)}/exec`,
+				{
+					Cmd: command,
+					AttachStdin: stdin !== undefined,
+					AttachStdout: true,
+					AttachStderr: false,
+					Tty: false,
+				},
+				[201],
+				4000,
+			);
+			const path = `/exec/${encodeURIComponent(decode(identity, created.body).Id)}`;
+			const bytes = await this.transport.execStream(`${path}/start`, stdin, 25_000);
+			const result = await this.request("GET", `${path}/json`, undefined, [200], 4000);
+			const { ExitCode } = decode(
+				z.object({ Running: z.literal(false), ExitCode: z.number().int() }),
+				result.body,
+			);
+			const decoder = new DockerLogDecoder(1024 * 1024);
+			return { exitCode: ExitCode, output: stdin === undefined ? decoder.push(bytes) + decoder.end() : "" };
+		} catch {
+			throw new DockerClientError("unavailable");
+		}
 	}
 
 	async readContainerLogs(id: string): Promise<string> {
@@ -156,6 +210,8 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 			driver: data.Driver,
 			labels: data.Labels,
 			containerIds: Object.keys(data.Containers ?? {}),
+			...(data.Internal === undefined ? {} : { internal: data.Internal }),
+			...(data.Options == null ? {} : { options: data.Options }),
 		};
 	}
 
@@ -392,6 +448,7 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 			{
 				Image: options.image,
 				Cmd: options.command,
+				Entrypoint: options.entrypoint,
 				Env: options.env ? Object.entries(options.env).map(([key, value]) => `${key}=${value}`) : undefined,
 				Labels: options.labels,
 				ExposedPorts:
@@ -402,7 +459,14 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 						: undefined,
 				HostConfig: {
 					...(options.privileged === true ? { Privileged: true } : {}),
-					SecurityOpt: options.selinuxLabeling === false ? ["label=disable"] : undefined,
+					SecurityOpt: options.noNewPrivileges
+						? ["no-new-privileges"]
+						: options.selinuxLabeling === false
+							? ["label=disable"]
+							: undefined,
+					CapDrop: options.capDrop,
+					Tmpfs: options.tmpfs,
+					LogConfig: options.disableLogs ? { Type: "none" } : undefined,
 					Devices: options.devices?.map(({ hostPath, mountPath, permissions }) => ({
 						PathOnHost: hostPath,
 						PathInContainer: mountPath,
@@ -419,7 +483,11 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 					RestartPolicy: options.restartPolicy ? { Name: options.restartPolicy } : undefined,
 				},
 				NetworkingConfig: options.network
-					? { EndpointsConfig: { [options.network]: { Aliases: options.aliases } } }
+					? {
+							EndpointsConfig: {
+								[options.network]: { Aliases: options.aliases, GwPriority: options.gatewayPriority },
+							},
+						}
 					: undefined,
 			},
 			[201],
@@ -704,6 +772,8 @@ const network = z.object({
 	Id: z.string().min(1),
 	Name: z.string(),
 	Driver: z.string(),
+	Internal: z.boolean().optional(),
+	Options: z.record(z.string(), z.string()).nullish(),
 	Labels: labels,
 	Containers: z.record(z.string(), z.object({})).nullish(),
 });

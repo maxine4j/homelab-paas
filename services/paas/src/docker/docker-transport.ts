@@ -6,6 +6,7 @@ import type { ISleep } from "../util/sleep.ts";
  * A supplied timeoutMs overrides the default for this entire request only.
  */
 export interface IDockerTransport {
+	execStream?(path: string, stdin: string | undefined, timeoutMs: number): Promise<Uint8Array>;
 	request(
 		method: string,
 		path: string,
@@ -31,6 +32,57 @@ export class NodeDockerTransport implements IDockerTransport, IDockerLogTranspor
 		private readonly options: DockerTransportOptions,
 		private readonly sleep: ISleep,
 	) {}
+
+	execStream(path: string, stdin: string | undefined, timeoutMs: number): Promise<Uint8Array> {
+		const deadline = new AbortController();
+		return new Promise<Uint8Array>((resolve, reject) => {
+			const body = JSON.stringify({ Detach: false, Tty: false });
+			const req = request({
+				socketPath: this.options.socketPath,
+				path: `/v1.48${path}`,
+				method: "POST",
+				headers: {
+					Connection: "Upgrade",
+					Upgrade: "tcp",
+					"content-type": "application/json",
+					"content-length": Buffer.byteLength(body),
+				},
+			});
+			req.on("error", reject);
+			req.on("response", (response) => {
+				response.destroy();
+				reject(new Error("Docker exec upgrade failed"));
+			});
+			req.on("upgrade", (_response, socket, head) => {
+				deadline.signal.addEventListener("abort", () => socket.destroy(), { once: true });
+				if (deadline.signal.aborted) {
+					socket.destroy();
+					return;
+				}
+				const chunks: Uint8Array[] = [head];
+				let size = head.length;
+				socket.on("error", reject);
+				socket.on("data", (chunk: Buffer) => {
+					size += chunk.length;
+					if (size > this.options.maxResponseBytes) {
+						socket.destroy(new Error("Docker exec output exceeded limit"));
+					} else {
+						chunks.push(chunk);
+					}
+				});
+				socket.on("end", () => resolve(Buffer.concat(chunks)));
+				socket.on("close", () => reject(new Error("Docker exec stream closed")));
+				if (stdin !== undefined) socket.end(stdin);
+			});
+			void this.sleep(timeoutMs, deadline.signal).then(() => {
+				if (deadline.signal.aborted) return;
+				reject(new Error("Docker exec timed out"));
+				deadline.abort();
+				req.destroy();
+			}, reject);
+			req.end(body);
+		}).finally(() => deadline.abort());
+	}
 
 	stream(path: string, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
 		return new Promise((resolve, reject) => {

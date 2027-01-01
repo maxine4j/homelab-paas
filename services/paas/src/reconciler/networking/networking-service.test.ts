@@ -9,6 +9,28 @@ import type { Endpoint } from "./types.ts";
 const old: Endpoint = { address: "10.0.0.1", port: 8080, healthcheckPath: "/ready", public: true };
 const replacement: Endpoint = { ...old, address: "10.0.0.2" };
 
+test("gateway bind changes and ordinary routes publish the same serialized snapshot", async () => {
+	const f = fixture();
+	const published: [Record<string, Endpoint>, string | undefined][] = [];
+	f.envoy.configureRoutes = async (routes, _verify, address) => {
+		published.push([routes, address]);
+	};
+	await Promise.all([
+		f.service.routeTo("demo", old),
+		f.service.setGatewayAddress("172.27.0.2"),
+		f.service.routeTo("demo", replacement),
+		f.service.setGatewayAddress("172.27.0.8"),
+		f.service.setGatewayAddress(undefined),
+	]);
+	expect(published).toEqual([
+		[{ demo: old }, undefined],
+		[{ demo: old }, "172.27.0.2"],
+		[{ demo: replacement }, "172.27.0.2"],
+		[{ demo: replacement }, "172.27.0.8"],
+		[{ demo: replacement }, undefined],
+	]);
+});
+
 test("cleanup removes legacy and resource routes for removed services and republishes the retained snapshot", async () => {
 	const f = fixture();
 	await f.service.routeTo("gone", old);

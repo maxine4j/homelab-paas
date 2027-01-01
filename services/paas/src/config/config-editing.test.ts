@@ -123,7 +123,6 @@ test("enrollment editing preserves omitted keys, replaces configured keys and re
 	const logs = captureLogs();
 	try {
 		for (const candidate of [
-			JSON.stringify(testConfigValue()),
 			JSON.stringify({ ...enabled, ingress: { ...enabled.ingress, management: { network: "tailscale" } } }),
 			"tailscale:\n  authKey: [failed-enrollment-key\n",
 		]) {
@@ -142,10 +141,9 @@ test("enrollment editing preserves omitted keys, replaces configured keys and re
 			changes: [{ path: "tailscale.authKey", value: "new-enrollment-key" }],
 		}),
 	).rejects.toMatchObject({ kind: "invalid" });
-	const previous = disabled.config.getEditableConfig();
 	disabled.replace(JSON.stringify(enabled));
 	await disabled.config.reload();
-	expect(disabled.config.getEditableConfig()).toEqual(previous);
+	expect(disabled.config.getEditableConfig().config).toMatchObject({ tailscale: { authKey: "[redacted]" } });
 });
 
 test("configuration owns redacted snapshots and replacement-only secret metadata", async () => {

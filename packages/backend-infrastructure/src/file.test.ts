@@ -54,6 +54,21 @@ test("atomic failures clean temporary files and preserve the destination", async
 	expect(await readdir(root)).toEqual(["existing-directory"]);
 });
 
+test("a rejected pre-rename check preserves the destination and removes staged bytes", async () => {
+	const root = await directory();
+	const path = join(root, "config.yaml");
+	await atomicWriteFile(path, "current");
+	await expect(
+		atomicWriteFile(path, "replacement", {
+			beforeRename: async () => {
+				throw new Error("revision changed");
+			},
+		}),
+	).rejects.toThrow("revision changed");
+	expect(await nodeReadFile(path, "utf8")).toBe("current");
+	expect(await readdir(root)).toEqual(["config.yaml"]);
+});
+
 test("exclusive creation has one winner and preserves existing content", async () => {
 	const path = join(await directory(), "seed");
 	const results = await Promise.all([createFileIfMissing(path, "one"), createFileIfMissing(path, "two")]);
