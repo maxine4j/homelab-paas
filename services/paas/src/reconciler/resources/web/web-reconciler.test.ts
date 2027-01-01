@@ -462,7 +462,17 @@ test("repairs network attachment and republishes ready unchanged endpoints witho
 	expect(f.requests).toEqual([]);
 	expect(f.queries).toContain("prepare-network");
 	expect(f.routes).toEqual([
-		["app.demo", { address: "10.0.0.2", port: 8080, healthcheckPath: undefined, public: true, primary: true }],
+		[
+			"app.demo",
+			{
+				address: "10.0.0.2",
+				port: 8080,
+				healthcheckPath: undefined,
+				network: "internet" as const,
+				auth: false,
+				primary: true,
+			},
+		],
 	]);
 });
 

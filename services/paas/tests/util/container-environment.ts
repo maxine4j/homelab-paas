@@ -217,7 +217,13 @@ export class ContainerEnvironment {
 	request(
 		url: string,
 		cookie = "",
-		options: { method?: "GET" | "POST"; headers?: Record<string, string>; body?: string; ca?: string } = {},
+		options: {
+			method?: "GET" | "POST";
+			headers?: Record<string, string>;
+			body?: string;
+			ca?: string;
+			timeoutMs?: number;
+		} = {},
 	): Promise<Response> {
 		return new Promise((resolve, reject) => {
 			const req = httpsRequest(
@@ -230,7 +236,7 @@ export class ContainerEnvironment {
 					family: 4,
 					lookup: (_host, _options, callback) => callback(null, "127.0.0.1", 4),
 					headers: { cookie, ...options.headers },
-					timeout: 5000,
+					timeout: options.timeoutMs ?? 5000,
 				},
 				(res) => {
 					const chunks: Buffer[] = [];
@@ -241,7 +247,8 @@ export class ContainerEnvironment {
 						for (const [key, value] of Object.entries(res.headers))
 							for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value])
 								headers.append(key, item);
-						resolve(new Response(Buffer.concat(chunks), { status: res.statusCode, headers }));
+						const body = chunks.length ? Buffer.concat(chunks) : null;
+						resolve(new Response(body, { status: res.statusCode, headers }));
 					});
 				},
 			);

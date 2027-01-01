@@ -120,7 +120,10 @@ test.each(["http", "https"])(
 
 			const restarted = await start();
 			await restarted.audit.run();
-			expect(await restarted.endpoints.getAll()).toEqual({ [retained]: routes[retained] });
+			expect(await restarted.endpoints.getAll()).toEqual({
+				[retained]: routes[retained],
+				...(secure ? { [hostname]: { ...routes[hostname], network: "tailscale" } } : {}),
+			});
 			expect(await files.readFile(`${state}/lds.yaml`)).toBe(withdrawn);
 			await restarted.management.run();
 			const snapshot = await restarted.cache.getService("demo");
@@ -131,6 +134,8 @@ test.each(["http", "https"])(
 			now = (await restarted.checkpoints.read("demo"))!.retryAt!;
 			const restored = await commit("internet");
 			await restarted.refresh.refreshOne("demo");
+			restarted.scheduler.invalidate("demo");
+			await restarted.scheduler.settle();
 			expect(await restarted.checkpoints.read("demo")).toMatchObject({
 				activeRevision: restored,
 				phase: "ready",
@@ -227,7 +232,8 @@ test.each(["web", "static", "mixed", "mixed-reversed"])(
 								"app.demo": {
 									address: "127.0.0.1",
 									port: 8080,
-									public: true,
+									network: "internet",
+									auth: false,
 									primary: primary === "app",
 								},
 							}),
@@ -238,7 +244,8 @@ test.each(["web", "static", "mixed", "mixed-reversed"])(
 									address: "127.0.0.1",
 									port: 8081,
 									static: true,
-									public: false,
+									network: "internet",
+									auth: true,
 									primary: primary === "site",
 								},
 							}),

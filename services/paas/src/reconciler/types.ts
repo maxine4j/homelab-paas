@@ -7,6 +7,7 @@ export interface DesiredService {
 	revision: string;
 	resources: [string, DeploymentWebResource | DeploymentWorkerResource | StaticResource | DashboardResource][];
 	secrets: string[];
+	blockedIngress?: [resourceId: string, reason: string][];
 }
 
 export const serviceEventMessages = {
@@ -14,7 +15,8 @@ export const serviceEventMessages = {
 	fetch: "Cannot fetch descriptor; check repository, branch and committed file path",
 	descriptor: "Invalid descriptor; check service identity and supported resource fields",
 	capabilities:
-		"Unsupported descriptor capabilities; runtime supports workers and single-replica web resources, without egress; private ingress requires auth/TLS",
+		"Unsupported descriptor capabilities; runtime supports workers and single-replica web resources, without egress",
+	ingress: "Ingress policy change is pending; check Envoy and gateway status",
 	secrets: "Cannot resolve application secrets; check the service env file and required variable names",
 	web: "Cannot reconcile web resource; check Docker, image, readiness and Envoy access",
 	worker: "Cannot reconcile worker resource; check Docker, image and private health check",

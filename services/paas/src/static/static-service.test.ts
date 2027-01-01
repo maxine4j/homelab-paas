@@ -9,16 +9,23 @@ test("serves only published static hostnames and the selected primary alias", as
 		testConfig({ ingress: { baseDomain: "example.com", httpPort: 80 } }),
 		{
 			getAll: async () => ({
-				"site.demo": { address: "127.0.0.1", port: 8081, public: true, primary: true, static: true },
-				"web.demo": { address: "10.0.0.1", port: 80, public: true },
+				"site.demo": {
+					address: "127.0.0.1",
+					port: 8081,
+					network: "internet" as const,
+					auth: false,
+					primary: true,
+					static: true,
+				},
+				"web.demo": { address: "10.0.0.1", port: 80, network: "internet" as const, auth: false },
 			}),
 		},
 		{ read },
 	);
-	const binding = "site.demo;v1-public-static";
-	for (const host of ["site.demo.example.com", "demo.example.com", "site.demo.example.com:443"])
+	const binding = "site.demo;v2-internet-anonymous-static";
+	for (const host of ["site.demo.example.com", "demo.example.com", "site.demo.example.com:80"])
 		expect(await service.resolve(host, "/", binding)).toMatchObject({ kind: "file", path: "index.html" });
-	for (const stale of ["", "site.demo;v1-private-static", "web.demo;v1-public"])
+	for (const stale of ["", "site.demo;v2-internet-session-static", "web.demo;v2-internet-anonymous-web"])
 		expect(await service.resolve("demo.example.com", "/", stale)).toEqual({ kind: "missing" });
 	expect(read).toHaveBeenLastCalledWith("demo", "site", "index.html");
 	for (const host of ["example.com", "web.demo.example.com", "other.demo.example.com", "demo.example.com.attacker"])

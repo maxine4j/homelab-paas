@@ -1,5 +1,6 @@
 import type { IEnvoyService } from "../../envoy/envoy-service.ts";
 import type { IEndpointsStore } from "./endpoints-store.ts";
+import { routeBinding } from "./route-binding.ts";
 import type { Endpoint, RoutingSnapshot } from "./types.ts";
 
 export interface IRouteCleanup {
@@ -13,6 +14,12 @@ export class NetworkingError extends Error {
 	constructor(options?: ErrorOptions) {
 		super("Cannot update service traffic routing", options);
 		this.name = "NetworkingError";
+	}
+}
+
+export class IngressCutoverError extends Error {
+	constructor(options?: ErrorOptions) {
+		super("Ingress cutover is pending Envoy withdrawal and drain confirmation", options);
 	}
 }
 
@@ -35,6 +42,7 @@ export interface IRouteVerifier {
 export interface IIngressWithdrawal {
 	/** Persists all selected endpoint removals before waiting for Envoy confirmation. */
 	withdrawIngress(serviceId: string, resourceIds: readonly string[]): Promise<void>;
+	isGatewayReady?(): boolean;
 }
 
 /** Serializes complete routing snapshots across services. Store desired state first
@@ -46,21 +54,55 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 	private gatewayAddress: string | undefined;
 	private appliedGatewayAddress: string | undefined;
 	private gatewayConfirmed = true;
+	private gatewayReady = false;
+	private confirmedTailnet: Record<string, Endpoint> = {};
+	private readonly ingressPolicies = new Map<string, { resourceIds: readonly string[]; tailnetAlias: boolean }>();
 
 	constructor(
 		private readonly endpoints: IEndpointsStore,
 		private readonly envoy: IEnvoyService,
 	) {}
 
-	setGatewayAddress(address: string | undefined): Promise<void> {
+	isGatewayReady(): boolean {
+		return this.gatewayReady;
+	}
+
+	tailnetServices(): string[] {
+		return [...this.ingressPolicies].flatMap(([service, policy]) => (policy.resourceIds.length ? [service] : []));
+	}
+
+	async getTailnetEndpoints(): Promise<Record<string, Endpoint>> {
+		if (!this.gatewayReady) return {};
+		const routes = await this.endpoints.getAll();
+		return Object.fromEntries(
+			Object.entries(routes).flatMap(([id, endpoint]) => {
+				const confirmed = this.confirmedTailnet[id];
+				if (!this.gatewayReady || !confirmed || routeBinding(id, endpoint) !== routeBinding(id, confirmed))
+					return [];
+				return [[id, { ...endpoint, primary: Boolean(endpoint.primary && confirmed.primary) }]];
+			}),
+		);
+	}
+
+	setGatewayAddress(address: string | undefined, probe?: () => Promise<boolean>): Promise<void> {
 		const operation = this.pending.then(async () => {
-			if (this.gatewayConfirmed && this.appliedGatewayAddress === address) return;
+			const changed = !this.gatewayConfirmed || this.appliedGatewayAddress !== address;
 			this.gatewayAddress = address;
 			this.gatewayConfirmed = false;
 			try {
-				await this.publish(await this.endpoints.getAll(), true);
+				if (changed) {
+					this.confirmedTailnet = {};
+					this.gatewayReady = false;
+					await this.publish(await this.endpoints.getAll(), true);
+				}
+				const ready = Boolean(address && probe && (await probe()));
+				if (ready !== this.gatewayReady) {
+					this.gatewayReady = ready;
+					await this.publish(await this.endpoints.getAll(), true);
+				}
 			} catch (error) {
 				this.gatewayAddress = undefined;
+				this.gatewayReady = false;
 				throw error;
 			}
 			this.appliedGatewayAddress = address;
@@ -70,9 +112,19 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 		return operation;
 	}
 
-	private publish(routes: Record<string, Endpoint>, verify?: boolean): Promise<void> {
-		if (this.gatewayAddress !== undefined) return this.envoy.configureRoutes(routes, verify, this.gatewayAddress);
-		return verify ? this.envoy.configureRoutes(routes, true) : this.envoy.configureRoutes(routes);
+	prepareIngress(serviceId: string, resourceIds: readonly string[], tailnetAlias: boolean): Promise<void> {
+		this.generation++;
+		const operation = this.pending.then(async () => {
+			this.ingressPolicies.set(serviceId, { resourceIds, tailnetAlias });
+			try {
+				await this.endpoints.beginCutover(serviceId, resourceIds, tailnetAlias);
+				await this.finishCutovers(await this.endpoints.getAll());
+			} catch (cause) {
+				throw new IngressCutoverError({ cause });
+			}
+		});
+		this.pending = operation.catch(() => {});
+		return operation;
 	}
 
 	routeTo(serviceId: string, endpoint: Endpoint): Promise<void> {
@@ -102,14 +154,27 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 		const snapshot = expected && structuredClone(expected);
 		const operation = this.pending.then(async () => {
 			try {
-				if (snapshot) {
+				if (snapshot && !(await this.endpoints.pendingCutovers()).length) {
+					for (const [id, endpoint] of Object.entries(snapshot)) {
+						if (this.admissible(id, endpoint)) await this.ensureTailnetCutover(id, endpoint);
+					}
 					const persisted = await this.endpoints.getAll();
 					for (const id of Object.keys(persisted)) {
 						if (!Object.hasOwn(snapshot, id)) await this.endpoints.set(id, undefined);
 					}
-					for (const [id, endpoint] of Object.entries(snapshot)) await this.endpoints.set(id, endpoint);
+					for (const [id, endpoint] of Object.entries(snapshot)) {
+						if (this.admissible(id, endpoint)) await this.endpoints.set(id, endpoint);
+					}
 				}
-				await this.publish(await this.endpoints.getAll(), true);
+				let routes: Record<string, Endpoint>;
+				try {
+					routes = await this.endpoints.getAll();
+				} catch (error) {
+					// A corrupt or obsolete snapshot cannot leave a legacy listener serving workloads.
+					await this.apply({}, true);
+					throw error;
+				}
+				await this.publish(routes, true);
 			} catch (cause) {
 				throw new NetworkingError({ cause });
 			}
@@ -148,6 +213,10 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 		this.generation++;
 		const operation = this.pending.then(async () => {
 			try {
+				if (endpoint) {
+					if (!this.admissible(serviceId, endpoint)) throw new IngressCutoverError();
+					await this.ensureTailnetCutover(serviceId, endpoint);
+				}
 				await this.endpoints.set(serviceId, endpoint);
 				await this.publish(await this.endpoints.getAll());
 			} catch (cause) {
@@ -156,5 +225,55 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 		});
 		this.pending = operation.catch(() => {});
 		return operation;
+	}
+	private async finishCutovers(routes: Record<string, Endpoint>): Promise<boolean> {
+		const services = await this.endpoints.pendingCutovers();
+		if (!services.length) return false;
+		await this.apply(routes, true);
+		if (!this.envoy.waitForDrain) throw new IngressCutoverError();
+		await this.envoy.waitForDrain();
+		for (const service of services) await this.endpoints.clearCutover(service);
+		return true;
+	}
+
+	private async publish(routes: Record<string, Endpoint>, verify?: boolean): Promise<void> {
+		if (!(await this.finishCutovers(routes))) await this.apply(routes, verify);
+	}
+
+	private async apply(routes: Record<string, Endpoint>, verify?: boolean): Promise<void> {
+		if (this.gatewayAddress !== undefined)
+			await this.envoy.configureRoutes(routes, verify, this.gatewayAddress, this.gatewayReady);
+		else if (verify) await this.envoy.configureRoutes(routes, true);
+		else await this.envoy.configureRoutes(routes);
+		this.confirmedTailnet = this.gatewayReady
+			? Object.fromEntries(Object.entries(routes).filter(([, endpoint]) => endpoint.network === "tailscale"))
+			: {};
+	}
+
+	private async ensureTailnetCutover(id: string, endpoint: Endpoint): Promise<void> {
+		if (endpoint.network !== "tailscale") return;
+		const [resource, service] = id.split(".");
+		if (!resource || !service) throw new IngressCutoverError();
+		const routes = await this.endpoints.getAll();
+		const oldAlias =
+			endpoint.primary
+			&& Object.entries(routes).some(
+				([key, old]) =>
+					old.network === "internet" && (key === service || (key.endsWith(`.${service}`) && old.primary)),
+			);
+		if (this.ingressPolicies.has(service) && !oldAlias && routes[id]?.network !== "internet") return;
+		await this.endpoints.beginCutover(service, [resource], endpoint.primary === true);
+		await this.finishCutovers(await this.endpoints.getAll());
+	}
+
+	private admissible(id: string, endpoint: Endpoint): boolean {
+		const [resourceId, serviceId = resourceId] = id.split(".");
+		const policy = this.ingressPolicies.get(serviceId!);
+		if (!policy) return true;
+		const tailnet = policy.resourceIds.includes(resourceId!);
+		return (
+			endpoint.network === (tailnet ? "tailscale" : "internet")
+			&& !(endpoint.network === "internet" && policy.tailnetAlias && (endpoint.primary || id === serviceId))
+		);
 	}
 }

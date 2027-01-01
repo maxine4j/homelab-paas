@@ -49,8 +49,8 @@ import { NodeGitTransport } from "./git/git-transport.ts";
 import { HealthHistoryService } from "./health/health-history-service.ts";
 import { HealthHistoryStore } from "./health/health-history-store.ts";
 import { ResourceHealthService } from "./health/resource-health-service.ts";
-import { createAuthRouter } from "./ingress/auth/auth-router.ts";
-import { AuthService } from "./ingress/auth/auth-service.ts";
+import { createAuthorizationRouter, createAuthRouter } from "./ingress/auth/auth-router.ts";
+import { AuthService, authorizeWorkload } from "./ingress/auth/auth-service.ts";
 import { JwtClient } from "./ingress/auth/jwt-client.ts";
 import { GitHubOauth2Provider } from "./ingress/auth/oauth-provider/github.ts";
 import { PasskeyAttempts } from "./ingress/auth/passkey-attempts.ts";
@@ -106,12 +106,7 @@ import { StaticStore } from "./static/static-store.ts";
 import { ResourceStatusService } from "./status/resource-status-service.ts";
 import { FileSystemKeyValueStore } from "./store/file-system-store.ts";
 import { InternalCleanup } from "./store/internal-cleanup.ts";
-import {
-	envoyAdminSocketPath,
-	ingressAuthSocketPath,
-	InternalStorage,
-	staticIngressSocketPath,
-} from "./store/internal-storage.ts";
+import { envoyAdminSocketPath, authSocket, InternalStorage, staticSocket } from "./store/internal-storage.ts";
 import { ServiceStorage } from "./store/service-storage.ts";
 import { TailscaleDocker } from "./tailscale/tailscale-docker.ts";
 import { TailscaleEnrollment } from "./tailscale/tailscale-enrollment.ts";
@@ -245,7 +240,9 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		nanoid,
 		sleep,
 	);
-	const tailscale = new TailscaleReconciler(config, gatewayDocker, enrollment, networking, sleep, Date.now);
+	const tailscale = new TailscaleReconciler(config, gatewayDocker, enrollment, networking, sleep, Date.now, () =>
+		networking.tailnetServices().forEach((serviceId) => scheduler.invalidate(serviceId)),
+	);
 	let gatewayStarted = false;
 	const gatewayHint = () => {
 		if (gatewayStarted) tailscale.trigger();
@@ -290,7 +287,14 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		progress,
 	);
 	const environment = new EnvironmentResolver("/etc/homelab-paas/env", readFile, hostPaths);
-	const desiredInputs = new DesiredInputs(routing, config, git, decodeDescriptor, environment);
+	const desiredInputs = new DesiredInputs(
+		routing,
+		config,
+		git,
+		decodeDescriptor,
+		environment,
+		(serviceId, resources, alias) => networking.prepareIngress(serviceId, resources, alias),
+	);
 	const reconciler = new ReconcilerService(
 		config,
 		desiredInputs,
@@ -409,19 +413,6 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			"/auth/passkey/verify",
 		]);
 		app.use((ctx, next) => (publicAuthPaths.has(ctx.path) ? publicAuthRoutes(ctx, next) : next()));
-		const authServer = new Koa()
-			.use(createMetricsMiddleware(metrics, Date.now))
-			.use(createRequestLogger())
-			.use(createAuthRouter(auth, config).routes())
-			.listen(ingressAuthSocketPath);
-		lifecycle.registerShutdownHandler(
-			() =>
-				new Promise<void>((resolve, reject) =>
-					authServer.close((error) => (error ? reject(error) : resolve())),
-				),
-		);
-		await once(authServer, "listening");
-		await chmod(ingressAuthSocketPath, 0o600);
 		const provisioner = new TlsCertProvisionService(
 			config,
 			new AcmeClient(
@@ -554,16 +545,48 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	);
 	app.use(ui.routes()).use(ui.allowedMethods());
 	app.use(createFrontendRouter(frontend, authAuthority).routes());
-	const staticServer = new Koa()
-		.use(createRequestLogger())
-		.use(createStaticRouter(new StaticService(config, endpoints, staticStore)))
-		.listen(staticIngressSocketPath);
-	lifecycle.registerShutdownHandler(
-		() =>
-			new Promise<void>((resolve, reject) => staticServer.close((error) => (error ? reject(error) : resolve()))),
-	);
-	await once(staticServer, "listening");
-	await chmod(staticIngressSocketPath, 0o600);
+	let workloadIngressReady = false;
+	for (const network of ["internet", "tailscale"] as const) {
+		const effectiveEndpoints = {
+			getAll: () =>
+				!workloadIngressReady
+					? Promise.resolve({})
+					: network === "tailscale"
+						? networking.getTailnetEndpoints()
+						: endpoints.getAll(),
+		};
+		const authorization = new Koa()
+			.use(createMetricsMiddleware(metrics, Date.now))
+			.use(createRequestLogger())
+			.use(
+				createAuthorizationRouter(
+					config,
+					(id, token, binding) =>
+						authorizeWorkload(effectiveEndpoints, network, id, binding, () =>
+							sessions?.verifyAuthCookie(token),
+						),
+					network,
+					sessions,
+				).routes(),
+			);
+		const staticApp = new Koa()
+			.use(createRequestLogger())
+			.use(createStaticRouter(new StaticService(config, effectiveEndpoints, staticStore, network)));
+		for (const [privateApp, path] of [
+			[authorization, authSocket(network)],
+			[staticApp, staticSocket(network)],
+		] as const) {
+			const privateServer = privateApp.listen(path);
+			lifecycle.registerShutdownHandler(
+				() =>
+					new Promise<void>((resolve, reject) =>
+						privateServer.close((error) => (error ? reject(error) : resolve())),
+					),
+			);
+			await once(privateServer, "listening");
+			await chmod(path, 0o600);
+		}
+	}
 	const server = app.listen(8080, "0.0.0.0");
 	const live = new UiWebSocket(new UiLiveService(uiService, inspection, changes), managementOrigin, sessions, sleep);
 	live.attach(server);
@@ -608,6 +631,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		logger.error({ err }, "Initial safety audit failed; targeted recovery remains queued");
 	}
 	if (!lifecycle.isOpen()) return;
+	workloadIngressReady = true;
 	await scheduler.start();
 	gatewayStarted = true;
 	gatewayHint();

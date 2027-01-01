@@ -6,13 +6,21 @@ import { MockHttpServer } from "../util/http-server.ts";
 
 const discovery = z.object({ version_info: z.string(), resources: z.array(z.object({ name: z.string() })) });
 
-/** Only config_dump: reads published bytes, independently describes active/warming resources. */
+/** Describes active/warming resources from published bytes and supplies drain gauges. */
 export class MockEnvoy {
 	reject = false;
 	readonly server: MockHttpServer;
 	constructor(directory: string, journal: string[]) {
 		this.server = new MockHttpServer(async ({ method, url }) => {
-			if (method !== "GET" || url.pathname !== "/config_dump") return undefined;
+			if (method !== "GET") return undefined;
+			if (url.pathname === "/stats")
+				return Response.json({
+					stats: [
+						{ name: "listener_manager.total_listeners_draining", value: 0 },
+						{ name: "listener_manager.total_filter_chains_draining", value: 0 },
+					],
+				});
+			if (url.pathname !== "/config_dump") return undefined;
 			const cds = discovery.parse(parseYaml((await readFile(`${directory}/cds.yaml`))!, "mock CDS"));
 			const lds = discovery.parse(parseYaml((await readFile(`${directory}/lds.yaml`))!, "mock LDS"));
 			journal.push(`envoy:${cds.resources.map(({ name }) => name).join(",")}`);

@@ -82,15 +82,15 @@ test.each([false, true])(
 				() => "nonce",
 				paas.endpoints,
 			);
-			expect(await auth.authorize("demo", undefined, "app.demo;v1-public")).toBe("allowed");
-			expect(await auth.authorize("admin.demo", undefined, "admin.demo;v1-private")).toBe("login");
+			expect(await auth.authorize("demo", undefined, "app.demo;v2-internet-anonymous-web")).toBe("allowed");
+			expect(await auth.authorize("admin.demo", undefined, "admin.demo;v2-internet-session-web")).toBe("login");
 			await git.commit({ "demo.sd.yaml": descriptor("admin") });
 			await paas.refresh.refreshAll();
 			expect(await paas.checkpoints.read("demo")).toMatchObject({ phase: "ready" });
 			expect(workloadIds()).toEqual(ids);
-			expect(await auth.authorize("demo", undefined, "app.demo;v1-public")).toBe("missing");
-			expect(await auth.authorize("demo", undefined, "admin.demo;v1-private")).toBe("login");
-			expect(await auth.authorize("app.demo", undefined, "app.demo;v1-public")).toBe("allowed");
+			expect(await auth.authorize("demo", undefined, "app.demo;v2-internet-anonymous-web")).toBe("missing");
+			expect(await auth.authorize("demo", undefined, "admin.demo;v2-internet-session-web")).toBe("login");
+			expect(await auth.authorize("app.demo", undefined, "app.demo;v2-internet-anonymous-web")).toBe("allowed");
 			const endpoints = await paas.endpoints.getAll();
 			expect(
 				Object.entries(endpoints)
@@ -114,9 +114,11 @@ test.each([false, true])(
 					chain.filters.flatMap((filter) => filter.typed_config.route_config.virtual_hosts),
 				),
 			);
-			expect(hosts.filter((host) => host.domains.includes("demo.example.test")).map((host) => host.name)).toEqual(
-				["admin.demo"],
-			);
+			expect(
+				hosts
+					.filter((host) => host.name !== "redirect" && host.domains.includes("demo.example.test"))
+					.map((host) => host.name),
+			).toEqual(["admin.demo"]);
 			const restarted = await inProcessPaas(
 				config,
 				`${directory}/state`,

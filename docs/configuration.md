@@ -61,7 +61,7 @@ services:
 
 `ingress.management.network` defaults to `internet` and accepts `internet` or `tailscale`. The management object accepts only `network`. With platform auth and TLS configured, management requires a platform session. Trusted local development without auth/TLS continues to serve unauthenticated HTTP. Selecting `tailscale` requires TLS and is rejected at startup and reload until tailnet routing is supported. Rejected reloads retain the last accepted configuration.
 
-The optional top-level `tailscale` section enables one persistent gateway on the next accepted configuration reload. Add `tailscale: {}` for keyless operation. Omit the section to disable the gateway, remove its container and withdraw its dedicated health listener. The enrollment record and daemon state are retained on disable. Port 18443 is reserved for the gateway health listener while enabled.
+The optional top-level `tailscale` section enables one persistent gateway on the next accepted configuration reload. Add `tailscale: {}` for keyless operation. Omit the section to disable the gateway, remove its container and withdraw its dedicated health listener. The enrollment record and daemon state are retained on disable. Port 18443 is reserved for the gateway HTTPS listener while enabled.
 
 For initial enrollment, set `tailscale.authKey` to a fresh, one-use, tagged, non-ephemeral [Tailscale auth key](https://tailscale.com/docs/features/access-control/auth-keys). Select preapproval to enroll immediately on a tailnet with device approval enabled. Otherwise approve the registered device in the Tailscale admin console when [management status](management-ui.md#tailscale-gateway-api) reports `pending-approval`. The existing registration resumes after approval.
 
@@ -152,9 +152,7 @@ Resources are a discriminated union of `web`, `static`, `worker`, `postgres`, `r
 
 ### Workload ingress
 
-Web and static resources accept `ingress.network` of `internet` (default) or `tailscale`, independently of `ingress.auth`, a boolean defaulting to `true`. Internet ingress with `auth: true` requires configured platform auth and TLS. Internet ingress with `auth: false` accepts requests without a platform session, including trusted local HTTP without auth/TLS. All tailnet ingress requires TLS. The runtime checks auth and TLS prerequisites before rejecting unsupported tailnet routing and before resolving workload secrets or deploying.
-
-A valid descriptor selecting `tailscale` withdraws the resource's internet endpoint and any primary alias it owns, even if prerequisites fail. The control plane persists withdrawal before publishing to Envoy, keeps other routes and workloads in place, and retries until Envoy confirms removal. An old HTTPS binding is denied as soon as withdrawal is persisted. Restart and route verification use persisted endpoints. A later supported descriptor restores publication during reconciliation.
+Web and static resources accept `ingress.network` of `internet` (default) or `tailscale`, independently of `ingress.auth`, a boolean defaulting to `true`. Internet ingress with `auth: true` requires configured platform auth and TLS. Internet ingress with `auth: false` accepts requests without a platform session, including trusted local HTTP without auth/TLS. Tailscale workloads require TLS and a verified gateway. Their resource hostname and any primary alias are available over HTTPS on tailnet port 8443. See the [networking contract](networking-and-auth.md#ingress-authorization) and [internet-to-Tailscale cutover](networking-and-auth.md#internet-to-tailscale-cutover).
 
 During migration, legacy `ingress.public: true` maps to `network: internet, auth: false` and `ingress.public: false` maps to `network: internet, auth: true`. The legacy field must be boolean. Combining it with either canonical policy field is invalid. Parsed descriptors and management responses use the canonical fields.
 

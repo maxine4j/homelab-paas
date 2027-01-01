@@ -93,6 +93,7 @@ export const inProcessPaas = async (
 			{
 				createDiscoveryFile: (name, content) => transport.createDiscoveryFile(name, content),
 				readConfigDump: () => transport.readConfigDump(),
+				readDrainStats: () => transport.readDrainStats(),
 				writeDiscoveryFile: async (name, content) => {
 					writes.push(name);
 					await transport.writeDiscoveryFile(name, content);
@@ -132,6 +133,7 @@ export const inProcessPaas = async (
 		git,
 		decodeDescriptorYaml,
 		new EnvironmentResolver(`${directory}/env`, readFile),
+		(serviceId, resources, alias) => networking.prepareIngress(serviceId, resources, alias),
 	);
 	const reconciler = new ReconcilerService(
 		config,

@@ -153,7 +153,11 @@ test("pause stops mixed workloads and static ingress across Git refresh, drift a
 		const staticService = () =>
 			new StaticService(config, paas.endpoints, new StaticStore(`${directory}/state`, files));
 		const resolveStatic = () =>
-			staticService().resolve(`demo.${config.getIngressConfig().baseDomain}`, "/", "site.demo;v1-public-static");
+			staticService().resolve(
+				`demo.${config.getIngressConfig().baseDomain}`,
+				"/",
+				"site.demo;v2-internet-anonymous-static",
+			);
 		expect((await resolveStatic()).kind).toBe("file");
 		await paas.scheduler.pause("demo");
 		expect(workloads().some((container) => container.State.Running)).toBe(false);

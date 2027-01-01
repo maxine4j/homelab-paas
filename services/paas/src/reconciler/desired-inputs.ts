@@ -11,7 +11,7 @@ import type {
 import type { IPaasConfig } from "../config/paas-config.ts";
 import type { IGitService } from "../git/git-service.ts";
 import type { IEnvironmentResolver } from "./environment-resolver.ts";
-import { UnsupportedIngressNetwork, type IResourceRoutingPolicy } from "./networking/resource-routing-policy.ts";
+import type { IResourceRoutingPolicy } from "./networking/resource-routing-policy.ts";
 import type { DescriptorDecoder, DesiredService } from "./types.ts";
 
 export interface IDesiredInputs {
@@ -27,7 +27,7 @@ export interface IDesiredInputs {
 
 export class DesiredInputError extends Error {
 	constructor(
-		readonly stage: "fetch" | "descriptor" | "capabilities" | "secrets",
+		readonly stage: "fetch" | "descriptor" | "capabilities" | "ingress" | "secrets",
 		readonly revision: string | undefined,
 		readonly resourceId: string | undefined,
 		options: ErrorOptions,
@@ -51,6 +51,11 @@ export class DesiredInputs implements IDesiredInputs {
 		private readonly git: IGitService,
 		private readonly decode: DescriptorDecoder,
 		private readonly environment: IEnvironmentResolver,
+		private readonly prepareIngress?: (
+			serviceId: string,
+			tailnet: readonly string[],
+			tailnetAlias: boolean,
+		) => Promise<void>,
 	) {}
 
 	async read(serviceId: string): Promise<DesiredService> {
@@ -83,7 +88,7 @@ export class DesiredInputs implements IDesiredInputs {
 			if (this.pending.get(serviceId) === operation) this.pending.delete(serviceId);
 			return this.read(serviceId);
 		};
-		const operation: Promise<DesiredService> = this.resolve(serviceId, namespace).then(
+		const operation: Promise<DesiredService> = this.resolve(serviceId, namespace, current).then(
 			(value) => {
 				if (!current()) return readCurrent();
 				this.cache.set(serviceId, { namespace, identity: this.hash([namespace, value]), value });
@@ -102,7 +107,7 @@ export class DesiredInputs implements IDesiredInputs {
 		}
 	}
 
-	private async resolve(serviceId: string, namespace: string): Promise<DesiredService> {
+	private async resolve(serviceId: string, namespace: string, current: () => boolean): Promise<DesiredService> {
 		let stage: DesiredInputError["stage"] = "fetch";
 		let revision: string | undefined;
 		let resourceId: string | undefined;
@@ -111,30 +116,54 @@ export class DesiredInputs implements IDesiredInputs {
 			if (!source) throw new Error("Service is not configured");
 			const file = await this.git.fetchFile(serviceId, source);
 			revision = file.revision;
+			if (!current()) throw new Error("Desired inputs changed during fetch");
 			const identity = this.hash([namespace, file]);
 			let desired = this.descriptors.get(serviceId);
 			if (desired?.identity !== identity) {
 				stage = "descriptor";
-				const descriptor = this.decode(
-					file.content,
-					serviceId,
-					file.revision,
-					this.config.getIngressConfig().baseDomain,
-					(descriptor) => {
-						stage = "capabilities";
-						this.checkIngress(descriptor);
+				let rawPolicy: { tailnet: string[]; tailnetAlias: boolean } | undefined;
+				const decode = () =>
+					this.decode(
+						file.content,
+						serviceId,
+						file.revision,
+						this.config.getIngressConfig().baseDomain,
+						(raw) => {
+							rawPolicy = this.ingressPolicy(raw);
+						},
+					);
+				let descriptor: ServiceDescriptor;
+				try {
+					descriptor = decode();
+				} finally {
+					if (rawPolicy && this.prepareIngress) {
+						stage = "ingress";
+						await this.prepareIngress(serviceId, rawPolicy.tailnet, rawPolicy.tailnetAlias);
 						stage = "descriptor";
-					},
-				);
+					}
+				}
 				stage = "capabilities";
-				this.checkIngress(descriptor);
 				desired = { identity, resources: this.resources(descriptor) };
 				this.descriptors.set(serviceId, desired);
 			}
+			const blockedIngress: NonNullable<DesiredService["blockedIngress"]> = [];
+			const tls = Boolean(this.config.getTlsConfig());
+			const sessions = Boolean(tls && this.config.getAuthConfig());
+			const resources = desired.resources.filter(([id, resource]) => {
+				if (resource.type !== "web" && resource.type !== "static") return true;
+				const reason =
+					resource.ingress?.network === "tailscale" && !tls
+						? "Tailscale ingress requires TLS"
+						: resource.ingress?.auth !== false && !sessions
+							? "Authenticated ingress requires platform auth and TLS"
+							: undefined;
+				if (reason) blockedIngress.push([id, reason]);
+				return reason === undefined;
+			});
 			stage = "secrets";
-			resourceId = desired.resources.length === 1 ? desired.resources.at(0)?.[0] : undefined;
+			resourceId = resources.length === 1 ? resources.at(0)?.[0] : undefined;
 			const declared = new Map(
-				desired.resources.flatMap(([, resource]) =>
+				resources.flatMap(([, resource]) =>
 					(resource.type === "static" || resource.type === "dashboard" ? [] : (resource.env ?? []))
 						.filter((entry) => "secret" in entry)
 						.map((entry) => [entry.name, entry] as const),
@@ -149,7 +178,8 @@ export class DesiredInputs implements IDesiredInputs {
 			return {
 				revision,
 				secrets: [...resolved.values()],
-				resources: desired.resources.map(([id, resource]) =>
+				...(blockedIngress.length ? { blockedIngress } : {}),
+				resources: resources.map(([id, resource]) =>
 					resource.type === "static" || resource.type === "dashboard"
 						? [id, resource]
 						: [
@@ -173,24 +203,14 @@ export class DesiredInputs implements IDesiredInputs {
 		}
 	}
 
-	private checkIngress(descriptor: ServiceDescriptor): void {
-		const ingress = Object.entries(descriptor.resources).flatMap(([id, resource]) =>
-			resource.type === "web" || resource.type === "static" ? [{ id, policy: resource.ingress }] : [],
+	private ingressPolicy(descriptor: ServiceDescriptor) {
+		const primary = this.routing.primaryResource(descriptor.resources);
+		const tailnet = Object.entries(descriptor.resources).flatMap(([id, resource]) =>
+			(resource.type === "web" || resource.type === "static") && resource.ingress?.network === "tailscale"
+				? [id]
+				: [],
 		);
-		const tailnet = ingress.filter(({ policy }) => policy?.network === "tailscale");
-		const missingAuth = !this.config.getAuthConfig() && ingress.some(({ policy }) => policy?.auth !== false);
-		if (tailnet.length) {
-			const message = !this.config.getTlsConfig()
-				? "Tailscale ingress requires TLS"
-				: missingAuth
-					? "Authenticated ingress requires platform auth"
-					: undefined;
-			throw new UnsupportedIngressNetwork(
-				tailnet.map(({ id }) => id),
-				message,
-			);
-		}
-		if (missingAuth) throw new Error("Authenticated ingress requires platform auth");
+		return { tailnet, tailnetAlias: primary !== undefined && tailnet.includes(primary) };
 	}
 
 	private resources(

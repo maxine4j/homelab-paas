@@ -40,7 +40,14 @@ test("publishes the exact bundle before routing with private ingress by default"
 	);
 	expect(f.publish.mock.invocationCallOrder[0]).toBeLessThan(f.configureRoutes.mock.invocationCallOrder[0]!);
 	expect(await f.routes.getAll()).toEqual({
-		"site.demo": { address: "127.0.0.1", port: 8081, static: true, public: false, primary: true },
+		"site.demo": {
+			address: "127.0.0.1",
+			port: 8081,
+			static: true,
+			network: "internet" as const,
+			auth: true,
+			primary: true,
+		},
 	});
 	f.inspect.mockResolvedValue("current");
 	f.publish.mockClear();
@@ -49,7 +56,11 @@ test("publishes the exact bundle before routing with private ingress by default"
 		resource: { ...f.request.resource, ingress: { network: "internet", auth: false }, primary: false },
 	});
 	expect(f.publish).not.toHaveBeenCalled();
-	expect((await f.routes.getAll())["site.demo"]).toMatchObject({ public: true, primary: false });
+	expect((await f.routes.getAll())["site.demo"]).toMatchObject({
+		network: "internet" as const,
+		auth: false,
+		primary: false,
+	});
 	await f.reconciler.reconcile({ ...f.request, force: true });
 	expect(f.publish).toHaveBeenCalledTimes(1);
 	expect(f.publish).toHaveBeenCalledWith(expect.anything(), f.bundle, { force: true });

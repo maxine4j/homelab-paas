@@ -4,11 +4,13 @@ import { join } from "node:path";
 import type { IStorageAccess } from "../store/internal-storage.ts";
 import { atomicWriteFile, createFileIfMissing, mkdir } from "../util/file.ts";
 import type { ISleep } from "../util/sleep.ts";
+import { envoyDrainStatsPath } from "./types.ts";
 
 /** Wire/filesystem boundary. Failures are translated by EnvoyClient. */
 export interface IEnvoyTransport {
 	createDiscoveryFile(name: "cds.yaml" | "lds.yaml", content: string): Promise<void>;
 	writeDiscoveryFile(name: "cds.yaml" | "lds.yaml", content: string): Promise<void>;
+	readDrainStats?(): Promise<{ status: number; body: string }>;
 	readConfigDump(): Promise<{ status: number; body: string }>;
 }
 
@@ -43,33 +45,38 @@ export class NodeEnvoyTransport implements IEnvoyTransport {
 		else await write();
 	}
 
-	async readConfigDump(): Promise<{ status: number; body: string }> {
+	readConfigDump(): Promise<{ status: number; body: string }> {
+		return this.read("/config_dump");
+	}
+
+	readDrainStats(): Promise<{ status: number; body: string }> {
+		return this.read(envoyDrainStatsPath);
+	}
+
+	private read(path: string): Promise<{ status: number; body: string }> {
 		return new Promise((resolve, reject) => {
-			const req = request(
-				{ socketPath: this.options.adminSocketPath, path: "/config_dump", agent: false },
-				(response) => {
-					const chunks: Buffer[] = [];
-					let bytes = 0;
-					response.on("data", (chunk: Buffer) => {
-						bytes += chunk.length;
-						if (bytes > this.options.maxResponseBytes) {
-							const error = new Error("Envoy response exceeds byte limit");
-							reject(error);
-							req.destroy(error);
-							return;
-						}
-						chunks.push(chunk);
-					});
-					response.on("error", reject);
-					response.on("end", () => {
-						if (!response.complete || response.statusCode === undefined) {
-							reject(new Error("Envoy response is incomplete"));
-							return;
-						}
-						resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString("utf8") });
-					});
-				},
-			);
+			const req = request({ socketPath: this.options.adminSocketPath, path, agent: false }, (response) => {
+				const chunks: Buffer[] = [];
+				let bytes = 0;
+				response.on("data", (chunk: Buffer) => {
+					bytes += chunk.length;
+					if (bytes > this.options.maxResponseBytes) {
+						const error = new Error("Envoy response exceeds byte limit");
+						reject(error);
+						req.destroy(error);
+						return;
+					}
+					chunks.push(chunk);
+				});
+				response.on("error", reject);
+				response.on("end", () => {
+					if (!response.complete || response.statusCode === undefined) {
+						reject(new Error("Envoy response is incomplete"));
+						return;
+					}
+					resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString("utf8") });
+				});
+			});
 			const deadline = new AbortController();
 			void this.sleep(this.options.timeoutMs, deadline.signal).then(
 				() => {

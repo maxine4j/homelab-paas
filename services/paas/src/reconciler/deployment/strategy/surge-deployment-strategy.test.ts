@@ -222,7 +222,14 @@ test("starts alongside the old revision, switches only after readiness, then gra
 	expect(f.calls.find((c) => c.action === "probe")?.args).toEqual(["10.0.0.2", 8080, "/ready"]);
 	expect(f.calls.find((c) => c.action === "route")?.args).toEqual([
 		"app.demo",
-		{ address: "10.0.0.2", port: 8080, healthcheckPath: "/ready", public: true, primary: true },
+		{
+			address: "10.0.0.2",
+			port: 8080,
+			healthcheckPath: "/ready",
+			network: "internet" as const,
+			auth: false,
+			primary: true,
+		},
 	]);
 	expect(f.calls.find((c) => c.action === "stop")?.args).toEqual(["demo", "old", 45]);
 });
@@ -246,7 +253,7 @@ test.each([false, undefined])("publishes private policy when public is %s", asyn
 	});
 	expect(f.calls.find((call) => call.action === "route")?.args).toEqual([
 		"app.demo",
-		expect.objectContaining({ public: false }),
+		expect.objectContaining({ network: "internet" as const, auth: true }),
 	]);
 });
 

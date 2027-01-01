@@ -1,3 +1,5 @@
+import type { IngressNetwork } from "@homelab-paas/shared-contracts";
+
 import type { IPaasConfig } from "../../config/paas-config.ts";
 import type { IEndpointsStore } from "../../reconciler/networking/endpoints-store.ts";
 import { boundEndpoint } from "../../reconciler/networking/route-binding.ts";
@@ -40,10 +42,7 @@ export class AuthService implements IAuthService, IPasskeySessionService {
 		private readonly endpoints: { getAll: IEndpointsStore["getAll"] },
 	) {}
 	async authorize(serviceId: string, token: string | undefined, binding: string): Promise<AuthorizationDecision> {
-		if (!binding) return "missing";
-		const endpoint = boundEndpoint(await this.endpoints.getAll(), serviceId, binding)?.[1];
-		if (!endpoint) return "missing";
-		return endpoint.public === true ? "allowed" : (this.verifyAuthCookie(token) ?? "login");
+		return authorizeWorkload(this.endpoints, "internet", serviceId, binding, () => this.verifyAuthCookie(token));
 	}
 	beginLogin(redirectUri: string): Login {
 		const nonce = this.generateRandomId();
@@ -116,3 +115,16 @@ export class AuthenticationError extends Error {
 		this.name = "AuthenticationError";
 	}
 }
+
+export const authorizeWorkload = async (
+	endpoints: { getAll: IEndpointsStore["getAll"] },
+	network: IngressNetwork,
+	hostId: string,
+	binding: string,
+	verifySession: () => AuthedUserDetails | undefined,
+): Promise<AuthorizationDecision> => {
+	if (!binding) return "missing";
+	const endpoint = boundEndpoint(await endpoints.getAll(), hostId, binding, network)?.[1];
+	if (!endpoint) return "missing";
+	return endpoint.auth ? (verifySession() ?? "login") : "allowed";
+};

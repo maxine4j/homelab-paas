@@ -3,7 +3,7 @@ import { once } from "node:events";
 import Koa from "koa";
 import { expect, test } from "vitest";
 
-import { createAuthRouter } from "../../src/ingress/auth/auth-router.ts";
+import { createAuthRouter, createAuthorizationRouter } from "../../src/ingress/auth/auth-router.ts";
 import { AuthenticationError, AuthService } from "../../src/ingress/auth/auth-service.ts";
 import { JwtClient } from "../../src/ingress/auth/jwt-client.ts";
 import { GitHubOauth2Provider } from "../../src/ingress/auth/oauth-provider/github.ts";
@@ -31,8 +31,20 @@ test("real OAuth composition enforces state, provider protocol, allowlist and co
 	const tokens = new JwtClient(config, () => now);
 	const state = new InMemoryKeyValueStore<unknown>();
 	const endpoints = new EndpointsStore(state, async () => ["demo", "other"]);
-	await endpoints.set("demo", { address: "127.0.0.1", port: 8080, public: false, healthcheckPath: "/health" });
-	await endpoints.set("other", { address: "127.0.0.1", port: 8080, public: true, healthcheckPath: "/health" });
+	await endpoints.set("demo", {
+		address: "127.0.0.1",
+		port: 8080,
+		network: "internet" as const,
+		auth: true,
+		healthcheckPath: "/health",
+	});
+	await endpoints.set("other", {
+		address: "127.0.0.1",
+		port: 8080,
+		network: "internet" as const,
+		auth: false,
+		healthcheckPath: "/health",
+	});
 	const auth = new AuthService(
 		new GitHubOauth2Provider(config, fetch, github.endpoints()),
 		tokens,
@@ -40,7 +52,10 @@ test("real OAuth composition enforces state, provider protocol, allowlist and co
 		() => "browser-nonce",
 		endpoints,
 	);
-	const server = new Koa().use(createAuthRouter(auth, config).routes()).listen(0, "127.0.0.1");
+	const server = new Koa()
+		.use(createAuthRouter(auth, config).routes())
+		.use(createAuthorizationRouter(config, auth.authorize.bind(auth), "internet", auth).routes())
+		.listen(0, "127.0.0.1");
 	await once(server, "listening");
 	const address = server.address();
 	if (!address || typeof address === "string") throw new Error("Missing listener");
@@ -48,7 +63,8 @@ test("real OAuth composition enforces state, provider protocol, allowlist and co
 		requestHttp(`http://127.0.0.1:${address.port}${path}`, {
 			host,
 			cookie,
-			"x-paas-route-binding": host === "other.example.test" ? "other;v1-public" : "demo;v1-private",
+			"x-paas-route-binding":
+				host === "other.example.test" ? "other;v2-internet-anonymous-web" : "demo;v2-internet-session-web",
 		});
 	const target = "https://demo.example.test/original?q=one%20two";
 	const login = async () => {

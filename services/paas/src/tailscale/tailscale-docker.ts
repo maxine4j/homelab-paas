@@ -154,7 +154,7 @@ export class TailscaleDocker implements ITailscaleDocker {
 			"6",
 			"sh",
 			"-c",
-			"wget -S -O /dev/null http://envoy-target:18443/ 2>&1",
+			"wget --no-check-certificate -S -O /dev/null https://envoy-target:18443/_paas/tailscale-ready 2>&1",
 		]);
 		return probe.exitCode === 0 && /^\s*HTTP\/1\.[01] 204(?:\s|$)/m.test(probe.output);
 	}

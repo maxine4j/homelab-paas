@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import type { IEnvoyService } from "../../envoy/envoy-service.ts";
 import { InMemoryKeyValueStore } from "../../store/in-memory-store.ts";
@@ -6,7 +6,13 @@ import { EndpointsStore } from "./endpoints-store.ts";
 import { NetworkingError, NetworkingService } from "./networking-service.ts";
 import type { Endpoint } from "./types.ts";
 
-const old: Endpoint = { address: "10.0.0.1", port: 8080, healthcheckPath: "/ready", public: true };
+const old: Endpoint = {
+	address: "10.0.0.1",
+	port: 8080,
+	healthcheckPath: "/ready",
+	network: "internet" as const,
+	auth: false,
+};
 const replacement: Endpoint = { ...old, address: "10.0.0.2" };
 
 test("gateway bind changes and ordinary routes publish the same serialized snapshot", async () => {
@@ -17,15 +23,17 @@ test("gateway bind changes and ordinary routes publish the same serialized snaps
 	};
 	await Promise.all([
 		f.service.routeTo("demo", old),
-		f.service.setGatewayAddress("172.27.0.2"),
+		f.service.setGatewayAddress("172.27.0.2", async () => true),
 		f.service.routeTo("demo", replacement),
-		f.service.setGatewayAddress("172.27.0.8"),
+		f.service.setGatewayAddress("172.27.0.8", async () => true),
 		f.service.setGatewayAddress(undefined),
 	]);
 	expect(published).toEqual([
 		[{ demo: old }, undefined],
 		[{ demo: old }, "172.27.0.2"],
+		[{ demo: old }, "172.27.0.2"],
 		[{ demo: replacement }, "172.27.0.2"],
+		[{ demo: replacement }, "172.27.0.8"],
 		[{ demo: replacement }, "172.27.0.8"],
 		[{ demo: replacement }, undefined],
 	]);
@@ -196,4 +204,54 @@ test("audit restores externally changed persisted endpoints and forces discovery
 	await f.service.verifyRoutes({ demo: old });
 	expect(await f.endpoints.getAll()).toEqual({ demo: old });
 	expect(verified).toBe(true);
+});
+
+test.each(["persistence", "CDS", "LDS", "drain"] as const)("retries the cutover after %s failure", async (failure) => {
+	const values = new InMemoryKeyValueStore<unknown>();
+	const store = () => new EndpointsStore(values, async () => ["demo"]);
+	const endpoints = store();
+	const trace: string[] = [];
+	let inject = false;
+	const fail = (step: string) => {
+		trace.push(step);
+		if (inject && step === failure) throw new Error("Injected cutover failure");
+	};
+	const envoy: IEnvoyService = {
+		bootstrap: async () => {},
+		configureRoutes: async (routes) => {
+			expect(routes["old.demo"]?.primary).toBe(false);
+			expect(routes["moved.demo"]?.network).not.toBe("internet");
+			fail("CDS");
+			fail("LDS");
+		},
+		waitForDrain: async () => fail("drain"),
+	};
+	const service = new NetworkingService(endpoints, envoy);
+	await endpoints.set("old.demo", { ...old, primary: true });
+	await endpoints.set("moved.demo", old);
+	const savedSet = values.set.bind(values);
+	vi.spyOn(values, "set").mockImplementation(async (key, value) => {
+		if (inject && failure === "persistence") fail("persistence");
+		await savedSet(key, value);
+	});
+	inject = true;
+	await expect(service.prepareIngress("demo", ["moved"], true)).rejects.toThrow("Ingress cutover is pending");
+	expect(await endpoints.getAll()).toEqual({ "old.demo": { ...old, primary: false } });
+	if (failure === "persistence") {
+		expect(trace).toEqual(["persistence"]);
+	} else {
+		const restarted = store();
+		expect(await restarted.pendingCutovers()).toEqual(["demo"]);
+		await expect(restarted.set("moved.demo", { ...old, primary: true, network: "tailscale" })).rejects.toThrow();
+		inject = false;
+		await new NetworkingService(restarted, envoy).verifyRoutes({ "moved.demo": old });
+		expect(await restarted.pendingCutovers()).toEqual([]);
+		expect(await restarted.getAll()).toEqual({ "old.demo": { ...old, primary: false } });
+	}
+	inject = false;
+	trace.length = 0;
+	await service.prepareIngress("demo", ["moved"], true);
+	expect(trace).toEqual(["CDS", "LDS", "drain"]);
+	await service.routeTo("moved.demo", { ...old, network: "tailscale", primary: true });
+	expect((await endpoints.getAll())["moved.demo"]).toMatchObject({ network: "tailscale", primary: true });
 });

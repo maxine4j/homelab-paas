@@ -53,8 +53,16 @@ const fixture = () => {
 	}));
 	const decode = vi.fn(decodeDescriptorYaml);
 	const resolve = vi.fn(async () => [{ name: "TOKEN", value: "secret-one" }]);
-	const inputs = new DesiredInputs(new ResourceRoutingPolicy(), config, { fetchFile }, decode, { resolve });
-	return { sources, config, fetchFile, decode, resolve, inputs };
+	const prepareIngress = vi.fn(async () => {});
+	const inputs = new DesiredInputs(
+		new ResourceRoutingPolicy(),
+		config,
+		{ fetchFile },
+		decode,
+		{ resolve },
+		prepareIngress,
+	);
+	return { sources, config, fetchFile, decode, resolve, inputs, prepareIngress };
 };
 
 test("prepares static-only and mixed resources with a shared primary and no workload fields", async () => {
@@ -89,57 +97,26 @@ test("prepares static-only and mixed resources with a shared primary and no work
 		["app", { primary: false }],
 	]);
 	f.config.getAuthConfig = () => undefined;
-	await expect(f.inputs.refresh("demo")).rejects.toMatchObject({ stage: "capabilities" });
+	await expect(f.inputs.refresh("demo")).resolves.toBe(true);
 });
 
-test.each([
-	["internet", false, false, undefined],
-	["internet", true, true, undefined],
-	["internet", true, false, "Authenticated ingress requires platform auth"],
-	["tailscale", true, false, "Tailscale ingress requires TLS"],
-	["tailscale", false, false, "Tailscale ingress requires TLS"],
-	["tailscale", true, true, "Tailscale ingress is unsupported"],
-	["tailscale", false, true, "Tailscale ingress is unsupported"],
-] as const)(
-	"checks %s, auth %s, platform auth/TLS %s before resolving secrets",
-	async (network, auth, tls, message) => {
-		const f = fixture();
-		if (!tls) {
-			f.config.getAuthConfig = () => undefined;
-			f.config.getTlsConfig = () => undefined;
-		}
-		f.fetchFile.mockResolvedValue({
-			revision: "rev",
-			content: JSON.stringify({
-				version: 1,
-				metadata: { serviceId: "demo" },
-				resources: {
-					app: {
-						type: "web",
-						primary: true,
-						image: network === "tailscale" ? "app:${INVALID}" : "app:1",
-						ingress: { port: 80, network, auth },
-						env: [{ name: "TOKEN", secret: true }],
-					},
-					site: { type: "static", path: "dist", ingress: { network, auth } },
-				},
-			}),
-		});
-		if (message) {
-			await expect(f.inputs.read("demo")).rejects.toMatchObject({
-				stage: "capabilities",
-				cause: { message, ...(network === "tailscale" ? { resourceIds: ["app", "site"] } : {}) },
-			});
-			expect(f.resolve).not.toHaveBeenCalled();
-		} else {
-			expect((await f.inputs.read("demo")).resources.map(([, resource]) => resource)).toMatchObject([
-				{ ingress: { port: 80, network, auth } },
-				{ ingress: { network, auth } },
-			]);
-			expect(f.resolve).toHaveBeenCalledOnce();
-		}
-	},
-);
+test("passes validated raw tailnet and primary policy to withdrawal before expansion and secrets", async () => {
+	const f = fixture();
+	f.fetchFile.mockResolvedValue({
+		revision: "rev",
+		content: JSON.stringify({
+			version: 1,
+			metadata: { serviceId: "demo" },
+			resources: {
+				app: { type: "web", image: "app:${INVALID}", ingress: { port: 80, network: "internet" } },
+				site: { type: "static", path: "dist", primary: true, ingress: { network: "tailscale" } },
+			},
+		}),
+	});
+	await expect(f.inputs.read("demo")).rejects.toMatchObject({ stage: "descriptor" });
+	expect(f.prepareIngress).toHaveBeenCalledWith("demo", ["site"], true);
+	expect(f.resolve).not.toHaveBeenCalled();
+});
 
 test("reuses validated resolved inputs and detects secret-only external refreshes", async () => {
 	const f = fixture();
@@ -251,4 +228,30 @@ test("passes dashboards through without secret resolution and supports dashboard
 	const resources = (await f.inputs.read("demo")).resources;
 	expect(resources[0]).toEqual(["overview", overview]);
 	expect(resources[1]?.[1]).toMatchObject({ env: [{ name: "TOKEN", value: "secret-one" }] });
+});
+
+test("excludes an ineligible ingress resource from secret resolution while preparing its sibling", async () => {
+	const f = fixture();
+	f.config.getAuthConfig = () => undefined;
+	f.config.getTlsConfig = () => undefined;
+	f.fetchFile.mockResolvedValue({
+		revision: "rev",
+		content: JSON.stringify({
+			version: 1,
+			metadata: { serviceId: "demo" },
+			resources: {
+				app: { type: "web", primary: true, image: "app:1", ingress: { port: 80, auth: false } },
+				blocked: {
+					type: "web",
+					image: "app:1",
+					ingress: { port: 80, network: "tailscale" },
+					env: [{ name: "MISSING", secret: true }],
+				},
+			},
+		}),
+	});
+	const result = await f.inputs.read("demo");
+	expect(result.resources.map(([id]) => id)).toEqual(["app"]);
+	expect(result.blockedIngress).toEqual([["blocked", "Tailscale ingress requires TLS"]]);
+	expect(f.resolve).toHaveBeenCalledWith("demo", []);
 });

@@ -222,6 +222,12 @@ chain['transport_socket'] = {
 }
 hcm = chain['filters'][0]['typed_config']
 hcm['upgrade_configs'] = [{'upgrade_type': 'websocket'}]
+hcm['route_config']['virtual_hosts'][0]['domains'] = ['app.ingress.test', 'app.ingress.test:8443']
+hcm['route_config']['virtual_hosts'].append({
+    'name': 'bridge-ready',
+    'domains': ['envoy-target:18443'],
+    'routes': [{'match': {'path': '/_paas/tailscale-ready'}, 'direct_response': {'status': 204}}],
+})
 hcm['route_config']['virtual_hosts'][0]['routes'].insert(0, {
     'match': {'path': '/ws'},
     'route': {'cluster': 'app', 'timeout': '0s'},
@@ -264,6 +270,7 @@ retry tls
 echo "Verified certificate and response over IPv4"
 https app.ingress.test "[$ipv6]" | grep -qx protected
 echo "Verified certificate and response over IPv6"
+deny "wrong Host using valid SNI" curl -fsS --max-time 5 --cacert "$d/envoy/cert.pem" --socks5 "$socks" --connect-to "app.ingress.test:8443:$ip:8443" -H 'Host: wrong.ingress.test:8443' https://app.ingress.test:8443/
 deny "wrong SNI with a certificate covering both names" https wrong.ingress.test "$ip"
 deny "non-tailnet host using the attempted host publication" curl -sSf --max-time 3 --cacert "$d/envoy/cert.pem" --connect-to "app.ingress.test:8443:$attempted_port" https://app.ingress.test:8443/
 deny "non-tailnet host using Serve port on Docker host" curl -sSf --max-time 3 -k https://127.0.0.1:8443/

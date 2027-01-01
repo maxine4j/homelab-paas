@@ -54,7 +54,9 @@ test.each([
 			new EndpointsStore(
 				{
 					...values,
-					get: async () => ({ demo: { address: "10.0.0.2", port: 80, public: true } }),
+					get: async () => ({
+						demo: { address: "10.0.0.2", port: 80, network: "internet" as const, auth: false },
+					}),
 				},
 				async () => ["demo"],
 			).set("demo", undefined),

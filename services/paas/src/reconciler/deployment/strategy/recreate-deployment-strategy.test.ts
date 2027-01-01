@@ -186,7 +186,17 @@ test("recreate resolves first, withdraws routing, replaces scoped containers and
 	expect(f.calls.find((c) => c.action === "probe")?.args).toEqual(["10.0.0.2", 8080, "/ready"]);
 	expect(f.calls.filter((c) => c.action === "route").map((c) => c.args)).toEqual([
 		["app.demo", undefined],
-		["app.demo", { address: "10.0.0.2", port: 8080, healthcheckPath: "/ready", public: true, primary: true }],
+		[
+			"app.demo",
+			{
+				address: "10.0.0.2",
+				port: 8080,
+				healthcheckPath: "/ready",
+				network: "internet" as const,
+				auth: false,
+				primary: true,
+			},
+		],
 	]);
 });
 
@@ -199,7 +209,14 @@ test("uses default termination and skips omitted health checks", async () => {
 	expect(f.calls.find((c) => c.action === "stop")?.args).toEqual(["demo", "old", 30]);
 	expect(f.calls.at(-1)?.args).toEqual([
 		"app.demo",
-		{ address: "10.0.0.2", port: 8080, healthcheckPath: undefined, public: true, primary: true },
+		{
+			address: "10.0.0.2",
+			port: 8080,
+			healthcheckPath: undefined,
+			network: "internet" as const,
+			auth: false,
+			primary: true,
+		},
 	]);
 	expect(f.calls.some(({ action }) => action === "probe")).toBe(false);
 });
@@ -258,7 +275,10 @@ test.each([false, undefined])("publishes private policy when public is %s", asyn
 		...request,
 		resource: { ...request.resource, ingress: { port: 8080, network: "internet", auth: !publicPolicy } },
 	});
-	expect(f.calls.at(-1)?.args).toEqual(["app.demo", expect.objectContaining({ public: false })]);
+	expect(f.calls.at(-1)?.args).toEqual([
+		"app.demo",
+		expect.objectContaining({ network: "internet" as const, auth: true }),
+	]);
 });
 
 test.each(["resolveImage", "prepareServiceNetwork", "inspectServiceNetwork"] as const)(

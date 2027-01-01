@@ -4,15 +4,21 @@ import type { IPaasConfig } from "../config/paas-config.ts";
 import { passkeyClientAddressHeader } from "../ingress/auth/types.ts";
 import { routeBinding, routeBindingHeader } from "../reconciler/networking/route-binding.ts";
 import type { Endpoint } from "../reconciler/networking/types.ts";
-import { ingressAuthSocketPath, staticIngressSocketPath } from "../store/internal-storage.ts";
+import { authSocket, staticSocket } from "../store/internal-storage.ts";
 import type { IEnvoyClient } from "./envoy-client.ts";
 import { EnvoyClientError } from "./types.ts";
 
 export interface IEnvoyService {
 	/** Seed missing discovery before accepting startup traffic. Rejects with EnvoyClientError. */
+	waitForDrain?(): Promise<void>;
 	bootstrap(): Promise<void>;
 	/** Replace service routes and confirm activation. Rejects with EnvoyClientError. */
-	configureRoutes(endpoints: Record<string, Endpoint>, verify?: boolean, gatewayAddress?: string): Promise<void>;
+	configureRoutes(
+		endpoints: Record<string, Endpoint>,
+		verify?: boolean,
+		gatewayAddress?: string,
+		gatewayReady?: boolean,
+	): Promise<void>;
 }
 
 /** Generates external routing, authorization and filesystem SDS configuration. */
@@ -22,15 +28,35 @@ export class EnvoyService implements IEnvoyService {
 		private readonly config: IPaasConfig,
 	) {}
 
+	async waitForDrain(): Promise<void> {
+		if (!this.client.waitForDrain) throw new EnvoyClientError();
+		await this.client.waitForDrain();
+	}
+
 	async bootstrap(): Promise<void> {
 		await this.client.bootstrap();
 	}
 
-	async configureRoutes(endpoints: Record<string, Endpoint>, verify = false, gatewayAddress?: string): Promise<void> {
+	async configureRoutes(
+		endpoints: Record<string, Endpoint>,
+		verify = false,
+		gatewayAddress?: string,
+		gatewayReady = true,
+	): Promise<void> {
 		if (gatewayAddress !== undefined && isIP(gatewayAddress) !== 4) throw new EnvoyClientError();
-		const gateway = gatewayAddress ? [this.gatewayListener(gatewayAddress)] : [];
 		const ingress = this.config.getIngressConfig();
-		const entries = Object.entries(endpoints).sort(([a], [b]) => a.localeCompare(b));
+		const tls = this.config.getTlsConfig();
+		if (!tls) gatewayAddress = undefined;
+		const hasSessions = Boolean(ingress.httpsPort && tls && this.config.getAuthConfig());
+		const eligible = Object.entries(endpoints)
+			.filter(([, endpoint]) => !endpoint.auth || hasSessions)
+			.sort(([a], [b]) => a.localeCompare(b));
+		const internet = eligible.filter(([, endpoint]) => endpoint.network === "internet");
+		const tailscale =
+			gatewayAddress && ingress.httpsPort && gatewayReady
+				? eligible.filter(([, endpoint]) => endpoint.network === "tailscale")
+				: [];
+		const entries = [...internet, ...tailscale].sort(([a], [b]) => a.localeCompare(b));
 		for (const [, endpoint] of entries) {
 			if (
 				!isIP(endpoint.address)
@@ -49,17 +75,13 @@ export class EnvoyService implements IEnvoyService {
 				connect_timeout: "2s",
 				load_assignment: assignment("paas", socket("paas", 8080)),
 			},
-			...(ingress.httpsPort
-				? [
-						{
-							"@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
-							name: "paas-auth",
-							type: "STATIC",
-							connect_timeout: "2s",
-							load_assignment: assignment("paas-auth", { pipe: { path: ingressAuthSocketPath } }),
-						},
-					]
-				: []),
+			...(["internet", "tailscale"] as const).map((network) => ({
+				"@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+				name: authCluster(network),
+				type: "STATIC",
+				connect_timeout: "2s",
+				load_assignment: assignment(authCluster(network), { pipe: { path: authSocket(network) } }),
+			})),
 			...entries.map(([id, endpoint]) => ({
 				"@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
 				name: workloadCluster(id, endpoint),
@@ -69,7 +91,7 @@ export class EnvoyService implements IEnvoyService {
 				load_assignment: assignment(
 					workloadCluster(id, endpoint),
 					endpoint.static
-						? { pipe: { path: staticIngressSocketPath } }
+						? { pipe: { path: staticSocket(endpoint.network) } }
 						: socket(endpoint.address, endpoint.port),
 				),
 				...(endpoint.healthcheckPath
@@ -88,15 +110,16 @@ export class EnvoyService implements IEnvoyService {
 			})),
 		];
 		if (ingress.httpsPort) {
-			await this.client.apply({ clusters, listeners: [...this.secureListeners(entries), ...gateway] }, verify);
+			await this.client.apply(
+				{ clusters, listeners: this.secureListeners(internet, tailscale, gatewayAddress) },
+				verify,
+			);
 			return;
 		}
-		if (entries.some(([, endpoint]) => endpoint.public === false)) throw new EnvoyClientError();
 		await this.client.apply(
 			{
 				clusters,
 				listeners: [
-					...gateway,
 					{
 						"@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
 						name: "http",
@@ -117,6 +140,7 @@ export class EnvoyService implements IEnvoyService {
 												virtual_hosts: [
 													{
 														...virtualHost("paas", ingress.baseDomain, "paas"),
+														typed_per_filter_config: authDisabled,
 														routes: [
 															this.liveRoute(),
 															this.lifecycleRoute(),
@@ -126,11 +150,14 @@ export class EnvoyService implements IEnvoyService {
 															},
 														],
 													},
-													...entries.map(([id, endpoint]) => this.resourceHost(id, endpoint)),
+													...internet.map(([id, endpoint]) =>
+														this.resourceHost(id, endpoint),
+													),
 												],
 											},
 											http_filters: [
 												this.ingressHeaders(false),
+												this.authorizationFilter("internet"),
 												{
 													name: "envoy.filters.http.router",
 													typed_config: {
@@ -149,49 +176,6 @@ export class EnvoyService implements IEnvoyService {
 			},
 			verify,
 		);
-	}
-
-	private gatewayListener(address: string) {
-		return {
-			"@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
-			name: `tailscale-health-${address}`,
-			address: socket(address, 18443),
-			// Envoy can load the persisted snapshot before Docker repairs its bridge attachment.
-			freebind: true,
-			filter_chains: [
-				{
-					filters: [
-						{
-							name: "envoy.filters.network.http_connection_manager",
-							typed_config: {
-								"@type":
-									"type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
-								stat_prefix: "tailscale_health",
-								route_config: {
-									name: "tailscale-health",
-									virtual_hosts: [
-										{
-											name: "health",
-											domains: ["*"],
-											routes: [{ match: { prefix: "/" }, direct_response: { status: 204 } }],
-										},
-									],
-								},
-								http_filters: [
-									{
-										name: "envoy.filters.http.router",
-										typed_config: {
-											"@type":
-												"type.googleapis.com/envoy.extensions.filters.http.router.v3.Router",
-										},
-									},
-								],
-							},
-						},
-					],
-				},
-			],
-		};
 	}
 
 	private ingressHeaders(https: boolean) {
@@ -322,14 +306,37 @@ export class EnvoyService implements IEnvoyService {
 		};
 	}
 
-	private secureListeners(entries: [string, Endpoint][]) {
-		const ingress = this.config.getIngressConfig();
-		const disabled = {
-			"envoy.filters.http.ext_authz": {
-				"@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute",
-				disabled: true,
+	private authorizationFilter(network: Endpoint["network"]) {
+		return {
+			name: "envoy.filters.http.ext_authz",
+			typed_config: {
+				"@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
+				failure_mode_allow: false,
+				clear_route_cache: false,
+				allowed_headers: { patterns: [{ exact: "cookie" }, { exact: routeBindingHeader }] },
+				http_service: {
+					server_uri: { uri: "http://paas-auth", cluster: authCluster(network), timeout: "2s" },
+					path_prefix: "/auth/check",
+					authorization_response: {
+						// Envoy 1.37 also selects denied-response headers from this list.
+						allowed_upstream_headers: {
+							patterns: [
+								"cookie",
+								"location",
+								"x-webauth-user",
+								"x-webauth-email",
+								"x-webauth-fullname",
+							].map((exact) => ({ exact })),
+						},
+						allowed_client_headers: { patterns: [{ exact: "location" }] },
+					},
+				},
 			},
 		};
+	}
+
+	private secureListeners(entries: [string, Endpoint][], tailscale: [string, Endpoint][], gatewayAddress?: string) {
+		const ingress = this.config.getIngressConfig();
 		const authHost = {
 			name: "auth",
 			domains: [`auth.${ingress.baseDomain}`, `auth.${ingress.baseDomain}:*`],
@@ -343,7 +350,7 @@ export class EnvoyService implements IEnvoyService {
 			].map((match) => ({
 				match,
 				route: { cluster: "paas", timeout: requestTimeout },
-				typed_per_filter_config: disabled,
+				typed_per_filter_config: authDisabled,
 				...("path" in match && match.path === "/auth/passkey/options"
 					? {
 							request_headers_to_add: [
@@ -359,39 +366,11 @@ export class EnvoyService implements IEnvoyService {
 					: {}),
 			})),
 		};
-		const httpFilters = [
-			{
-				name: "envoy.filters.http.ext_authz",
-				typed_config: {
-					"@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
-					failure_mode_allow: false,
-					clear_route_cache: false,
-					allowed_headers: { patterns: [{ exact: "cookie" }, { exact: routeBindingHeader }] },
-					http_service: {
-						server_uri: { uri: "http://paas-auth", cluster: "paas-auth", timeout: "2s" },
-						path_prefix: "/auth/check",
-						authorization_response: {
-							// Envoy 1.37 also selects denied-response headers from this list.
-							allowed_upstream_headers: {
-								patterns: [
-									"cookie",
-									"location",
-									"x-webauth-user",
-									"x-webauth-email",
-									"x-webauth-fullname",
-								].map((exact) => ({ exact })),
-							},
-							allowed_client_headers: { patterns: [{ exact: "location" }] },
-						},
-					},
-				},
-			},
-			{
-				name: "envoy.filters.http.router",
-				typed_config: { "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router" },
-			},
-		];
-		const manager = (name: "redirect" | "https", virtualHosts: unknown[], filters: unknown[]) => ({
+		const router = {
+			name: "envoy.filters.http.router",
+			typed_config: { "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router" },
+		};
+		const manager = (name: "redirect" | "https" | "tailscale", virtualHosts: unknown[], filters: unknown[]) => ({
 			name: "envoy.filters.network.http_connection_manager",
 			typed_config: {
 				"@type":
@@ -400,8 +379,8 @@ export class EnvoyService implements IEnvoyService {
 				access_log: this.accessLogs(),
 				upgrade_configs: [{ upgrade_type: "websocket", enabled: false }],
 				route_config: { name, virtual_hosts: virtualHosts },
-				http_filters: [this.ingressHeaders(name === "https"), ...filters],
-				...(name === "https"
+				http_filters: [this.ingressHeaders(name !== "redirect"), ...filters],
+				...(name !== "redirect"
 					? {
 							// Cover local replies sent before the response filter can run.
 							local_reply_config: {
@@ -433,7 +412,13 @@ export class EnvoyService implements IEnvoyService {
 								[
 									{
 										name: "redirect",
-										domains: ["*"],
+										domains: [
+											...authHost.domains,
+											...virtualHost("management", ingress.baseDomain, "paas").domains,
+											...entries.flatMap(
+												([id, endpoint]) => this.resourceHost(id, endpoint).domains,
+											),
+										],
 										routes: [
 											{
 												match: { prefix: "/" },
@@ -445,7 +430,7 @@ export class EnvoyService implements IEnvoyService {
 										],
 									},
 								],
-								httpFilters.slice(1),
+								[router],
 							),
 						],
 					},
@@ -457,23 +442,7 @@ export class EnvoyService implements IEnvoyService {
 				address: socket("0.0.0.0", ingress.httpsPort!),
 				filter_chains: [
 					{
-						transport_socket: {
-							name: "envoy.transport_sockets.tls",
-							typed_config: {
-								"@type":
-									"type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext",
-								common_tls_context: {
-									tls_certificate_sds_secret_configs: [
-										{
-											name: "ingress",
-											sds_config: {
-												path_config_source: { path: "/var/homelab-paas/_paas/envoy/sds.yaml" },
-											},
-										},
-									],
-								},
-							},
-						},
+						transport_socket: tlsTransport,
 						filters: [
 							manager(
 								"https",
@@ -500,21 +469,81 @@ export class EnvoyService implements IEnvoyService {
 									},
 									...entries.map(([id, endpoint]) => this.resourceHost(id, endpoint)),
 								],
-								httpFilters,
+								[this.authorizationFilter("internet"), router],
 							),
 						],
 					},
 				],
 			},
+			...(gatewayAddress
+				? [
+						{
+							"@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
+							name: `tailscale-${gatewayAddress}`,
+							address: socket(gatewayAddress, 18443),
+							freebind: true,
+							filter_chains: [
+								{
+									transport_socket: tlsTransport,
+									filters: [
+										manager(
+											"tailscale",
+											[
+												{
+													name: "health",
+													typed_per_filter_config: authDisabled,
+													domains: ["envoy-target:18443"],
+													routes: [
+														{
+															match: { path: "/_paas/tailscale-ready" },
+															direct_response: { status: 204 },
+														},
+													],
+												},
+												...tailscale.map(([id, endpoint]) => this.resourceHost(id, endpoint)),
+											],
+											[this.authorizationFilter("tailscale"), router],
+										),
+									],
+								},
+							],
+						},
+					]
+				: []),
 		];
 	}
 }
+
+const authDisabled = {
+	"envoy.filters.http.ext_authz": {
+		"@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute",
+		disabled: true,
+	},
+};
+
+const tlsTransport = {
+	name: "envoy.transport_sockets.tls",
+	typed_config: {
+		"@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext",
+		common_tls_context: {
+			tls_certificate_sds_secret_configs: [
+				{
+					name: "ingress",
+					sds_config: {
+						path_config_source: { path: "/var/homelab-paas/_paas/envoy/sds.yaml" },
+					},
+				},
+			],
+		},
+	},
+};
+const authCluster = (network: Endpoint["network"]) => (network === "internet" ? "paas-auth" : "paas-auth-tailscale");
 
 /** Ordinary proxied ingress requests get 60 seconds for a complete upstream response. */
 const requestTimeout = "60s";
 // CDS can activate ahead of LDS. A cluster replacement must preserve the old route's policy and transport.
 const workloadCluster = (id: string, endpoint: Endpoint) =>
-	`${endpoint.static ? "static-" : ""}${endpoint.public ? "" : "private-"}service-${id}`;
+	`${endpoint.network === "tailscale" ? "tailscale-" : ""}${endpoint.static ? "static-" : ""}${endpoint.auth ? "private-" : ""}service-${id}`;
 const hstsHeader = {
 	header: { key: "strict-transport-security", value: "max-age=31536000" },
 	append_action: "OVERWRITE_IF_EXISTS_OR_ADD",

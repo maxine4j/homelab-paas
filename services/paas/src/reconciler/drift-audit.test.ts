@@ -19,15 +19,23 @@ test("startup and later safety audits repair scraper attachments even when desir
 test.each([
 	{ address: "10.0.0.9" },
 	{ port: 9090 },
-	{ public: false },
+	{ auth: true },
+	{ network: "tailscale" as const },
 	{ primary: false },
 	{ healthcheckPath: "/different" },
 	{ static: true },
 ])("web route policy drift schedules repair: %j", async (change: Partial<Endpoint>) => {
 	const f = fixture();
 	f.routes.getAll.mockResolvedValue({
-		"app.demo": { address: "10.0.0.2", port: 8080, public: true, primary: true, ...change },
-		"unsupported.removed": { address: "10.0.0.3", port: 80, public: false },
+		"app.demo": {
+			address: "10.0.0.2",
+			port: 8080,
+			network: "internet" as const,
+			auth: false,
+			primary: true,
+			...change,
+		},
+		"unsupported.removed": { address: "10.0.0.3", port: 80, network: "internet" as const, auth: true },
 	});
 	await f.audit.run();
 	expect(f.scheduler.invalidate).toHaveBeenCalledWith("demo");
@@ -42,7 +50,16 @@ test("static-only audits repair file and route drift without requiring a service
 		inspectServiceNetwork: vi.fn(async () => null),
 	};
 	const peers = { inspectServiceInfrastructure: vi.fn(async () => false) };
-	const routes = { "site.demo": { address: "127.0.0.1", port: 8081, static: true, public: false, primary: true } };
+	const routes = {
+		"site.demo": {
+			address: "127.0.0.1",
+			port: 8081,
+			static: true,
+			network: "internet" as const,
+			auth: true,
+			primary: true,
+		},
+	};
 	const audit = new DriftAudit(
 		new ResourceRoutingPolicy(),
 		testConfig({ services: { demo: { remote: "repo", descriptorPath: "sd.yaml" } } }),
@@ -79,7 +96,7 @@ test("static-only audits repair file and route drift without requiring a service
 	for (const change of [
 		{ address: "10.0.0.9" },
 		{ port: 80 },
-		{ public: true },
+		{ network: "internet" as const, auth: false },
 		{ primary: false },
 		{ static: false },
 		{ healthcheckPath: "/wrong" },
@@ -90,7 +107,8 @@ test("static-only audits repair file and route drift without requiring a service
 				address: "127.0.0.1",
 				port: 8081,
 				static: true,
-				public: false,
+				network: "internet" as const,
+				auth: true,
 				primary: true,
 				healthcheckPath: undefined,
 			},
@@ -149,8 +167,8 @@ const fixture = () => {
 	const peers = { inspectServiceInfrastructure: vi.fn(async () => true) };
 	const routes = {
 		getAll: vi.fn(async (): Promise<Record<string, Endpoint>> => ({
-			"app.demo": { address: "10.0.0.2", port: 8080, public: true, primary: true },
-			"unsupported.removed": { address: "10.0.0.3", port: 80, public: false },
+			"app.demo": { address: "10.0.0.2", port: 8080, network: "internet" as const, auth: false, primary: true },
+			"unsupported.removed": { address: "10.0.0.3", port: 80, network: "internet" as const, auth: true },
 		})),
 	};
 	const routing = { verifyRoutes: vi.fn(async () => {}) };
@@ -278,8 +296,15 @@ test("unchanged audit verifies routing without scheduling replacement or overwri
 test("equivalent persisted defaults and null healthchecks do not schedule deployment", async () => {
 	const f = fixture();
 	f.routes.getAll.mockResolvedValue({
-		"app.demo": { address: "10.0.0.2", port: 8080, public: true, static: false, healthcheckPath: null },
-		"unsupported.removed": { address: "10.0.0.3", port: 80, public: false },
+		"app.demo": {
+			address: "10.0.0.2",
+			port: 8080,
+			network: "internet" as const,
+			auth: false,
+			static: false,
+			healthcheckPath: null,
+		},
+		"unsupported.removed": { address: "10.0.0.3", port: 80, network: "internet" as const, auth: true },
 	});
 	await f.audit.run();
 	expect(f.scheduler.invalidate).not.toHaveBeenCalled();
@@ -297,8 +322,14 @@ test.each(["stop", "missing", "network", "alias", "limits", "peer", "route"])(
 		if (drift === "peer") f.peers.inspectServiceInfrastructure.mockResolvedValue(false);
 		if (drift === "route")
 			f.routes.getAll.mockResolvedValue({
-				"app.demo": { address: "10.0.0.9", port: 8080, public: true, primary: true },
-				"unsupported.removed": { address: "10.0.0.3", port: 80, public: false },
+				"app.demo": {
+					address: "10.0.0.9",
+					port: 8080,
+					network: "internet" as const,
+					auth: false,
+					primary: true,
+				},
+				"unsupported.removed": { address: "10.0.0.3", port: 80, network: "internet" as const, auth: true },
 			});
 		await f.audit.run();
 		expect(f.scheduler.invalidate).toHaveBeenCalledWith("demo");

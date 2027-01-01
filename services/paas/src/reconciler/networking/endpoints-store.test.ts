@@ -1,10 +1,10 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { InMemoryKeyValueStore } from "../../store/in-memory-store.ts";
 import { ReconciliationStore } from "../reconciliation-store.ts";
 import { EndpointsStore } from "./endpoints-store.ts";
 
-const endpoint = { address: "10.0.0.2", port: 80, public: true };
+const endpoint = { address: "10.0.0.2", port: 80, network: "internet" as const, auth: false };
 test("paused routes are hidden from every reader across restart, and service withdrawal removes all routes", async () => {
 	const values = new InMemoryKeyValueStore<unknown>();
 	const state = new ReconciliationStore(values);
@@ -55,4 +55,28 @@ test("rejects routes belonging to another service and unreadable files instead o
 		async () => ["demo", "other"],
 	);
 	await expect(unreadable.getAll()).rejects.toMatchObject({ cause: failure });
+});
+
+test.each([
+	{ address: "10.0.0.2", port: 80, public: true },
+	{ ...endpoint, network: undefined },
+	{ ...endpoint, network: "local" },
+	{ ...endpoint, auth: undefined },
+	{ ...endpoint, auth: "false" },
+])("rejects a snapshot with invalid or obsolete policy %j", async (invalid) => {
+	const values = new InMemoryKeyValueStore<unknown>();
+	await values.set("demo.routes", { "web.demo": invalid });
+	await expect(new EndpointsStore(values, async () => ["demo"]).getAll()).rejects.toThrow("Cannot read");
+});
+
+test("persists a policy-only change and skips the next identical write", async () => {
+	const values = new InMemoryKeyValueStore<unknown>();
+	const set = vi.spyOn(values, "set");
+	const store = new EndpointsStore(values, async () => ["demo"]);
+	await store.set("web.demo", endpoint);
+	const changed = { ...endpoint, network: "tailscale" as const, auth: true };
+	await store.set("web.demo", changed);
+	await store.set("web.demo", changed);
+	expect(set).toHaveBeenCalledTimes(2);
+	expect(await new EndpointsStore(values, async () => ["demo"]).getAll()).toEqual({ "web.demo": changed });
 });

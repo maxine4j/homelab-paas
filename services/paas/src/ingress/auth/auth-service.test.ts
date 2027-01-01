@@ -12,31 +12,45 @@ test("retains identity only for authenticated private workloads", async () => {
 	const login = f.service.beginLogin("https://private.example.test/");
 	const result = await f.service.completeLogin("code", login.state, "random-nonce");
 	expect(f.service.verifyAuthCookie(result.session)).toEqual(user);
-	expect(await f.service.authorize("private", result.session, "private;v1-private")).toEqual(user);
-	expect(await f.service.authorize("public", result.session, "public;v1-public")).toBe("allowed");
+	expect(await f.service.authorize("private", result.session, "private;v2-internet-session-web")).toEqual(user);
+	expect(await f.service.authorize("public", result.session, "public;v2-internet-anonymous-web")).toBe("allowed");
 });
 
 test("uses each resource's policy and the primary policy for the service alias", async () => {
 	const f = fixture();
 	f.getAll.mockResolvedValue({
-		"app.demo": { address: "10.0.0.1", port: 80, healthcheckPath: "/", public: false, primary: true },
-		"admin.demo": { address: "10.0.0.2", port: 80, healthcheckPath: "/", public: true, primary: false },
+		"app.demo": {
+			address: "10.0.0.1",
+			port: 80,
+			healthcheckPath: "/",
+			network: "internet" as const,
+			auth: true,
+			primary: true,
+		},
+		"admin.demo": {
+			address: "10.0.0.2",
+			port: 80,
+			healthcheckPath: "/",
+			network: "internet" as const,
+			auth: false,
+			primary: false,
+		},
 	});
-	expect(await f.service.authorize("demo", undefined, "app.demo;v1-private")).toBe("login");
-	expect(await f.service.authorize("app.demo", undefined, "app.demo;v1-private")).toBe("login");
-	expect(await f.service.authorize("admin.demo", undefined, "admin.demo;v1-public")).toBe("allowed");
+	expect(await f.service.authorize("demo", undefined, "app.demo;v2-internet-session-web")).toBe("login");
+	expect(await f.service.authorize("app.demo", undefined, "app.demo;v2-internet-session-web")).toBe("login");
+	expect(await f.service.authorize("admin.demo", undefined, "admin.demo;v2-internet-anonymous-web")).toBe("allowed");
 });
 
 test("denies an alias check from an old listener after desired primary policy changes", async () => {
 	const f = fixture();
 	f.getAll.mockResolvedValue({
-		"app.demo": { address: "10.0.0.1", port: 80, public: false },
-		"admin.demo": { address: "10.0.0.2", port: 80, public: true, primary: true },
+		"app.demo": { address: "10.0.0.1", port: 80, network: "internet" as const, auth: true },
+		"admin.demo": { address: "10.0.0.2", port: 80, network: "internet" as const, auth: false, primary: true },
 	});
-	expect(await f.service.authorize("demo", undefined, "app.demo;v1-private")).toBe("missing");
+	expect(await f.service.authorize("demo", undefined, "app.demo;v2-internet-session-web")).toBe("missing");
 	expect(await f.service.authorize("demo", undefined, "")).toBe("missing");
-	expect(await f.service.authorize("demo", undefined, "admin.demo;v1-private")).toBe("missing");
-	expect(await f.service.authorize("demo", undefined, "admin.demo;v1-public")).toBe("allowed");
+	expect(await f.service.authorize("demo", undefined, "admin.demo;v2-internet-session-web")).toBe("missing");
+	expect(await f.service.authorize("demo", undefined, "admin.demo;v2-internet-anonymous-web")).toBe("allowed");
 });
 const fixture = (httpsPort = 443, baseDomain = "example.test") => {
 	let now = 1_800_000_000_000;
@@ -49,8 +63,8 @@ const fixture = (httpsPort = 443, baseDomain = "example.test") => {
 		fetchUserDetails: vi.fn(async () => ({ userId: "alice" })),
 	};
 	const getAll = vi.fn(async (): Promise<Record<string, Endpoint>> => ({
-		public: { address: "10.0.0.2", port: 80, healthcheckPath: "/", public: true },
-		private: { address: "10.0.0.3", port: 80, healthcheckPath: "/", public: false },
+		public: { address: "10.0.0.2", port: 80, healthcheckPath: "/", network: "internet" as const, auth: false },
+		private: { address: "10.0.0.3", port: 80, healthcheckPath: "/", network: "internet" as const, auth: true },
 	}));
 	return {
 		service: new AuthService(
@@ -99,7 +113,7 @@ test("issues passkey sessions with distinct IDs and authorizes workloads without
 		provider: "passkey",
 		sessionId: "random-id-2",
 	});
-	expect(await f.service.authorize("private", first, "private;v1-private")).toEqual({ userId: "ALICE" });
+	expect(await f.service.authorize("private", first, "private;v2-internet-session-web")).toEqual({ userId: "ALICE" });
 	expect(f.service.verifyEnrollmentSession(first)).toBeUndefined();
 	expect(f.service.verifyManagementSession(first)).toEqual({ userId: "ALICE", canEnrollPasskeys: false });
 	expect(f.provider.fetchAccessToken).not.toHaveBeenCalled();
@@ -183,13 +197,15 @@ test("denies users outside the allowlist and sanitizes provider failures", async
 
 test("authorizes public and private routed services locally, and denies unknown routes", async () => {
 	const f = fixture();
-	expect(await f.service.authorize("public", undefined, "public;v1-public")).toBe("allowed");
-	expect(await f.service.authorize("private", undefined, "private;v1-private")).toBe("login");
-	expect(await f.service.authorize("missing", undefined, "missing;v1-public")).toBe("missing");
+	expect(await f.service.authorize("public", undefined, "public;v2-internet-anonymous-web")).toBe("allowed");
+	expect(await f.service.authorize("private", undefined, "private;v2-internet-session-web")).toBe("login");
+	expect(await f.service.authorize("missing", undefined, "missing;v2-internet-anonymous-web")).toBe("missing");
 	const login = f.service.beginLogin("https://private.example.test/");
 	const { session } = await f.service.completeLogin("code", login.state, "random-nonce");
-	expect(await f.service.authorize("private", session, "private;v1-private")).toEqual({ userId: "alice" });
+	expect(await f.service.authorize("private", session, "private;v2-internet-session-web")).toEqual({
+		userId: "alice",
+	});
 	f.getAll.mockRejectedValue(new Error("unavailable"));
-	await expect(f.service.authorize("public", session, "public;v1-public")).rejects.toThrow();
+	await expect(f.service.authorize("public", session, "public;v2-internet-anonymous-web")).rejects.toThrow();
 	expect(f.provider.fetchUserDetails).toHaveBeenCalledTimes(1);
 });

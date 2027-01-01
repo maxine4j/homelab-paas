@@ -9,7 +9,7 @@ import { createLogger, createRequestLogger } from "../../util/logger.ts";
 import { testConfig } from "../../util/test/config.ts";
 import { captureLogs } from "../../util/test/logs.ts";
 import { startTestApi } from "../../util/test/router.ts";
-import { createAuthRouter } from "./auth-router.ts";
+import { createAuthRouter, createAuthorizationRouter } from "./auth-router.ts";
 import type { IAuthService } from "./auth-service.ts";
 
 test("forwards only the identity returned by private authorization, without reflecting supplied headers", async () => {
@@ -26,9 +26,11 @@ test("forwards only the identity returned by private authorization, without refl
 	};
 	const api = await startTestApi(
 		new Koa().use(
-			createAuthRouter(
-				auth,
+			createAuthorizationRouter(
 				testConfig({ services: { demo: { remote: "local", descriptorPath: "/repo/demo.yaml" } } }),
+				auth.authorize,
+				"internet",
+				auth,
 			).routes(),
 		),
 	);
@@ -77,14 +79,16 @@ test("request logs identify validated auth targets and fixed decisions without c
 	};
 	const api = await startTestApi(
 		new Koa().use(createRequestLogger(log)).use(
-			createAuthRouter(
-				auth,
+			createAuthorizationRouter(
 				testConfig({
 					services: {
 						demo: { remote: "local", descriptorPath: "/repo/demo.yaml" },
 						other: { remote: "local", descriptorPath: "/repo/other.yaml" },
 					},
 				}),
+				auth.authorize,
+				"internet",
+				auth,
 			).routes(),
 		),
 	);
@@ -160,12 +164,21 @@ test("accepts nested resource OAuth targets and checks their own routing identit
 		beginLogin: () => ({ url: "https://github.com/login", state: "state", nonce: "nonce" }),
 	};
 	const api = await startTestApi(
-		new Koa().use(
-			createAuthRouter(
-				auth,
-				testConfig({ services: { demo: { remote: "local", descriptorPath: "/repo/demo.yaml" } } }),
-			).routes(),
-		),
+		new Koa()
+			.use(
+				createAuthRouter(
+					auth,
+					testConfig({ services: { demo: { remote: "local", descriptorPath: "/repo/demo.yaml" } } }),
+				).routes(),
+			)
+			.use(
+				createAuthorizationRouter(
+					testConfig({ services: { demo: { remote: "local", descriptorPath: "/repo/demo.yaml" } } }),
+					auth.authorize,
+					"internet",
+					auth,
+				).routes(),
+			),
 	);
 	try {
 		expect(
@@ -220,8 +233,7 @@ test("maps Envoy checks, strips platform cookies, redirects private requests and
 	const auth: IAuthService = { authorize, beginLogin: vi.fn(), completeLogin: vi.fn(), verifyAuthCookie: vi.fn() };
 	const api = await startTestApi(
 		new Koa().use(
-			createAuthRouter(
-				auth,
+			createAuthorizationRouter(
 				testConfig({
 					ingress: { httpPort: 80, baseDomain: "example.test", httpsPort: 443 },
 					services: Object.fromEntries(
@@ -232,6 +244,9 @@ test("maps Envoy checks, strips platform cookies, redirects private requests and
 						session: { ...testConfig().getAuthConfig()!.session, ttlSeconds: 3600 },
 					},
 				}),
+				auth.authorize,
+				"internet",
+				auth,
 			).routes(),
 		),
 	);
@@ -355,21 +370,39 @@ test("validates return targets and callback parameters, sets secure cookies and 
 		verifyAuthCookie: vi.fn(),
 	};
 	const api = await startTestApi(
-		new Koa().use(
-			createAuthRouter(
-				auth,
-				testConfig({
-					ingress: { httpPort: 80, baseDomain: "example.test", httpsPort: 443 },
-					services: Object.fromEntries(
-						["private"].map((id) => [id, { remote: "local", descriptorPath: "/repo/demo.yaml" }]),
-					),
-					auth: {
-						...testConfig().getAuthConfig()!,
-						session: { ...testConfig().getAuthConfig()!.session, ttlSeconds: 3600 },
-					},
-				}),
-			).routes(),
-		),
+		new Koa()
+			.use(
+				createAuthRouter(
+					auth,
+					testConfig({
+						ingress: { httpPort: 80, baseDomain: "example.test", httpsPort: 443 },
+						services: Object.fromEntries(
+							["private"].map((id) => [id, { remote: "local", descriptorPath: "/repo/demo.yaml" }]),
+						),
+						auth: {
+							...testConfig().getAuthConfig()!,
+							session: { ...testConfig().getAuthConfig()!.session, ttlSeconds: 3600 },
+						},
+					}),
+				).routes(),
+			)
+			.use(
+				createAuthorizationRouter(
+					testConfig({
+						ingress: { httpPort: 80, baseDomain: "example.test", httpsPort: 443 },
+						services: Object.fromEntries(
+							[].map((id) => [id, { remote: "local", descriptorPath: "/repo/demo.yaml" }]),
+						),
+						auth: {
+							...testConfig().getAuthConfig()!,
+							session: { ...testConfig().getAuthConfig()!.session, ttlSeconds: 3600 },
+						},
+					}),
+					auth.authorize,
+					"internet",
+					auth,
+				).routes(),
+			),
 	);
 	try {
 		const request = (path: string, cookie = "") =>
@@ -410,22 +443,11 @@ test("management host requires a session, retains its cookie and supports OAuth 
 		beginLogin: vi.fn(() => ({ url: "https://github.com/login", state: "s", nonce: "n" })),
 		completeLogin: vi.fn(),
 	};
+	const config = testConfig();
 	const api = await startTestApi(
-		new Koa().use(
-			createAuthRouter(
-				auth,
-				testConfig({
-					ingress: { httpPort: 80, baseDomain: "example.test", httpsPort: 443 },
-					services: Object.fromEntries(
-						[].map((id) => [id, { remote: "local", descriptorPath: "/repo/demo.yaml" }]),
-					),
-					auth: {
-						...testConfig().getAuthConfig()!,
-						session: { ...testConfig().getAuthConfig()!.session, ttlSeconds: 3600 },
-					},
-				}),
-			).routes(),
-		),
+		new Koa()
+			.use(createAuthorizationRouter(config, auth.authorize, "internet", auth).routes())
+			.use(createAuthRouter(auth, config).routes()),
 	);
 	try {
 		const check = (cookie: string) =>

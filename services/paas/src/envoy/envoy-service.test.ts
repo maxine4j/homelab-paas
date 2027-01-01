@@ -24,17 +24,21 @@ interface TestVirtualHost {
 	routes: TestRoute[];
 }
 
-const configuredHosts = (configuration: EnvoyConfiguration | undefined): TestVirtualHost[] => {
+const configuredHosts = (configuration: EnvoyConfiguration | undefined, includeRedirect = false): TestVirtualHost[] => {
 	const listeners = JSON.parse(JSON.stringify(configuration?.listeners)) as {
 		filter_chains: {
 			filters: { typed_config: { route_config?: { virtual_hosts: TestVirtualHost[] } } }[];
 		}[];
 	}[];
-	return listeners.flatMap((listener) =>
-		listener.filter_chains
-			.flatMap((chain) => chain.filters.map((filter) => filter.typed_config.route_config?.virtual_hosts ?? []))
-			.flat(),
-	);
+	return listeners
+		.flatMap((listener) =>
+			listener.filter_chains
+				.flatMap((chain) =>
+					chain.filters.map((filter) => filter.typed_config.route_config?.virtual_hosts ?? []),
+				)
+				.flat(),
+		)
+		.filter(({ name }) => includeRedirect || name !== "redirect");
 };
 
 /** Ordinary routes are proxied routes without long-lived stream or upgrade overrides. */
@@ -43,31 +47,28 @@ const ordinaryRoutes = (hosts: TestVirtualHost[]): TestRoute[] =>
 		.flatMap((host) => host.routes)
 		.filter((route) => route.route && !route.route.idle_timeout && !route.route.upgrade_configs);
 
-test.each([undefined, 443])(
-	"binds gateway health exclusively to its IPv4 bridge address (TLS %s)",
-	async (httpsPort) => {
-		let configuration: EnvoyConfiguration | undefined;
-		const envoy = new EnvoyService(
-			{
-				bootstrap: async () => {},
-				apply: async (value) => {
-					configuration = value;
-				},
+test.each([443])("binds gateway health exclusively to its IPv4 bridge address (TLS %s)", async (httpsPort) => {
+	let configuration: EnvoyConfiguration | undefined;
+	const envoy = new EnvoyService(
+		{
+			bootstrap: async () => {},
+			apply: async (value) => {
+				configuration = value;
 			},
-			testConfig({ ingress: { baseDomain: "example.test", httpPort: 80, httpsPort } }),
-		);
-		await envoy.configureRoutes({}, false, "172.27.0.2");
-		expect(configuration?.listeners.find(({ name }) => name === "tailscale-health-172.27.0.2")).toMatchObject({
-			address: { socket_address: { address: "172.27.0.2", port_value: 18443 } },
-			freebind: true,
-		});
-		expect(configuredHosts(configuration).find((host) => host.name === "health")?.routes).toMatchObject([
-			{ direct_response: { status: 204 } },
-		]);
-		await envoy.configureRoutes({});
-		expect(configuration?.listeners.some(({ name }) => name.startsWith("tailscale-health-"))).toBe(false);
-	},
-);
+		},
+		testConfig({ ingress: { baseDomain: "example.test", httpPort: 80, httpsPort } }),
+	);
+	await envoy.configureRoutes({}, false, "172.27.0.2");
+	expect(configuration?.listeners.find(({ name }) => name === "tailscale-172.27.0.2")).toMatchObject({
+		address: { socket_address: { address: "172.27.0.2", port_value: 18443 } },
+		freebind: true,
+	});
+	expect(configuredHosts(configuration).find((host) => host.name === "health")?.routes).toMatchObject([
+		{ direct_response: { status: 204 } },
+	]);
+	await envoy.configureRoutes({});
+	expect(configuration?.listeners.some(({ name }) => name.startsWith("tailscale-"))).toBe(false);
+});
 
 test.each([undefined, 443])("enforces HTTPS-only HSTS at the listener (TLS %s)", async (httpsPort) => {
 	let configuration: EnvoyConfiguration | undefined;
@@ -238,10 +239,11 @@ test.each([undefined, 443])(
 				address: "127.0.0.1",
 				port: 8081,
 				static: true,
-				public: httpsPort === undefined,
+				network: "internet" as const,
+				auth: httpsPort !== undefined,
 				primary: true,
 			},
-			"app.demo": { address: "10.0.0.2", port: 80, public: true, primary: false },
+			"app.demo": { address: "10.0.0.2", port: 80, network: "internet" as const, auth: false, primary: false },
 		});
 		const name = httpsPort ? "static-private-service-site.demo" : "static-service-site.demo";
 		const cluster = configuration?.clusters.find((cluster) => cluster.name === name);
@@ -288,7 +290,8 @@ test.each([undefined, 443])(
 				address: "10.0.0.2",
 				port: 8080,
 				healthcheckPath: "/health",
-				public: httpsPort === undefined,
+				network: "internet" as const,
+				auth: httpsPort !== undefined,
 				primary: true,
 			},
 		});
@@ -316,7 +319,7 @@ test.each([undefined, 443])(
 				],
 			}),
 		);
-		expect(text).toContain(httpsPort ? "app.demo;v1-private" : "app.demo;v1-public");
+		expect(text).toContain(httpsPort ? "app.demo;v2-internet-session-web" : "app.demo;v2-internet-anonymous-web");
 		expect(text).toContain(
 			'"match":{"path":"/api/ui/live"},"route":{"cluster":"paas","timeout":"0s","idle_timeout":"0s","upgrade_configs":[{"upgrade_type":"websocket","enabled":true}]}',
 		);
@@ -343,8 +346,22 @@ test.each([undefined, 443])(
 			testConfig({ ingress: { baseDomain: "example.test", httpPort: 80, httpsPort } }),
 		);
 		await service.configureRoutes({
-			"app.demo": { address: "10.0.0.1", port: 80, healthcheckPath: "/ready", public: true, primary: true },
-			"admin.demo": { address: "10.0.0.2", port: 8080, healthcheckPath: "/health", public: true, primary: false },
+			"app.demo": {
+				address: "10.0.0.1",
+				port: 80,
+				healthcheckPath: "/ready",
+				network: "internet" as const,
+				auth: false,
+				primary: true,
+			},
+			"admin.demo": {
+				address: "10.0.0.2",
+				port: 8080,
+				healthcheckPath: "/health",
+				network: "internet" as const,
+				auth: false,
+				primary: false,
+			},
 		});
 		const text = JSON.stringify(configuration?.listeners);
 		expect(text).toContain(
@@ -353,7 +370,8 @@ test.each([undefined, 443])(
 		expect(text).toContain('"domains":["admin.demo.example.test","admin.demo.example.test:*"]');
 		expect(configuration?.clusters.map(({ name }) => name)).toEqual([
 			"paas",
-			...(httpsPort ? ["paas-auth"] : []),
+			"paas-auth",
+			"paas-auth-tailscale",
 			"service-admin.demo",
 			"service-app.demo",
 		]);
@@ -371,7 +389,9 @@ test.each([undefined, null])("omits Envoy health checks without an explicit path
 		},
 		testConfig({ ingress: { baseDomain: "example.test", httpPort: 80 } }),
 	);
-	await service.configureRoutes({ demo: { address: "10.0.0.2", port: 8080, healthcheckPath, public: true } });
+	await service.configureRoutes({
+		demo: { address: "10.0.0.2", port: 8080, healthcheckPath, network: "internet" as const, auth: false },
+	});
 	expect(configuration?.clusters.find(({ name }) => name === "service-demo")).not.toHaveProperty("health_checks");
 });
 
@@ -407,7 +427,7 @@ test("formats service destinations, health checks, stable hostnames, and withdra
 		}),
 	);
 	await service.configureRoutes({
-		demo: { address: "10.0.0.2", port: 3000, healthcheckPath: "/ready", public: true },
+		demo: { address: "10.0.0.2", port: 3000, healthcheckPath: "/ready", network: "internet" as const, auth: false },
 	});
 	expect(configurations.at(0)?.clusters).toContainEqual(
 		expect.objectContaining({
@@ -429,14 +449,18 @@ test("formats service destinations, health checks, stable hostnames, and withdra
 	);
 	expect(JSON.stringify(configurations.at(0)?.listeners)).toContain("demo.example.test");
 	await service.configureRoutes({});
-	expect(configurations.at(-1)?.clusters.map(({ name }) => name)).toEqual(["paas"]);
+	expect(configurations.at(-1)?.clusters.map(({ name }) => name)).toEqual([
+		"paas",
+		"paas-auth",
+		"paas-auth-tailscale",
+	]);
 	expect(JSON.stringify(configurations.at(-1)?.listeners)).not.toContain("demo.example.test");
 });
 
 test.each([
-	{ address: "not-an-ip", port: 80, healthcheckPath: "/ready", public: true },
-	{ address: "10.0.0.2", port: 0, healthcheckPath: "/ready", public: true },
-	{ address: "10.0.0.2", port: 80, healthcheckPath: "ready", public: true },
+	{ address: "not-an-ip", port: 80, healthcheckPath: "/ready", network: "internet" as const, auth: false },
+	{ address: "10.0.0.2", port: 0, healthcheckPath: "/ready", network: "internet" as const, auth: false },
+	{ address: "10.0.0.2", port: 80, healthcheckPath: "ready", network: "internet" as const, auth: false },
 ])("rejects unusable destinations before publication", async (endpoint) => {
 	let calls = 0;
 	const service = new EnvoyService(
@@ -464,7 +488,7 @@ test("secures external traffic with SDS, fail-closed authorization and isolated 
 		testConfig({ ingress: { baseDomain: "apps.example.com", httpPort: 80, httpsPort: 443 } }),
 	);
 	await service.configureRoutes({
-		demo: { address: "10.0.0.2", port: 3000, healthcheckPath: "/health", public: false },
+		demo: { address: "10.0.0.2", port: 3000, healthcheckPath: "/health", network: "internet" as const, auth: true },
 	});
 	const listeners = configurations.at(0)!.listeners;
 	expect(listeners.map(({ name }) => name)).toEqual(["http", "https"]);
@@ -528,8 +552,22 @@ test.each([undefined, 443])(
 			},
 			testConfig({ ingress: { baseDomain: "example.test", httpPort: 80, httpsPort } }),
 		).configureRoutes({
-			"site.demo": { address: "127.0.0.1", port: 8081, static: true, public: true, primary: true },
-			"app.demo": { address: "10.0.0.2", port: 3000, healthcheckPath: "/health", public: true, primary: false },
+			"site.demo": {
+				address: "127.0.0.1",
+				port: 8081,
+				static: true,
+				network: "internet" as const,
+				auth: false,
+				primary: true,
+			},
+			"app.demo": {
+				address: "10.0.0.2",
+				port: 3000,
+				healthcheckPath: "/health",
+				network: "internet" as const,
+				auth: false,
+				primary: false,
+			},
 		});
 		const ordinary = ordinaryRoutes(configuredHosts(configuration));
 		// Management catch-all, static host, workload host and, over HTTPS, the auth host routes.
@@ -551,7 +589,14 @@ test.each([undefined, 443])(
 			},
 			testConfig({ ingress: { baseDomain: "example.test", httpPort: 80, httpsPort } }),
 		).configureRoutes({
-			"app.demo": { address: "10.0.0.2", port: 3000, healthcheckPath: "/health", public: true, primary: true },
+			"app.demo": {
+				address: "10.0.0.2",
+				port: 3000,
+				healthcheckPath: "/health",
+				network: "internet" as const,
+				auth: false,
+				primary: true,
+			},
 		});
 		const hosts = configuredHosts(configuration);
 		const management = hosts.find((host) => host.domains.includes("example.test"))!;
@@ -600,9 +645,11 @@ test("leaves HTTPS redirects, direct responses and the authorization timeout unc
 			},
 		},
 		testConfig({ ingress: { baseDomain: "example.test", httpPort: 80, httpsPort: 443 } }),
-	).configureRoutes({ "app.demo": { address: "10.0.0.2", port: 3000, public: false, primary: true } });
+	).configureRoutes({
+		"app.demo": { address: "10.0.0.2", port: 3000, network: "internet" as const, auth: true, primary: true },
+	});
 	const hosts = configuredHosts(configuration);
-	const redirect = hosts.find((host) => host.name === "redirect")!;
+	const redirect = configuredHosts(configuration, true).find((host) => host.name === "redirect")!;
 	const [redirectRoute] = redirect.routes;
 	expect(redirect.routes).toHaveLength(1);
 	expect(redirectRoute).not.toHaveProperty("route");
@@ -616,4 +663,48 @@ test("leaves HTTPS redirects, direct responses and the authorization timeout unc
 		expect(route.route).toMatchObject({ cluster: "paas", timeout: "60s" });
 		expect(route).toHaveProperty("typed_per_filter_config");
 	}
+});
+
+test("publishes tailnet workload hosts and aliases only after gateway and TLS verification", async () => {
+	const config = testConfig();
+	let configuration: EnvoyConfiguration | undefined;
+	const service = new EnvoyService(
+		{
+			bootstrap: async () => {},
+			apply: async (value) => {
+				configuration = value;
+			},
+		},
+		config,
+	);
+	const routes = {
+		"web.demo": { network: "internet", auth: false, address: "10.0.0.2", port: 80 },
+		"site.demo": {
+			network: "tailscale",
+			auth: true,
+			address: "127.0.0.1",
+			port: 8081,
+			static: true,
+			primary: true,
+		},
+	} as const;
+	for (const [gateway, verified] of [
+		[undefined, true],
+		["172.27.0.2", false],
+	] as const) {
+		await service.configureRoutes(routes, false, gateway, verified);
+		expect(JSON.stringify(configuration)).not.toContain("site.demo.example.test");
+		expect(JSON.stringify(configuration)).toContain("web.demo.example.test");
+	}
+	await service.configureRoutes(routes, false, "172.27.0.2", true);
+	const publicListeners = configuration!.listeners.filter((listener) => !listener.name.startsWith("tailscale-"));
+	expect(JSON.stringify(publicListeners)).not.toContain('"demo.example.test"');
+	const tailnet = configuration!.listeners.find((listener) => listener.name.startsWith("tailscale-"));
+	expect(JSON.stringify(tailnet)).not.toContain("web.demo.example.test");
+	expect(JSON.stringify(tailnet)).toContain("site.demo.example.test");
+	expect(JSON.stringify(configuration!.clusters)).toContain("tail-static.sock");
+	config.getTlsConfig = () => undefined;
+	await service.configureRoutes(routes, false, "172.27.0.2", true);
+	expect(JSON.stringify(configuration)).not.toContain("site.demo.example.test");
+	expect(JSON.stringify(configuration)).toContain("web.demo.example.test");
 });

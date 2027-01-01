@@ -16,3 +16,6 @@ export class EnvoyClientError extends Error {
 		this.name = "EnvoyClientError";
 	}
 }
+
+const drainStatsFilter = "^listener_manager\\.(total_listeners_draining|total_filter_chains_draining)$";
+export const envoyDrainStatsPath = `/stats?filter=${encodeURIComponent(drainStatsFilter)}&format=json`;

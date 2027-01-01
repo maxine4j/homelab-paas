@@ -1,7 +1,9 @@
+import type { IngressNetwork } from "@homelab-paas/shared-contracts";
+
 import type { IPaasConfig } from "../config/paas-config.ts";
 import type { FrontendResult } from "../frontend/frontend-service.ts";
 import type { IEndpointsStore } from "../reconciler/networking/endpoints-store.ts";
-import { boundEndpoint } from "../reconciler/networking/route-binding.ts";
+import { boundEndpoint, workloadHostId } from "../reconciler/networking/route-binding.ts";
 import type { IStaticStore } from "./static-store.ts";
 
 export interface IStaticService {
@@ -14,6 +16,7 @@ export class StaticService implements IStaticService {
 		private readonly config: IPaasConfig,
 		private readonly endpoints: { getAll: IEndpointsStore["getAll"] },
 		private readonly store: { read: IStaticStore["read"] },
+		private readonly network: IngressNetwork = "internet",
 	) {}
 	async resolve(host: string, path: string, binding: string): Promise<FrontendResult> {
 		if (
@@ -23,11 +26,11 @@ export class StaticService implements IStaticService {
 			|| path.split("/").some((part) => part === "." || part === "..")
 		)
 			return { kind: "missing" };
-		const hostname = host.toLowerCase().replace(/:[0-9]+$/, "");
-		const suffix = `.${this.config.getIngressConfig().baseDomain}`;
-		if (!hostname.endsWith(suffix)) return { kind: "missing" };
-		const id = hostname.slice(0, -suffix.length);
-		const entry = boundEndpoint(await this.endpoints.getAll(), id, binding);
+		const { baseDomain, httpsPort, httpPort } = this.config.getIngressConfig();
+		const port = this.network === "tailscale" ? 8443 : (httpsPort ?? httpPort);
+		const id = workloadHostId(host, baseDomain, port, this.network === "tailscale" || httpsPort ? 443 : 80);
+		if (!id || !binding) return { kind: "missing" };
+		const entry = boundEndpoint(await this.endpoints.getAll(), id, binding, this.network);
 		if (!entry?.[1].static) return { kind: "missing" };
 		const [resourceId, serviceId] = entry[0].split(".");
 		if (!resourceId || !serviceId) return { kind: "missing" };

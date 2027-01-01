@@ -52,7 +52,7 @@ test("committed static bundles reconcile through real Git, disk, xDS and HTTP wi
 		new Promise((resolve, reject) => {
 			request(
 				`${api.origin}${path}`,
-				{ headers: { host, "x-paas-route-binding": "site.demo;v1-public-static" } },
+				{ headers: { host, "x-paas-route-binding": "site.demo;v2-internet-anonymous-static" } },
 				(response) => {
 					let body = "";
 					response.setEncoding("utf8");

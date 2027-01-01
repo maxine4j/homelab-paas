@@ -13,15 +13,6 @@ export interface IResourceRoutingPolicy {
 	matches(expected: Endpoint, actual: Endpoint | undefined): boolean;
 }
 
-export class UnsupportedIngressNetwork extends Error {
-	constructor(
-		readonly resourceIds: readonly string[],
-		message = "Tailscale ingress is unsupported",
-	) {
-		super(message);
-	}
-}
-
 export class ResourceRoutingPolicy implements IResourceRoutingPolicy {
 	primaryResource(resources: ServiceDescriptor["resources"]): string | undefined {
 		const routable = Object.entries(resources).flatMap(([id, resource]) =>
@@ -31,24 +22,24 @@ export class ResourceRoutingPolicy implements IResourceRoutingPolicy {
 	}
 
 	webEndpoint(resource: WebResource, address: string): Endpoint {
-		if (resource.ingress.network === "tailscale") throw new UnsupportedIngressNetwork([]);
 		return {
 			address,
 			port: resource.ingress.port,
 			healthcheckPath: resource.healthcheckUrl ?? undefined,
-			public: resource.ingress.auth === false,
+			network: resource.ingress.network ?? "internet",
+			auth: resource.ingress.auth ?? true,
 			primary: resource.primary ?? true,
 		};
 	}
 
 	staticEndpoint(resource: StaticResource): Endpoint {
-		if (resource.ingress?.network === "tailscale") throw new UnsupportedIngressNetwork([]);
 		return {
 			// The persisted endpoint schema requires these fields. Envoy uses only the socket for static routes.
 			address: "127.0.0.1",
 			port: 8081,
 			static: true,
-			public: resource.ingress?.auth === false,
+			network: resource.ingress?.network ?? "internet",
+			auth: resource.ingress?.auth ?? true,
 			primary: resource.primary ?? false,
 		};
 	}
@@ -58,7 +49,8 @@ export class ResourceRoutingPolicy implements IResourceRoutingPolicy {
 			actual !== undefined
 			&& expected.address === actual.address
 			&& expected.port === actual.port
-			&& expected.public === actual.public
+			&& expected.network === actual.network
+			&& expected.auth === actual.auth
 			&& (expected.primary ?? true) === (actual.primary ?? true)
 			&& (expected.static ?? false) === (actual.static ?? false)
 			&& (expected.healthcheckPath ?? undefined) === (actual.healthcheckPath ?? undefined)

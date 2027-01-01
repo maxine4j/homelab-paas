@@ -25,7 +25,8 @@ test("projects explicit effective policies with private ingress and the control-
 	expect(policy.webEndpoint({ ...web, primary: false, healthcheckUrl: null }, "10.0.0.2")).toEqual({
 		address: "10.0.0.2",
 		port: 8080,
-		public: false,
+		network: "internet" as const,
+		auth: true,
 		primary: false,
 		healthcheckPath: undefined,
 	});
@@ -33,7 +34,8 @@ test("projects explicit effective policies with private ingress and the control-
 		address: "127.0.0.1",
 		port: 8081,
 		static: true,
-		public: false,
+		network: "internet" as const,
+		auth: true,
 		primary: true,
 	});
 	expect(
@@ -49,30 +51,47 @@ test("projects explicit effective policies with private ingress and the control-
 	).toEqual({
 		address: "10.0.0.3",
 		port: 80,
-		public: true,
+		network: "internet" as const,
+		auth: false,
 		primary: true,
 		healthcheckPath: "/ready",
 	});
 });
 
-test.each([true, false])("endpoint projection refuses tailnet ingress with auth %s", (auth) => {
-	const ingress = { network: "tailscale" as const, auth };
-	expect(() => policy.webEndpoint({ ...web, ingress: { ...web.ingress, ...ingress } }, "10.0.0.2")).toThrow(
-		"Tailscale ingress is unsupported",
-	);
-	expect(() => policy.staticEndpoint({ ...site, ingress })).toThrow("Tailscale ingress is unsupported");
+test.each([
+	{ network: "internet", auth: false },
+	{ network: "internet", auth: true },
+	{ network: "tailscale", auth: false },
+	{ network: "tailscale", auth: true },
+] as const)("projects web and static ingress policy %j", (ingress) => {
+	expect(policy.webEndpoint({ ...web, ingress: { ...web.ingress, ...ingress } }, "10.0.0.2")).toMatchObject(ingress);
+	expect(policy.staticEndpoint({ ...site, ingress })).toMatchObject(ingress);
 });
 
 test("semantic equality normalizes absent primary, static and null healthcheck without depending on object order", () => {
-	const expected: Endpoint = { address: "10.0.0.2", port: 80, public: false, primary: true, static: false };
-	expect(policy.matches(expected, { public: false, port: 80, address: "10.0.0.2", healthcheckPath: null })).toBe(
-		true,
-	);
+	const expected: Endpoint = {
+		address: "10.0.0.2",
+		port: 80,
+		network: "internet" as const,
+		auth: true,
+		primary: true,
+		static: false,
+	};
+	expect(
+		policy.matches(expected, {
+			network: "internet" as const,
+			auth: true,
+			port: 80,
+			address: "10.0.0.2",
+			healthcheckPath: null,
+		}),
+	).toBe(true);
 	expect(policy.matches(expected, undefined)).toBe(false);
 	for (const change of [
 		{ address: "10.0.0.3" },
 		{ port: 8080 },
-		{ public: true },
+		{ auth: false },
+		{ network: "tailscale" as const },
 		{ primary: false },
 		{ static: true },
 		{ healthcheckPath: "/ready" },

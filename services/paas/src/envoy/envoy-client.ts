@@ -14,6 +14,7 @@ export interface IEnvoyClient {
 	 * publication may have occurred. Callers serialize all updates.
 	 * verify bypasses remembered confirmation and repairs discovery at startup/audit.
 	 */
+	waitForDrain?(): Promise<void>;
 	apply(configuration: EnvoyConfiguration, verify?: boolean): Promise<void>;
 }
 
@@ -45,6 +46,29 @@ export class EnvoyClient implements IEnvoyClient {
 		} catch (cause) {
 			throw new EnvoyClientError({ cause });
 		}
+	}
+
+	async waitForDrain(): Promise<void> {
+		for (let attempt = 0; attempt < this.polling.attempts; attempt++) {
+			const response = await this.transport.readDrainStats?.().catch(() => undefined);
+			if (response?.status === 200) {
+				try {
+					const { stats } = drainStatsSchema.parse(JSON.parse(response.body));
+					if (
+						drainGauges.every(
+							(name) =>
+								stats.filter((stat) => stat.name === name).length === 1
+								&& stats.some((stat) => stat.name === name && stat.value === 0),
+						)
+					)
+						return;
+				} catch {
+					// Malformed stats cannot establish that old connections are closed.
+				}
+			}
+			if (attempt + 1 < this.polling.attempts) await this.sleep(this.polling.intervalMs);
+		}
+		throw new EnvoyClientError();
 	}
 
 	async bootstrap(): Promise<void> {
@@ -106,6 +130,9 @@ export class EnvoyClient implements IEnvoyClient {
 		);
 	}
 }
+
+const drainStatsSchema = z.object({ stats: z.array(z.object({ name: z.string(), value: z.number() })) });
+const drainGauges = ["listener_manager.total_listeners_draining", "listener_manager.total_filter_chains_draining"];
 
 const dumpSchema = z.object({ configs: z.array(z.object({ "@type": z.string() }).passthrough()) });
 const namedResource = z.object({ name: z.string() });

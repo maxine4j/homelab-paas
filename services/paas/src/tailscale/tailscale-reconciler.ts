@@ -38,9 +38,12 @@ export class TailscaleReconciler implements ITailscaleManagement {
 		private readonly config: GatewayConfig,
 		private readonly docker: ITailscaleDocker,
 		private readonly enrollment: ITailscaleEnrollment,
-		private readonly networking: { setGatewayAddress(address: string | undefined): Promise<void> },
+		private readonly networking: {
+			setGatewayAddress(address: string | undefined, probe?: () => Promise<boolean>): Promise<void>;
+		},
 		private readonly sleep: ISleep,
 		private readonly clock: () => number,
+		private readonly forwardingChanged?: () => void,
 	) {}
 
 	getStatus(): UiTailscaleStatus {
@@ -119,6 +122,7 @@ export class TailscaleReconciler implements ITailscaleManagement {
 		const recovery = this.recovery;
 		this.recovery = undefined;
 		const previousReason = this.status.reason;
+		const previousForwarding = this.status.forwardingReady;
 		const observedAt = new Date(this.clock()).toISOString();
 		try {
 			if (!claim) {
@@ -137,8 +141,16 @@ export class TailscaleReconciler implements ITailscaleManagement {
 				};
 			} else {
 				const { gateway, ...observed } = await this.enrollment.observe(claim, recovery);
-				await this.networking.setGatewayAddress(gateway?.envoyAddress);
-				const forwardingReady = Boolean(gateway && (await this.docker.forwardingReady(gateway.id)));
+				let forwardingReady = false;
+				await this.networking.setGatewayAddress(
+					gateway?.envoyAddress,
+					gateway
+						&& (async () => {
+							forwardingReady =
+								observed.state === "enrolled" && (await this.docker.forwardingReady(gateway.id));
+							return forwardingReady;
+						}),
+				);
 				this.status = { ...observed, forwardingReady, observedAt };
 				if (observed.state === "enrolled" && !forwardingReady)
 					this.status = { ...this.status, state: "outage", reason: "forwarding-unavailable" };
@@ -153,6 +165,7 @@ export class TailscaleReconciler implements ITailscaleManagement {
 				observedAt,
 			};
 		}
+		if (previousForwarding !== this.status.forwardingReady) this.forwardingChanged?.();
 		if (this.status.state === "outage") {
 			if (previousReason !== this.status.reason)
 				this.log.warn(

@@ -1,5 +1,6 @@
 import { join } from "node:path/posix";
 
+import { envoyDrainStatsPath } from "../envoy/types.ts";
 import type * as files from "../util/file.ts";
 import { stringifyYaml } from "../util/yaml.ts";
 import type { InternalRetention } from "./types.ts";
@@ -11,6 +12,14 @@ const staticIngressSocket = "static.sock";
 export const staticIngressSocketPath = join("/var/homelab-paas", staticIngressDirectory, staticIngressSocket);
 const ingressAuthSocket = "auth.sock";
 export const ingressAuthSocketPath = join("/var/homelab-paas", staticIngressDirectory, ingressAuthSocket);
+export const authSocket = (network: "internet" | "tailscale"): string =>
+	network === "internet"
+		? ingressAuthSocketPath
+		: join("/var/homelab-paas", staticIngressDirectory, "tail-auth.sock");
+export const staticSocket = (network: "internet" | "tailscale"): string =>
+	network === "internet"
+		? staticIngressSocketPath
+		: join("/var/homelab-paas", staticIngressDirectory, "tail-static.sock");
 
 export interface IStorageAccess {
 	/** Ordinary operations may overlap; maintenance waits for them and excludes new operations. */
@@ -60,7 +69,7 @@ export class InternalStorage implements IInternalStorage {
 			const staticDirectory = join(this.root, staticIngressDirectory);
 			await this.directory(staticDirectory, true);
 			// Node removes its socket on close. An abrupt process exit can leave it behind.
-			for (const name of [staticIngressSocket, ingressAuthSocket]) {
+			for (const name of [staticIngressSocket, ingressAuthSocket, "tail-auth.sock", "tail-static.sock"]) {
 				const socket = join(staticDirectory, name);
 				const existing = await this.fs.lstat(socket).catch((error: unknown) => {
 					if (this.fs.isFileError(error, "ENOENT")) return undefined;
@@ -77,7 +86,7 @@ export class InternalStorage implements IInternalStorage {
 					node: { id: "homelab-paas-envoy", cluster: "homelab-paas" },
 					admin: {
 						address: { pipe: { path: envoyAdminSocketPath, mode: 0o600 } },
-						allow_paths: [{ exact: "/config_dump" }],
+						allow_paths: [{ exact: "/config_dump" }, { exact: envoyDrainStatsPath }],
 					},
 					dynamic_resources: {
 						cds_config: {

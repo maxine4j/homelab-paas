@@ -10,7 +10,13 @@ import { atomicWriteFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "
 import { EndpointsStore } from "./networking/endpoints-store.ts";
 import { ReconciliationStore } from "./reconciliation-store.ts";
 
-const endpoint = { address: "10.0.0.2", port: 8080, healthcheckPath: "/health", public: false };
+const endpoint = {
+	address: "10.0.0.2",
+	port: 8080,
+	healthcheckPath: "/health",
+	network: "internet" as const,
+	auth: true,
+};
 const fileStore = (directory: string) =>
 	new FileSystemKeyValueStore<unknown>(
 		directory,
@@ -107,7 +113,7 @@ const contract = (given: () => Promise<KeyValueStore<unknown>>) => {
 		await store.set("demo", endpoint);
 		await store.set("other", endpoint);
 		const copy = await store.getAll();
-		if (copy["demo"]) copy["demo"].public = true;
+		if (copy["demo"]) copy["demo"].auth = false;
 		expect(await store.getAll()).toEqual({ demo: endpoint, other: endpoint });
 		await store.set("demo", undefined);
 		expect(await store.getAll()).toEqual({ other: endpoint });
@@ -141,7 +147,9 @@ describe("filesystem domain wrappers", () => {
 		await new EndpointsStore(fileStore(directory), async () => ["demo", "other"]).set("demo", endpoint);
 		expect(await new ReconciliationStore(fileStore(directory)).read("demo")).toEqual({ phase: "ready" });
 		expect((await stat(join(directory, "demo.state.yaml"))).mode & 0o777).toBe(0o600);
-		expect(await readFile(join(directory, "demo.routes.yaml"))).toContain("public: false");
+		const yaml = await readFile(join(directory, "demo.routes.yaml"));
+		expect(yaml).toContain("auth: true");
+		expect(yaml).toContain("network: internet");
 		await writeFile(join(directory, "demo.routes.yaml"), "secret: [PASSWORD");
 		await expect(new EndpointsStore(fileStore(directory), async () => ["demo", "other"]).getAll()).rejects.toThrow(
 			"Cannot read reconciliation data",

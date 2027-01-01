@@ -9,7 +9,7 @@ import { expect, test } from "vitest";
 import { gatewayImage } from "../../src/tailscale/tailscale-docker.ts";
 import { atomicWriteFile, chmod, mkdir, readFile, rename, rm } from "../../src/util/file.ts";
 import { sleep } from "../../src/util/sleep.ts";
-import { stringifyYaml } from "../../src/util/yaml.ts";
+import { parseYaml, stringifyYaml } from "../../src/util/yaml.ts";
 import { ContainerEnvironment } from "../util/container-environment.ts";
 import { artifactDirectory } from "../util/git.ts";
 import { ingressPorts } from "../util/ports.ts";
@@ -242,14 +242,14 @@ test.skipIf(process.env["PAAS_TEST_TAILSCALE_GATEWAY"] !== "1")(
 			const v4 = original.addresses.find(isIPv4)!;
 			expect(v4).toBeTruthy();
 			// The disposable runner shares the Engine host namespace with the peer's SOCKS listener.
-			const peerProbe = async () =>
+			const peerRequest = async (authority: string, path: string, ca = "") =>
 				(
 					await exec(
 						"python3",
 						[
 							"-c",
 							`
-import socket, sys
+import http.client, socket, ssl, sys
 with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as sock:
     stream = sock.makefile("rb")
     sock.sendall(bytes.fromhex("050100"))
@@ -259,16 +259,67 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
     assert header[:2] == bytes.fromhex("0500")
     size = {1: 4, 4: 16}.get(header[3])
     stream.read((size if size is not None else stream.read(1)[0]) + 2)
-    sock.sendall(b"GET / HTTP/1.1\\r\\nHost: fixture\\r\\nConnection: close\\r\\n\\r\\n")
-    print(stream.readline().split()[1].decode())
+    stream.close()
+    authority, path, ca = sys.argv[3:]
+    context = ssl.create_default_context(cafile=ca) if ca else ssl._create_unverified_context()
+    with context.wrap_socket(sock, server_hostname=authority.split(":")[0]) as secure:
+        secure.sendall(f"GET {path} HTTP/1.1\\r\\nHost: {authority}\\r\\nConnection: close\\r\\n\\r\\n".encode())
+        response = http.client.HTTPResponse(secure)
+        response.begin()
+        print(response.read().decode() + str(response.status), end="")
+
 `,
 							String(socks),
 							v4,
+							authority,
+							path,
+							ca,
 						],
 						{ timeout: 5000 },
 					)
 				).stdout.trim();
+			const peerProbe = () => peerRequest("envoy-target:18443", "/_paas/tailscale-ready");
 			await waitFor("peer reaches health responder", async () => (await peerProbe()) === "204");
+			const originalWorkloads = await env.workloadIds("second");
+			const descriptor = parseYaml(await env.descriptor("second", "v1"), "mixed gateway fixture") as {
+				resources: Record<string, unknown>;
+			};
+			descriptor.resources["site"] = {
+				type: "static",
+				primary: true,
+				path: "second-site",
+				ingress: { network: "tailscale", auth: false },
+			};
+			const revision = await env.git.commit({
+				"second.sd.yaml": stringifyYaml(descriptor),
+				"second-site/index.html": "tailnet fixture",
+			});
+			const tailRequest = (target: string) =>
+				peerRequest(`${target}.${env.config.ingress.baseDomain}:8443`, "/", env.caPath);
+			await waitFor(
+				"tailnet static primary and internet web sibling ready",
+				async () =>
+					(await env.checkpoint("second"))?.activeRevision === revision
+					&& (await tailRequest("second")) === "tailnet fixture200",
+				120_000,
+			);
+			expect(await tailRequest("site.second")).toBe("tailnet fixture200");
+			expect(await tailRequest("app.second")).toMatch(/404$/);
+			for (const host of ["second", "site.second"])
+				expect((await env.request(env.url(host), cookie())).status).toBe(404);
+			expect((await env.request(env.url("app.second", "/version"), cookie())).status).toBe(200);
+			expect(await env.workloadIds("second")).toEqual(originalWorkloads);
+			for (const action of ["pause", "resume"]) {
+				const response = await env.request(env.url("", `/api/ui/services/second/${action}`), cookie(), {
+					method: "POST",
+					timeoutMs: 50_000,
+					headers: { "x-paas-lifecycle": "1", origin: new URL(env.url("")).origin },
+				});
+				expect(response.status).toBe(204);
+				await waitFor(`tailnet static after ${action}`, async () =>
+					(await tailRequest("second")).endsWith(action === "pause" ? "404" : "200"),
+				);
+			}
 			const envoyId = (await env.compose(["ps", "-q", "envoy"])).trim();
 			const address = (
 				await docker([
@@ -279,13 +330,16 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 				])
 			).trim();
 			expect(isIPv4(address)).toBe(true);
-			const protectedUrl = `http://${address}:18443/`;
-			await expect(fetch(protectedUrl, { signal: AbortSignal.timeout(2000) })).rejects.toThrow();
-			const denyProbe =
-				"fetch(process.argv[1], {signal: AbortSignal.timeout(2000)}).then(() => process.exit(1), () => process.exit(0))";
-			await env.compose(["exec", "-T", "paas", "node", "-e", denyProbe, protectedUrl]);
+			const denyProbe = `
+const socket = require("node:net").connect(18443, process.argv[1]);
+socket.once("connect", () => process.exit(1));
+socket.once("error", () => process.exit(0));
+socket.setTimeout(2000, () => process.exit(0));
+`;
+			await exec(process.execPath, ["-e", denyProbe, address]);
+			await env.compose(["exec", "-T", "paas", "node", "-e", denyProbe, address]);
 			const workload = (await env.workloadIds("public")).at(0)!;
-			await docker(["exec", workload, "node", "-e", denyProbe, protectedUrl]);
+			await docker(["exec", workload, "node", "-e", denyProbe, address]);
 			const inspect = async () => docker(["inspect", name]);
 			expect((await inspect()).includes(initial)).toBe(false);
 			expect((await readFile(`${env.directory}/etc/config.yaml`))?.includes(initial)).toBe(false);
@@ -447,11 +501,17 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 			delete env.config.tailscale;
 			await config();
 			await waitFor("gateway disabled", async () => (await status()).state === "disabled", 95_000);
+			expect((await env.request(env.url("second"), cookie())).status).toBe(404);
+			await expect(tailRequest("second")).rejects.toThrow();
 			await expect(inspect()).rejects.toThrow();
 			env.config.tailscale = {};
 			await config();
 			await ready();
 			expect(await identity()).toEqual(original);
+			await waitFor(
+				"tailnet static restored after gateway recovery",
+				async () => (await tailRequest("second")) === "tailnet fixture200",
+			);
 			const state = `${env.directory}/var/_paas/tailscale/node`;
 			await rename(state, `${state}-fixture-backup`);
 			await waitFor(

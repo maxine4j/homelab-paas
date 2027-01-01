@@ -46,7 +46,7 @@ export class ResourceSpecification implements IResourceSpecification {
 						...(resource.type === "worker" ? { type: "worker" } : {}),
 						...this.normalize(resource),
 						...(resource.type === "web"
-							? { ingress: { public: resource.ingress.auth === false, port: resource.ingress.port } }
+							? { ingress: { port: resource.ingress.port } }
 							: { healthcheckPort: resource.healthcheckPort }),
 						healthcheckUrl: resource.healthcheckUrl ?? null,
 						terminationTimeoutSeconds: resource.termination?.timeoutSeconds ?? 30,

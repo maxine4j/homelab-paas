@@ -25,7 +25,15 @@ test("retains current repositories and desired or still-routed static bundles; d
 		decodeDescriptorYaml,
 		{
 			pruneServices: vi.fn(async () => ({
-				routes: { "live.demo": { address: "127.0.0.1", port: 8081, public: true, static: true } },
+				routes: {
+					"live.demo": {
+						address: "127.0.0.1",
+						port: 8081,
+						network: "internet" as const,
+						auth: false,
+						static: true,
+					},
+				},
 				generation: 0,
 			})),
 			isCurrent: () => true,
