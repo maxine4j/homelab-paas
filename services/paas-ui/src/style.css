@@ -1320,6 +1320,50 @@ dd {
 .summary dd {
 	margin-bottom: 0;
 }
+.paas-versions .summary {
+	overflow-wrap: anywhere;
+}
+.paas-update-banner {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 1rem;
+	margin: 0 0 1.5rem;
+	padding: 1rem 1.25rem;
+	border: 1px solid #4166a2;
+	border-radius: 10px;
+	background: #182b49;
+}
+.paas-update-banner h3 {
+	margin: 0;
+	color: #b5d1ff;
+	font-size: 1.15rem;
+}
+.paas-update-banner p {
+	margin: 0.35rem 0 0;
+}
+.paas-update-action {
+	border-color: transparent;
+	background: #a8c8ff;
+	color: #102547;
+	font-weight: 700;
+}
+.paas-update-action:not(:disabled):hover {
+	background: #c6dcff;
+}
+.paas-release-track {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 0.75rem;
+	margin: 0 0 1.5rem;
+	font-weight: 600;
+}
+.paas-release-track select {
+	min-width: 8rem;
+	font-weight: 400;
+}
 .update-attempt {
 	margin-bottom: 12px;
 	overflow-wrap: anywhere;

@@ -61,22 +61,38 @@ export const PaasVersions = () => {
 	const accepted =
 		acceptedId === history?.latest?.attemptId || history?.recent.some(({ attemptId }) => attemptId === acceptedId);
 	return (
-		<section className='card' aria-labelledby='paas-versions-heading'>
+		<section className='card paas-versions' aria-labelledby='paas-versions-heading'>
 			<div className='page-heading'>
 				<h2 id='paas-versions-heading'>PaaS versions</h2>
 				<button
 					type='button'
-					disabled={pending || update.submitting || update.checkingAdmission}
+					disabled={pending || update.submitting || update.checkingAdmission || update.savingTrack}
 					onClick={update.refresh}
 				>
 					Refresh
 				</button>
 			</div>
-			<label>
-				Release track{" "}
+			{data?.status === "update-available" && (
+				<div className='paas-update-banner'>
+					<div role='status'>
+						<h3>Update available</h3>
+						<p>New ingress requests may briefly fail while the control plane restarts.</p>
+					</div>
+					<button
+						className='paas-update-action'
+						type='button'
+						disabled={!update.canSubmit}
+						onClick={() => update.submit(data.candidate.image)}
+					>
+						Update now
+					</button>
+				</div>
+			)}
+			<label className='paas-release-track'>
+				Release track
 				<select
 					value={track}
-					disabled={update.submitting}
+					disabled={!update.canSelectTrack}
 					onChange={(event) =>
 						update.selectTrack(event.currentTarget.value === "latest" ? "latest" : "stable")
 					}
@@ -85,6 +101,8 @@ export const PaasVersions = () => {
 					<option value='latest'>Latest</option>
 				</select>
 			</label>
+			{update.savingTrack && <p role='status'>Saving release track…</p>}
+			{update.trackError && <p role='alert'>{update.trackError}</p>}
 			{data && (
 				<dl className='summary'>
 					<div>
@@ -130,11 +148,13 @@ export const PaasVersions = () => {
 			) : (
 				data && (
 					<div role='status'>
-						<p>
-							{track === "latest" && data.status === "no-releases"
-								? "No recent commits found on main."
-								: statusMessages[data.status]}
-						</p>
+						{data.status !== "update-available" && (
+							<p>
+								{track === "latest" && data.status === "no-releases"
+									? "No recent commits found on main."
+									: statusMessages[data.status]}
+							</p>
+						)}
 						{"unpublishedVersion" in data && data.unpublishedVersion && (
 							<p>{data.unpublishedVersion} has no published image yet.</p>
 						)}
@@ -143,16 +163,6 @@ export const PaasVersions = () => {
 			)}
 			{history && (
 				<>
-					<p>New ingress requests may briefly fail while the control plane restarts.</p>
-					<button
-						type='button'
-						disabled={!update.canSubmit}
-						onClick={() => {
-							if (data?.status === "update-available") update.submit(data.candidate.image);
-						}}
-					>
-						Update now
-					</button>
 					{history.admission === "recovery-required" && (
 						<p role='alert'>Updates are blocked until host recovery is complete.</p>
 					)}

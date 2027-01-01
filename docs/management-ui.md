@@ -158,7 +158,7 @@ All event cards share a first row with the severity pill on the left and timesta
 
 ## PaaS version discovery
 
-Cluster → Versions (`#/cluster/versions`) shows the installed control-plane version and the newest published build for the selected **Release track**. Opening the tab defaults to **Stable**. Selecting **Latest** or switching back checks that track immediately. **Refresh** checks the selected track again without pulling an image or starting an update.
+Cluster → Versions (`#/cluster/versions`) shows the installed control-plane version and the newest published build for the configured [release track](configuration.md). Changing **Release track** saves it to platform configuration through the management configuration API before checking the new track. **Refresh** rereads the configured track and checks it without pulling an image or starting an update.
 
 The installed release version comes from the running image's `BUILD_VERSION`, set by [CI](development.md#continuous-integration-and-image-publishing) to the exact release tag. The installed revision comes from `BUILD_SHA`. Builds without release metadata display their revision when available.
 
@@ -185,7 +185,7 @@ Both tracks skip missing manifests and stop on registry access, availability, or
 
 ## Control-plane update API
 
-In **Cluster → Versions**, an allowlisted operator can select **Update now** when discovery reports an eligible release and admission is idle. New ingress requests may briefly fail while the control plane restarts. Keep Versions open to reconnect automatically, or reload once ingress is reachable. Another tab can follow the same operation ID. Versions checks status every two seconds during an update or reconnection and every ten seconds while idle. After an interrupted submission it checks persisted status before enabling another submission.
+In **Cluster → Versions**, an eligible release appears in an **Update available** banner with an **Update now** button. An allowlisted operator can select it when admission is idle. New ingress requests may briefly fail while the control plane restarts. Keep Versions open to reconnect automatically, or reload once ingress is reachable. Another tab can follow the same operation ID. Versions checks status every two seconds during an update or reconnection and every ten seconds while idle. After an interrupted submission it checks persisted status before enabling another submission.
 
 Versions shows the installed version and the latest attempt, plus up to 20 previous terminal outcomes. Each entry shows the operation ID, target version or digest, phase, update time and outcome. A successful update passed Docker health. A pre-replacement failure leaves the original control plane running. An automatic rollback restores and verifies the previous version, with the reason displayed, including a missed 60-second Docker health deadline. Rollback failure blocks further updates and becomes visible once management is reachable. During a prolonged outage the page retains the last observed status, marks the running version unverified and directs the operator to host recovery. Both the original and replacement images need this Versions workflow for full page reloads on either image.
 

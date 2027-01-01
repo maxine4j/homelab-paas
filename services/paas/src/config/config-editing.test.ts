@@ -126,6 +126,23 @@ test("save persists YAML before publishing state and preserves untouched credent
 	expect(f.config.getGitConfig().pollIntervalSeconds).toBe(17);
 });
 
+test("persists the release track when the YAML omits the stable default", async () => {
+	const f = await fixture();
+	const snapshot = f.config.getEditableConfig();
+	expect(snapshot.fields).toContainEqual(expect.objectContaining({ path: "releaseTrack", value: "stable" }));
+	const saved = await f.config.updateConfig({
+		revision: snapshot.revision,
+		changes: [{ path: "releaseTrack", value: "latest" }],
+	});
+	expect(f.disk()).toContain("releaseTrack: latest");
+	await f.config.reload();
+	expect(f.config.getEditableConfig()).toEqual(saved);
+	expect(saved.config).toMatchObject({ releaseTrack: "latest" });
+	await expect(
+		f.config.updateConfig({ revision: saved.revision, changes: [{ path: "releaseTrack", value: "nightly" }] }),
+	).rejects.toMatchObject({ kind: "invalid" });
+});
+
 test("failed persistence and invalid, restart-required or environment-managed edits retain disk and state", async () => {
 	const f = await fixture({ ACME_EMAIL: "managed@example.test" });
 	const snapshot = f.config.getEditableConfig();

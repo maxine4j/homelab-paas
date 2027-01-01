@@ -1,12 +1,13 @@
 import {
 	isTerminalPaasUpdate,
+	type UiEditableConfig,
 	type UiPaasReleaseTrack,
 	type UiPaasUpdateHistory,
 	type UiPaasVersions,
 } from "@homelab-paas/shared-contracts";
 import { useEffect, useRef, useState } from "react";
 
-import { fetchUi, readPaasUpdateHistory, submitPaasUpdate } from "../api.ts";
+import { fetchUi, readPaasUpdateHistory, saveConfig, submitPaasUpdate } from "../api.ts";
 
 const storageKey = "paas-update-attempt";
 const candidateFreshnessMs = 5 * 60_000;
@@ -36,6 +37,8 @@ interface UpdateView {
 	unverified: boolean;
 	submitting: boolean;
 	checkingAdmission?: boolean;
+	savingTrack?: boolean;
+	trackError?: string;
 	versionError?: string;
 	updateMessage?: string;
 }
@@ -49,6 +52,14 @@ const initialView: UpdateView = {
 };
 
 const browserUpdate = {
+	readTrack: async (signal: AbortSignal): Promise<UiPaasReleaseTrack> => {
+		const config = await fetchUi<UiEditableConfig>("/cluster", signal);
+		return config.fields.find(({ path }) => path === "releaseTrack")?.value === "latest" ? "latest" : "stable";
+	},
+	saveTrack: async (track: UiPaasReleaseTrack, signal: AbortSignal): Promise<void> => {
+		const { revision } = await fetchUi<UiEditableConfig>("/cluster", signal);
+		await saveConfig({ revision, changes: [{ path: "releaseTrack", value: track }] }, signal);
+	},
 	readHistory: readPaasUpdateHistory,
 	readVersions: (signal: AbortSignal, track: UiPaasReleaseTrack) =>
 		fetchUi<UiPaasVersions>(`/cluster/versions?track=${track}`, signal),
@@ -73,9 +84,8 @@ export const watchPaasUpdate = (setView: (view: UpdateView) => void, api = brows
 	};
 
 	const poll = async () => {
-		if (signal.aborted || current.checkingAdmission || current.submitting) return;
+		if (signal.aborted || current.checkingAdmission || current.submitting || current.savingTrack) return;
 		clearTimeout(timer);
-		let checkedTrack = current.track;
 		publish({ checkingAdmission: true });
 		try {
 			const history = await api.readHistory(signal);
@@ -98,15 +108,17 @@ export const watchPaasUpdate = (setView: (view: UpdateView) => void, api = brows
 					&& Date.now() - candidateCheckedAt >= candidateFreshnessMs);
 			publish({ history, unverified: verifyVersion || inProgress });
 			if (verifyVersion) {
-				checkedTrack = current.track;
 				refreshVersions = false;
 				try {
-					const versions = await api.readVersions(signal, checkedTrack);
-					if (signal.aborted || checkedTrack !== current.track) return;
+					const track = await api.readTrack(signal);
+					if (signal.aborted) return;
+					if (track !== current.track) publish({ track, versions: undefined });
+					const versions = await api.readVersions(signal, track);
+					if (signal.aborted) return;
 					candidateCheckedAt = Date.now();
 					publish({ versions, versionError: undefined, unverified: inProgress });
 				} catch (error) {
-					if (signal.aborted || checkedTrack !== current.track) return;
+					if (signal.aborted) return;
 					refreshVersions = true;
 					if (history || current.acceptedId) throw error;
 					publish({
@@ -121,12 +133,8 @@ export const watchPaasUpdate = (setView: (view: UpdateView) => void, api = brows
 		} finally {
 			publish({ checkingAdmission: false });
 			if (!signal.aborted && !current.submitting) {
-				if (checkedTrack !== current.track) {
-					void poll();
-				} else {
-					const fast = current.reconnecting || current.history?.admission === "active";
-					timer = setTimeout(() => void poll(), fast ? 2_000 : 10_000);
-				}
+				const fast = current.reconnecting || current.history?.admission === "active";
+				timer = setTimeout(() => void poll(), fast ? 2_000 : 10_000);
 			}
 		}
 	};
@@ -136,11 +144,19 @@ export const watchPaasUpdate = (setView: (view: UpdateView) => void, api = brows
 		publish({ loading: true });
 		void poll();
 	};
-	const selectTrack = (track: UiPaasReleaseTrack) => {
-		if (current.submitting || current.track === track || signal.aborted) return;
-		refreshVersions = true;
-		publish({ track, versions: undefined, versionError: undefined, loading: true });
-		void poll();
+	const selectTrack = async (track: UiPaasReleaseTrack) => {
+		if (!canSelectPaasTrack(current) || current.track === track || signal.aborted) return;
+		clearTimeout(timer);
+		publish({ savingTrack: true, trackError: undefined });
+		try {
+			await api.saveTrack(track, signal);
+			publish({ track, versions: undefined, versionError: undefined, updateMessage: undefined });
+		} catch (error) {
+			publish({ trackError: error instanceof Error ? error.message : "Could not save the release track." });
+		} finally {
+			publish({ savingTrack: false });
+			refresh();
+		}
 	};
 	const submit = async (image: string) => {
 		if (signal.aborted || !canSubmitPaasUpdate(current) || current.versions.candidate.image !== image) return;
@@ -191,12 +207,16 @@ export const usePaasUpdate = () => {
 
 	return {
 		...view,
+		canSelectTrack: canSelectPaasTrack(view),
 		canSubmit: canSubmitPaasUpdate(view),
 		refresh: () => actions.current?.refresh(),
-		selectTrack: (track: UiPaasReleaseTrack) => actions.current?.selectTrack(track),
+		selectTrack: (track: UiPaasReleaseTrack) => void actions.current?.selectTrack(track),
 		submit: (image: string) => void actions.current?.submit(image),
 	};
 };
+
+const canSelectPaasTrack = (view: UpdateView): boolean =>
+	!view.loading && !view.checkingAdmission && !view.submitting && !view.savingTrack && !view.reconnecting;
 
 export const canSubmitPaasUpdate = (
 	view: UpdateView,
@@ -208,5 +228,6 @@ export const canSubmitPaasUpdate = (
 	&& !view.loading
 	&& !view.reconnecting
 	&& !view.submitting
+	&& !view.savingTrack
 	&& !view.unverified
 	&& !view.checkingAdmission;

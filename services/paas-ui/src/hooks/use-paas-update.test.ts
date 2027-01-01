@@ -1,4 +1,9 @@
-import type { UiPaasUpdateAttempt, UiPaasUpdateHistory, UiPaasVersions } from "@homelab-paas/shared-contracts";
+import type {
+	UiPaasReleaseTrack,
+	UiPaasUpdateAttempt,
+	UiPaasUpdateHistory,
+	UiPaasVersions,
+} from "@homelab-paas/shared-contracts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { canSubmitPaasUpdate, watchPaasUpdate } from "./use-paas-update.ts";
@@ -23,7 +28,12 @@ type Api = NonNullable<Parameters<typeof watchPaasUpdate>[1]>;
 
 const fixture = (acceptedId?: string) => {
 	const setView = vi.fn<(view: View) => void>();
+	let track: UiPaasReleaseTrack = "stable";
 	const api = {
+		readTrack: vi.fn(async () => track),
+		saveTrack: vi.fn(async (value: UiPaasReleaseTrack) => {
+			track = value;
+		}),
 		readHistory: vi.fn<Api["readHistory"]>().mockResolvedValue(idle),
 		readVersions: vi.fn<Api["readVersions"]>().mockResolvedValue(versions),
 		submit: vi.fn<Api["submit"]>().mockResolvedValue({ attemptId: attempt.attemptId }),
@@ -102,24 +112,35 @@ test("requires idle admission and rediscovers an ineligible candidate", async ()
 	watcher.stop();
 });
 
-test("switches tracks during discovery and refreshes and submits the selected track", async () => {
+test("saves the selected track before discovering, submitting, and reopening Versions", async () => {
 	const { api, setView, view } = fixture();
 	const latest = { ...versions, candidate: { version: "b".repeat(40), image } };
-	api.readVersions
-		.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve(versions), 1)))
-		.mockResolvedValue(latest);
 	const watcher = watchPaasUpdate(setView, api);
 	await vi.advanceTimersByTimeAsync(0);
 	expect(api.readVersions).toHaveBeenLastCalledWith(expect.any(AbortSignal), "stable");
-	watcher.selectTrack("latest");
-	expect(view()).toMatchObject({ track: "latest", loading: true });
-	await vi.advanceTimersByTimeAsync(1);
-	expect(view().versions).toEqual(latest);
-	expect(setView.mock.calls.some(([state]) => state.versions === versions)).toBe(false);
-	watcher.refresh();
+	api.readVersions.mockResolvedValue(latest);
+	await watcher.selectTrack("latest");
 	await vi.advanceTimersByTimeAsync(0);
+	expect(api.saveTrack).toHaveBeenCalledWith("latest", expect.any(AbortSignal));
+	expect(view()).toMatchObject({ track: "latest", versions: latest });
 	expect(api.readVersions).toHaveBeenLastCalledWith(expect.any(AbortSignal), "latest");
 	await watcher.submit(image);
 	expect(api.submit).toHaveBeenCalledWith(image, expect.any(AbortSignal), "latest");
+	watcher.stop();
+	const reopened = watchPaasUpdate(setView, api);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(view()).toMatchObject({ track: "latest", versions: latest });
+	reopened.stop();
+});
+
+test("keeps the configured track and reports an error when saving fails", async () => {
+	const { api, setView, view } = fixture();
+	api.saveTrack.mockRejectedValueOnce(new Error("Cannot save configuration."));
+	const watcher = watchPaasUpdate(setView, api);
+	await vi.advanceTimersByTimeAsync(0);
+	await watcher.selectTrack("latest");
+	await vi.advanceTimersByTimeAsync(0);
+	expect(view()).toMatchObject({ track: "stable", trackError: "Cannot save configuration.", versions });
+	expect(api.readVersions.mock.calls.every(([, track]) => track === "stable")).toBe(true);
 	watcher.stop();
 });

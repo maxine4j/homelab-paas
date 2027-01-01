@@ -211,7 +211,7 @@ test("a single updater replaces the control plane while Envoy and workloads keep
 	}
 });
 
-test("control-plane update succeeds from Versions and resumes in both tabs", async () => {
+test("Latest control-plane update succeeds from Versions and resumes in both tabs", async () => {
 	test.skip(process.env["PAAS_PRIVATE_TEST_ENGINE"] !== "1", "Requires the disposable local Engine");
 	test.setTimeout(180_000);
 	const env = new ContainerEnvironment();
@@ -230,6 +230,17 @@ test("control-plane update succeeds from Versions and resumes in both tabs", asy
 		});
 		browser = await chromium.connect(await env.startBrowser());
 		const page = await openVersions(env, browser);
+		await writeFile(
+			`${env.directory}/etc/update-stable-candidate`,
+			fixture.image.replace(/sha256:[a-f0-9]{64}$/, `sha256:${"b".repeat(64)}`),
+		);
+		const track = page.getByRole("combobox", { name: "Release track" });
+		await track.selectOption("latest");
+		await expect(track).toHaveValue("latest");
+		await expect(page.getByText("Latest published commit")).toBeVisible();
+		await page.reload();
+		await expect(track).toHaveValue("latest");
+		await expect(page.getByRole("heading", { name: "Update available" })).toBeVisible();
 		await env.docker(["pause", fixture.registry]);
 		let id: string;
 		let otherTab: Page;
@@ -248,7 +259,7 @@ test("control-plane update succeeds from Versions and resumes in both tabs", asy
 		await expectBrowserOutcome(otherTab, id, "v2.0.0", "The replacement passed Docker health.");
 		await expect(page.getByRole("region", { name: "Recent updates" })).toContainText("previous-attempt");
 		expect(await store.readHistory()).toMatchObject({
-			latest: { attemptId: id, phase: "succeeded" },
+			latest: { attemptId: id, phase: "succeeded", targetVersion: "a".repeat(40) },
 			recent: [{ attemptId: "previous-attempt", phase: "failed" }],
 		});
 	} finally {

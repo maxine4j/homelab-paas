@@ -30,6 +30,8 @@ Platform configuration contains `version: 1`, `metadata.clusterId`, `ingress.bas
 
 Migration: the temporary `git.fetchIntervalSeconds` field is removed and rejected. Remove it from configurations that adopted it, and put the desired remote fetch interval in `git.pollIntervalSeconds`. Existing explicit `pollIntervalSeconds` values remain unchanged; operators can raise former short health-poll values to `300` to reduce Git traffic. There is no configurable health interval.
 
+The optional top-level `releaseTrack` selects the control-plane release track for [Cluster → Versions](management-ui.md#paas-version-discovery). It accepts `stable` (default) or `latest` and is editable without restarting.
+
 GitHub client ID, client secret, and a nonempty username allowlist are required when authentication is enabled. Username matching is case-insensitive. `AuthService` derives the callback as `https://auth.{baseDomain}/auth/callback`, including `:{httpsPort}` for a nonstandard HTTPS port; `callbackUrl` is not a configurable field. Register this derived URL in the GitHub OAuth application. The service ID `auth` is reserved in this mode. Session issuer, audience, signing key (at least 32 characters), and positive integer lifetime in seconds are required. TLS requires an ACME email and DigitalOcean API token; provider selection is fixed to `digitalocean`. Certificate paths, production ACME directory, and renewal timing are platform-owned; see [TLS](networking-and-auth.md#tls).
 
 For normal remotes, `branch` defaults to `main` and `descriptorPath` defaults to `{serviceId}.sd.yaml` relative to the repository root. Git fetches the configured branch into platform-owned repositories and reads the descriptor at its resolved commit.

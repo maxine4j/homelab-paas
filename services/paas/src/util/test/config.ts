@@ -28,9 +28,11 @@ export class TestPaasConfig extends PaasConfig {
 	}
 }
 
+type TestConfigValue = Omit<PlatformConfig, "releaseTrack"> & Partial<Pick<PlatformConfig, "releaseTrack">>;
+
 /** Mutable configuration source for testing consumers across reloads. */
-export const testConfigValue = (overrides: Partial<PlatformConfig> = {}): PlatformConfig => {
-	const value: PlatformConfig = {
+export const testConfigValue = (overrides: Partial<PlatformConfig> = {}): TestConfigValue => {
+	const value: TestConfigValue = {
 		version: 1,
 		metadata: { clusterId: "local" },
 		ingress: { baseDomain: "example.test", httpPort: 80, httpsPort: 443 },

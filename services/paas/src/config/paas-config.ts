@@ -5,7 +5,7 @@ import type {
 	UiConfigUpdate,
 	UiEditableConfig,
 } from "@homelab-paas/shared-contracts";
-import { parseDescriptor } from "@homelab-paas/shared-contracts";
+import { parseDescriptor, uiPaasReleaseTracks } from "@homelab-paas/shared-contracts";
 import { z } from "zod";
 
 import type { IChangeBus } from "../events/change-bus.ts";
@@ -421,6 +421,7 @@ const source = z.strictObject({
 });
 const config = z.strictObject({
 	version: z.literal(1),
+	releaseTrack: z.enum(uiPaasReleaseTracks).default("stable"),
 	metadata: z.strictObject({ clusterId: id }),
 	ingress: z.strictObject({
 		baseDomain: z.string().regex(/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/),

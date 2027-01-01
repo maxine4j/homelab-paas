@@ -1,3 +1,5 @@
+import type { UiPaasReleaseTrack } from "@homelab-paas/shared-contracts";
+
 import type { GitFileSource } from "../git/types.ts";
 
 export interface ConfigDocument {
@@ -7,6 +9,7 @@ export interface ConfigDocument {
 
 export interface PlatformConfig {
 	version: 1;
+	releaseTrack: UiPaasReleaseTrack;
 	metadata: { clusterId: string };
 	ingress: { baseDomain: string; httpPort: number; httpsPort?: number };
 	auth?: {

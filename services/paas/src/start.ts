@@ -503,7 +503,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		passkeyEnrollment,
 		versions,
 		{
-			launch: (image) => updateLauncher.launch(image),
+			launch: (image, track) => updateLauncher.launch(image, track),
 			readLatest: () => updateStore.readLatest(),
 			history: () => updateLauncher.history(),
 			release: (attemptId) => updateStore.release(attemptId),
