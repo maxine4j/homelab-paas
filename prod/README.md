@@ -9,8 +9,11 @@ Use a base domain managed by DigitalOcean DNS. Prepare a DigitalOcean token with
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/maxine4j/homelab-paas/main/prod/install.sh | sudo bash
+curl -fsSLo install.sh https://raw.githubusercontent.com/maxine4j/homelab-paas/main/prod/install.sh &&
+    sudo bash ./install.sh
 ```
+
+Run the downloaded file from your terminal. Piping the script into `sudo bash` can leave the installer stopped at the base domain prompt on affected Ubuntu versions. [Ubuntu bug 2150073](https://bugs.launchpad.net/bugs/2150073)
 
 Enter the base domain and DigitalOcean token when prompted. The installer checks up to 30 commits on the first-parent history of `main` for the newest published image, pins its GHCR digest, and runs the image to initialize configuration and authentication storage. It starts the control plane, then requests the Tailscale key when the gateway is ready. Both credentials are entered with terminal echo disabled.
 

@@ -5,7 +5,8 @@ Run Git-managed services on a single Linux Docker host. The control plane manage
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/maxine4j/homelab-paas/main/prod/install.sh | sudo bash
+curl -fsSLo install.sh https://raw.githubusercontent.com/maxine4j/homelab-paas/main/prod/install.sh &&
+    sudo bash ./install.sh
 ```
 
 Have your base domain, a DigitalOcean DNS token and a one-time, non-ephemeral Tailscale enrollment key ready. The installer hides both credentials. Approve the device in Tailscale if prompted. See [production deployment](prod/README.md) for prerequisites and how to resume an interrupted install.
