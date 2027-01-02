@@ -54,7 +54,7 @@ docker network create --internal unrelated >/dev/null
 export PAAS_METRICS_DISCOVERY_TOKEN=metrics-smoke-fixture-token
 docker create --name paas-control-plane --network paas-fixture-metrics --network-alias control-plane.paas.internal \
     -e PAAS_METRICS_DISCOVERY_TOKEN \
-    -v /var/run/docker.sock:/var/run/docker.sock:ro -v dashboard-publication:/etc/homelab-paas/grafana \
+    -v /var/run/docker.sock:/var/run/docker.sock:ro -v dashboard-publication:/var/lib/paas/platform/grafana/dashboards \
     -v /telemetry:/telemetry \
     --label homelab-paas.role=control-plane --label homelab-paas.cluster=fixture homelab-paas/paas:metrics-ci \
     node metrics-server.mjs >/dev/null
@@ -90,11 +90,11 @@ docker run -d --name victorialogs --network paas-fixture-metrics -v logs-data:/s
     victoriametrics/victoria-logs:v1.53.0 -storageDataPath=/storage >/dev/null
 # Only the published directory feeds provisioned dashboards.
 docker run --rm --entrypoint sh homelab-paas/metrics-grafana:ci -c \
-    'test ! -e /etc/homelab-paas && test ! -e /etc/grafana/dashboards &&
+    'test ! -e /etc/grafana/dashboards &&
      test -z "$(find /etc /usr/share/grafana /opt \( -name docker-overview.json -o -name paas-control-plane.json \) 2>/dev/null)"'
 # Empty persistent data must not hide the baked plugin.
 docker run -d --name grafana --network paas-fixture-metrics -v grafana-data:/var/lib/grafana \
-    -v dashboard-publication:/etc/homelab-paas/grafana:ro \
+    -v dashboard-publication:/etc/grafana/dashboards:ro \
     --label homelab-paas.cluster=fixture --label homelab-paas.service=metrics \
     --label homelab-paas.resource=grafana --label homelab-paas.revision=abcdef0123456789 \
     --label homelab-paas.spec=fixture --label homelab-paas.metrics.scrape=true \
@@ -123,9 +123,11 @@ await_gone() {
 await_grafana_contains() {
     expected=$1
     shift
-    await_contains "$expected" -H 'X-WEBAUTH-USER: metrics-smoke' "$@"
+    await_contains "$expected" -H 'X-WEBAUTH-USER: metrics-smoke' \
+        -H 'X-WEBAUTH-EMAIL: metrics-smoke@example.test' "$@"
 }
 await_grafana_contains '"login":"metrics-smoke"' http://localhost:3000/api/user
+await_grafana_contains '"email":"metrics-smoke@example.test"' http://localhost:3000/api/user
 [ "$(docker exec grafana curl --max-time 5 -sS -o /dev/null -w '%{http_code}' \
     http://localhost:3000/api/user)" = 401 ]
 await_grafana_contains 'VictoriaMetrics' http://localhost:3000/api/datasources
