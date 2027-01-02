@@ -130,7 +130,12 @@ try {
 		await run(["exec", ...flags, id, "pnpm", "test:integration", ...(mode === "integration" ? args : [])]);
 	}
 	if (mode !== "integration") {
-		await run(["exec", id, "pnpm", "test:e2e", ...args]);
+		const shard = args[0]?.match(/^--balanced-shard=(.*)$/)?.[1];
+		const command =
+			shard === undefined
+				? ["pnpm", "test:e2e", ...args]
+				: ["node", "services/paas/tests/shards.mts", shard, ...args.slice(1)];
+		await run(["exec", id, ...command]);
 	}
 } catch (error) {
 	failures.push(error);

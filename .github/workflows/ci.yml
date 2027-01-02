@@ -209,13 +209,13 @@ jobs:
                   overwrite: true
                   retention-days: 7
     e2e:
-        name: E2E test (${{ matrix.shard }}/14)
+        name: E2E test (${{ matrix.shard }}/8)
         runs-on: ubuntu-24.04
         needs: e2e-images
         strategy:
             fail-fast: false
             matrix:
-                shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+                shard: [1, 2, 3, 4, 5, 6, 7, 8]
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
             - uses: ./.github/actions/setup
@@ -229,7 +229,7 @@ jobs:
                   TEST_SERVICE_IMAGE: ${{ needs.e2e-images.outputs.workload }}
                   PAAS_TEST_IMAGE_ARCHIVE: ${{ runner.temp }}/e2e-images.tar.zst
                   SHARD: ${{ matrix.shard }}
-              run: pnpm test:containers e2e --fully-parallel --shard="$SHARD/14"
+              run: pnpm test:containers e2e --balanced-shard="$SHARD"
             - name: Retain E2E diagnostics
               if: always()
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

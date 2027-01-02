@@ -23,7 +23,7 @@ if [ "$1" = exec ] && [ "$4" = load ]; then exit "$LOAD_EXIT"; fi
 `,
 			{ mode: 0o700 },
 		);
-		const run = spawnSync(process.execPath, [runner, "e2e", "--fully-parallel", "--shard=3/14"], {
+		const run = spawnSync(process.execPath, [runner, "e2e", "--balanced-shard=3", "--list"], {
 			encoding: "utf8",
 			env: {
 				...process.env,
@@ -40,7 +40,7 @@ if [ "$1" = exec ] && [ "$4" = load ]; then exit "$LOAD_EXIT"; fi
 			`--mount type=bind,source=${archive},target=/test-images.tar.zst,readonly`,
 		);
 		const load = commands.findIndex((command) => command.endsWith("docker load --input /test-images.tar.zst"));
-		const tests = commands.findIndex((command) => command.endsWith("pnpm test:e2e --fully-parallel --shard=3/14"));
+		const tests = commands.findIndex((command) => command.endsWith("node services/paas/tests/shards.mts 3 --list"));
 		expect(load).toBeGreaterThanOrEqual(0);
 		expect(commands).not.toEqual(expect.arrayContaining([expect.stringMatching(/^(save|pull) /)]));
 		expect(commands).toEqual(expect.arrayContaining([expect.stringMatching(/^rm -fv /)]));
