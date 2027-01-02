@@ -18,6 +18,10 @@ const paas = process.env["PAAS_IMAGE"] ?? "homelab-paas/paas:ci";
 const workload = process.env["TEST_SERVICE_IMAGE"] ?? "homelab-paas/test-service:ci";
 const browser = process.env["PLAYWRIGHT_IMAGE"] ?? "homelab-paas/playwright:ci";
 const envoy = "envoyproxy/envoy:v1.37.0";
+const gateway = mode === "all" || (mode === "integration" && args.some((arg) => arg.includes("tailscale-gateway")));
+const needsImages = mode !== "integration" || gateway;
+const archive = needsImages ? process.env["PAAS_TEST_IMAGE_ARCHIVE"] : undefined;
+const mountedArchive = "/test-images.tar.zst";
 const execute = promisify(execFile);
 const abort = new AbortController();
 let cleaning = false;
@@ -43,9 +47,9 @@ const run = (args, quiet = false) =>
 	});
 
 // Stream exact existing image layers into the private Engine. No test/publication rebuild.
-const loadImages = (withBrowser) =>
+const loadImages = () =>
 	new Promise((resolve, reject) => {
-		const save = spawn("docker", ["save", paas, workload, ...(withBrowser ? [browser] : []), envoy], {
+		const save = spawn("docker", ["save", paas, workload, browser, envoy], {
 			cwd: root,
 			stdio: ["ignore", "pipe", "inherit"],
 			signal: abort.signal,
@@ -97,6 +101,7 @@ try {
 		`TEST_SERVICE_IMAGE=${workload}`,
 		"-e",
 		`PLAYWRIGHT_IMAGE=${browser}`,
+		...(archive ? ["--mount", `type=bind,source=${resolve(archive)},target=${mountedArchive},readonly`] : []),
 		image,
 		"dockerd",
 		"--host=unix:///var/run/docker.sock",
@@ -110,14 +115,15 @@ try {
 		60_000,
 		abort.signal,
 	);
-	const gateway = mode === "all" || (mode === "integration" && args.some((arg) => arg.includes("tailscale-gateway")));
-	if (mode !== "integration" || gateway) {
+	if (archive) {
+		await run(["exec", id, "docker", "load", "--input", mountedArchive]);
+	} else if (needsImages) {
 		try {
 			await run(["image", "inspect", envoy], true);
 		} catch {
 			await run(["pull", envoy]);
 		}
-		await loadImages(mode !== "integration" || gateway);
+		await loadImages();
 	}
 	if (mode !== "e2e") {
 		const flags = gateway ? ["-e", "PAAS_TEST_TAILSCALE_GATEWAY=1"] : [];
