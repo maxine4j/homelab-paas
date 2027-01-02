@@ -55,7 +55,7 @@ export PAAS_METRICS_DISCOVERY_TOKEN=metrics-smoke-fixture-token
 docker create --name paas-control-plane --network paas-fixture-metrics --network-alias control-plane.paas.internal \
     -e PAAS_METRICS_DISCOVERY_TOKEN \
     -v /var/run/docker.sock:/var/run/docker.sock:ro -v dashboard-publication:/var/lib/paas/platform/grafana/dashboards \
-    -v /telemetry:/telemetry \
+    -v /var/lib/paas/platform/telemetry:/var/lib/paas/platform/telemetry \
     --label homelab-paas.role=control-plane --label homelab-paas.cluster=fixture homelab-paas/paas:metrics-ci \
     node metrics-server.mjs >/dev/null
 docker cp /metrics-server.mjs paas-control-plane:/app/services/paas/metrics-server.mjs
@@ -148,14 +148,14 @@ if printf '%s' "$vm_config" | grep -Fq "$PAAS_METRICS_DISCOVERY_TOKEN"; then
     exit 1
 fi
 discovery stack
-docker cp /telemetry-server/ca.pem grafana:/tmp/telemetry-ca.pem
+docker cp /var/lib/paas/platform/telemetry/client/ca.pem grafana:/tmp/telemetry-ca.pem
 docker exec -u 0 grafana chmod 0644 /tmp/telemetry-ca.pem
 if request --cacert /tmp/telemetry-ca.pem https://control-plane.paas.internal:9091/_ping; then
     echo 'Telemetry listener accepted a client without a certificate' >&2
     exit 1
 fi
 docker run -d --name telegraf --network paas-fixture-metrics --memory 128m --cpus 0.1 \
-    -v /telemetry/client:/etc/telegraf/telemetry:ro -v telegraf-state:/var/lib/telegraf \
+    -v /var/lib/paas/platform/telemetry/client:/etc/telegraf/telemetry:ro -v telegraf-state:/var/lib/telegraf \
     homelab-paas/metrics-telegraf:ci >/dev/null
 await_contains '' http://telegraf:8080
 docker run -d --name paas-envoy --network unrelated --entrypoint sh \
