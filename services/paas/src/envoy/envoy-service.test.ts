@@ -268,7 +268,7 @@ test("keeps ordinary timeouts and supports workload and management WebSocket upg
 		},
 	});
 	expect(cluster("service-app.demo")).toMatchObject({
-		health_checks: [{ http_health_check: { path: "/ready" } }],
+		health_checks: [{ interval: "5s", no_traffic_interval: "5s", http_health_check: { path: "/ready" } }],
 		load_assignment: {
 			endpoints: [
 				{
