@@ -431,7 +431,14 @@ export class EnvoyService implements IEnvoyService {
 		const gatewayHealth = (port: number) => ({
 			name: "health",
 			domains: [`envoy-target:${port}`],
-			routes: [{ match: { path: "/_paas/tailscale-ready" }, direct_response: { status: 204 } }],
+			routes: [
+				{
+					match: { path: "/_paas/tailscale-ready" },
+					...(port === 18080
+						? { redirect: { https_redirect: true, port_redirect: 18443 } }
+						: { direct_response: { status: 204 } }),
+				},
+			],
 		});
 		return [
 			...(entries.length

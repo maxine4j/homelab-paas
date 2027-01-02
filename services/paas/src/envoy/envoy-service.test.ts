@@ -130,6 +130,11 @@ test("redirect listeners contain only their own hostnames and the gateway probe"
 	expect(domains(snapshot, `tailscale-http-${bridge}`)).toContain("paas.internal.example.test");
 	expect(domains(snapshot, `tailscale-http-${bridge}`)).toContain("auth.internal.example.test");
 	for (const name of ["http", `tailscale-http-${bridge}`]) {
+		expect(
+			hosts(snapshot, name)
+				.flatMap(({ routes }) => routes)
+				.every(({ redirect }) => redirect),
+		).toBe(true);
 		const redirects = hosts(snapshot, name).find(({ name }) => name === "redirect")!;
 		expect(redirects.routes).toEqual([{ match: { prefix: "/" }, redirect: { https_redirect: true } }]);
 		expect(manager(snapshot, name).http_filters.some(({ name }) => name === authFilter)).toBe(false);
