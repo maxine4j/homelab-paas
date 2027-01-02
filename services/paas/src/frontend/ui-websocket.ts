@@ -5,6 +5,7 @@ import { uiLiveClientSchema } from "@homelab-paas/shared-contracts";
 import { WebSocket, WebSocketServer } from "ws";
 
 import type { IAuthService } from "../ingress/auth/auth-service.ts";
+import { readSessionCookie } from "../ingress/auth/session-cookie.ts";
 import { createLogger } from "../util/logger.ts";
 import type { ISleep } from "../util/sleep.ts";
 import type { IUiLiveService } from "./ui-live-service.ts";
@@ -28,9 +29,9 @@ export class UiWebSocket {
 	constructor(
 		private readonly live: IUiLiveService,
 		private readonly origin: () => string,
-		private readonly sessions: { verifyAuthCookie: IAuthService["verifyAuthCookie"] } | undefined,
+		private readonly sessions: { verifyManagementSession: IAuthService["verifyManagementSession"] },
 		private readonly sleep: ISleep,
-		private readonly admission?: {
+		private readonly admission: {
 			allowed(request: IncomingMessage): boolean;
 			retain(request: IncomingMessage, terminate: () => void): () => void;
 		},
@@ -45,17 +46,12 @@ export class UiWebSocket {
 		await new Promise<void>((resolve) => this.sockets.close(() => resolve()));
 	}
 	private authorized(request: IncomingMessage): boolean {
-		if (this.admission && !this.admission.allowed(request)) return false;
-		if (!this.sessions) return true;
-		const cookies = (request.headers.cookie ?? "")
-			.split(";")
-			.map((part) => part.trim())
-			.filter((part) => part.startsWith("__Secure-paas_session="));
-		if (cookies.length !== 1) return false;
+		if (!this.admission.allowed(request)) return false;
 		try {
-			return Boolean(
-				this.sessions.verifyAuthCookie(decodeURIComponent(cookies[0]!.slice("__Secure-paas_session=".length))),
+			const session = this.sessions.verifyManagementSession(
+				readSessionCookie(request.headers.cookie, "management"),
 			);
+			return session?.audience === "management" && session.user.role === "admin";
 		} catch {
 			return false;
 		}
@@ -68,7 +64,7 @@ export class UiWebSocket {
 			for (const cancel of subscriptions.values()) cancel();
 			subscriptions.clear();
 		};
-		const release = this.admission?.retain(request, () => {
+		const release = this.admission.retain(request, () => {
 			cleanup();
 			ws.terminate();
 		});
@@ -77,7 +73,7 @@ export class UiWebSocket {
 			ws.close(code, reason);
 		};
 		ws.on("close", cleanup);
-		if (release) ws.on("close", release);
+		ws.on("close", release);
 		ws.on("error", (err) => {
 			this.log.error({ err }, "Management WebSocket failed");
 			cleanup();

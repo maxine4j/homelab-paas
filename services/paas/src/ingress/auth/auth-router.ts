@@ -1,254 +1,327 @@
-import type { IngressNetwork } from "@homelab-paas/shared-contracts";
-import Router from "@koa/router";
+import type { IncomingMessage } from "node:http";
+import { isIP } from "node:net";
 
-import type { IPaasConfig } from "../../config/paas-config.ts";
+import {
+	maxPasskeyDestinationLength,
+	type UiAccount,
+	type UiAuthStatus,
+	type UiPasskeyLoginResult,
+} from "@homelab-paas/shared-contracts";
+import { bodyParser } from "@koa/bodyparser";
+import Router, { type RouterContext } from "@koa/router";
+import type { Context } from "koa";
+import { z } from "zod";
+
 import type { Frontend } from "../../frontend/frontend-service.ts";
-import { routeBindingHeader, workloadHostId } from "../../reconciler/networking/route-binding.ts";
 import { logger } from "../../util/logger.ts";
-import type { AuthorizationLogFields } from "../../util/types.ts";
-import type { PlatformIngress } from "../types.ts";
 import type { IAuthService } from "./auth-service.ts";
-import { AuthenticationError } from "./auth-service.ts";
-import type { IPasskeyAuthentication } from "./passkey-authentication.ts";
-import { createPasskeyLoginRouter, passkeyAttemptCookie } from "./passkey-login-router.ts";
+import type { IAuthStore } from "./auth-store.ts";
+import { PasskeyAuthenticationError, type IPasskeyAuthentication } from "./passkey-authentication.ts";
+import { PasskeyRegistrationError, type IPasskeyRegistration } from "./passkey-registration.ts";
+import { parsePasskeyRegistration } from "./passkey-webauthn.ts";
+import {
+	attemptCookie,
+	passkeyAttemptCookie,
+	readOpaqueCookie,
+	readSessionCookie,
+	sessionCookie,
+	setupAttemptCookie,
+} from "./session-cookie.ts";
+import { passkeyClientAddressHeader, type AuthScope, type IssuedAuthSession } from "./types.ts";
 
-const sessionCookie = "__Secure-paas_session";
-const stateCookie = "__Host-paas_oauth";
+const loginErrorStatus = { attempt: 400, capacity: 429, rateLimit: 429, verification: 400 } as const;
+const registrationErrorStatus = {
+	session: 403,
+	attempt: 400,
+	capacity: 429,
+	verification: 400,
+	duplicate: 409,
+	code: 400,
+	rateLimit: 429,
+	closed: 409,
+} as const;
+const empty = z.strictObject({});
+const loginOptions = z.strictObject({ redirectUri: z.string().max(maxPasskeyDestinationLength).optional() });
+const setupOptions = z.strictObject({
+	code: z.string().trim().max(128),
+	username: z
+		.string()
+		.trim()
+		.regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/i),
+	email: z.string().trim().max(254).pipe(z.email()),
+});
 
 interface AuthRouterDependencies {
-	frontend?: Frontend;
-	passkeys?: IPasskeyAuthentication;
-	platform?: () => PlatformIngress;
-	validTarget?: (value: unknown) => string | undefined;
+	baseDomain: string;
+	scope: (request: IncomingMessage) => AuthScope | undefined;
+	validWorkloadReturn: (value: unknown, audience: "internal" | "public") => string | undefined;
+	sessions: IAuthService;
+	store: {
+		getSetupStatus: IAuthStore["getSetupStatus"];
+		listPasskeys: IAuthStore["listPasskeys"];
+		removePasskey: IAuthStore["removePasskey"];
+	};
+	login: IPasskeyAuthentication;
+	registration: IPasskeyRegistration;
+	frontend: Frontend;
+	now: () => number;
 }
 
-const createRouter = (
-	auth: IAuthService | undefined,
-	config: IPaasConfig,
-	dependencies?: AuthRouterDependencies,
-	checks?: { network: IngressNetwork; authorize: IAuthService["authorize"]; platform?: () => PlatformIngress },
-): Router => {
-	const routing = () => {
-		const selected = (checks?.platform ?? dependencies?.platform)?.();
-		if (selected)
-			return {
-				authAuthority: selected.auth?.authority ?? "",
-				managementAuthority: selected.management?.authority,
-				managementNetwork: selected.management?.network,
-			};
-		const { baseDomain, httpsPort } = config.getIngressConfig();
-		const authority = (host: string) => `${host}${httpsPort === 443 ? "" : `:${httpsPort}`}`;
-		return {
-			authAuthority: authority(`auth.${baseDomain}`),
-			managementAuthority: authority(baseDomain),
-			managementNetwork: "internet",
-		};
-	};
-	const routeIdentity = (host: string, network: IngressNetwork = "internet"): string | undefined => {
-		const { baseDomain, httpsPort, httpPort } = config.getIngressConfig();
-		const port = network === "tailscale" ? 443 : (httpsPort ?? httpPort);
-		const identity = workloadHostId(host, baseDomain, port, network === "tailscale" || httpsPort ? 443 : 80);
-		return identity && Object.hasOwn(config.getServices(), identity.split(".").at(-1)!) ? identity : undefined;
-	};
-	const cookieParts = (header: string) =>
-		header
-			.split(";")
-			.map((part) => part.trim())
-			.filter(Boolean);
-	const cookie = (header: string, name: string) => {
-		const matches = cookieParts(header).filter((part) => part.split("=").at(0)?.trim() === name);
-		return matches.length === 1 ? matches.at(0)?.split("=").slice(1).join("=") : undefined;
-	};
-	if (checks)
-		return new Router().all(/^\/auth\/check(?:\/.*)?$/, async (ctx) => {
-			const { authAuthority, managementAuthority, managementNetwork } = routing();
+class AuthRequestError extends Error {
+	constructor(
+		readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 415,
+		message = "Invalid authentication request.",
+	) {
+		super(message);
+	}
+}
 
-			ctx.set("Cache-Control", "no-store");
-			const serviceId = routeIdentity(ctx.get("host"), checks.network);
-			const management = checks.network === managementNetwork && ctx.get("host") === managementAuthority;
-			const fields: AuthorizationLogFields = { authReason: "unknown-host" };
-			ctx.state["authorization"] = fields;
-			if (!serviceId && !management) {
-				ctx.status = 403;
-				return;
-			}
-			fields.targetHost = ctx.get("host");
-			fields.targetId = serviceId ?? "management";
-			if (serviceId) fields.serviceId = serviceId.split(".").at(-1);
-			try {
-				const token = cookie(ctx.get("cookie"), sessionCookie);
-				const decision = management
-					? auth?.verifyAuthCookie(token)
-						? "allowed"
-						: "login"
-					: await checks.authorize(serviceId!, token, ctx.get(routeBindingHeader));
-				if (decision === "missing") {
-					fields.authReason = "endpoint-missing";
-					ctx.status = 403;
-					return;
-				}
-				if (decision === "login") {
-					fields.authReason = "login-required";
-					const path = ctx.originalUrl.slice("/auth/check".length);
-					if (!auth || !authAuthority || !path.startsWith("/") || path.startsWith("//")) {
-						fields.authReason = "invalid-path";
-						ctx.status = 403;
-						return;
-					}
-					ctx.redirect(
-						`https://${authAuthority}/auth/login?redirect_uri=${encodeURIComponent(`https://${ctx.get("host")}${path}`)}`,
-					);
-					return;
-				}
-				ctx.set(
-					"cookie",
-					management
-						? ctx.get("cookie")
-						: cookieParts(ctx.get("cookie"))
-								.filter(
-									(part) =>
-										![sessionCookie, stateCookie, passkeyAttemptCookie].includes(
-											part.split("=").at(0)?.trim() ?? "",
-										),
-								)
-								.join("; "),
-				);
-				if (typeof decision === "object") {
-					ctx.set("X-WEBAUTH-USER", decision.userId);
-					if (decision.email) ctx.set("X-WEBAUTH-EMAIL", decision.email);
-					if (decision.name)
-						ctx.set("X-WEBAUTH-FULLNAME", Buffer.from(decision.name, "utf8").toString("latin1"));
-				}
-				fields.authReason = "allowed";
-				// A byte body preserves raw UTF-8 header bytes when Node serializes the response.
-				ctx.body = Buffer.alloc(0);
-				ctx.status = 200;
-			} catch (err) {
-				fields.authReason = "authorization-error";
-				logger.error({ err }, "Authorization check failed");
-				ctx.status = 503;
-			}
-		});
-	if (!auth) throw new Error("Sign-in requires authentication");
-	const validTarget =
-		dependencies?.validTarget
-		?? ((value: unknown): string | undefined => {
-			const { authAuthority, managementAuthority } = routing();
+const parseJson = bodyParser({
+	enableTypes: ["json"],
+	jsonLimit: "64kb",
+	onError(error) {
+		throw new AuthRequestError("status" in error && error.status === 413 ? 413 : 400);
+	},
+});
 
-			if (typeof value !== "string") return undefined;
-			try {
-				const url = new URL(value);
-				return url.protocol === "https:"
-					&& !url.username
-					&& !url.password
-					&& url.host !== authAuthority
-					&& (routeIdentity(url.host) !== undefined
-						|| routeIdentity(url.host, "tailscale") !== undefined
-						|| url.host === managementAuthority)
-					? url.href
-					: undefined;
-			} catch {
-				return undefined;
-			}
-		});
-	const sessionHeader = (session: string) =>
-		`${sessionCookie}=${session}; Domain=${config.getIngressConfig().baseDomain}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${config.getAuthConfig()!.session.ttlSeconds}`;
-	const passkeyLogin = createPasskeyLoginRouter(
-		dependencies?.passkeys,
-		() => routing().authAuthority,
-		validTarget,
-		sessionHeader,
-	);
-	return new Router()
-		.use(passkeyLogin.routes())
-		.get(/^\/auth\/login$/, async (ctx) => {
-			ctx.set("Cache-Control", "no-store");
-			ctx.set("Referrer-Policy", "no-referrer");
-			ctx.set("Content-Security-Policy", "frame-ancestors 'none'");
-			if (ctx.get("host") !== routing().authAuthority) {
-				ctx.status = 404;
-				return;
-			}
-			const target = validTarget(ctx.query["redirect_uri"]);
-			if (!target) {
-				ctx.status = 400;
-				return;
-			}
-			try {
-				const page = await dependencies?.frontend?.resolve("/login.html");
-				if (page?.kind !== "file" || page.path !== "login.html") {
-					ctx.status = 503;
-					return;
-				}
-				ctx.type = "html";
-				const githubLoginUrl = `/oauth/github/login?redirect_uri=${encodeURIComponent(target)}`;
-				ctx.body = Buffer.from(page.content)
-					.toString("utf8")
-					.replace('href="__PAAS_GITHUB_LOGIN_URL__"', `href="${githubLoginUrl}"`);
-			} catch (err) {
-				logger.error({ err }, "Login page is unavailable");
-				ctx.status = 503;
-			}
-		})
-		.get("/oauth/github/login", (ctx) => {
-			const { authAuthority } = routing();
-
-			ctx.set("Cache-Control", "no-store");
-			if (ctx.get("host") !== authAuthority) {
-				ctx.status = 404;
-				return;
-			}
-			const target = validTarget(ctx.query["redirect_uri"]);
-			if (!target) {
-				ctx.status = 400;
-				return;
-			}
-			const login = auth.beginLogin(target);
-			ctx.set("Set-Cookie", `${stateCookie}=${login.nonce}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`);
-			ctx.set("Referrer-Policy", "no-referrer");
-			ctx.redirect(login.url);
-		})
-		.get("/auth/callback", async (ctx) => {
-			const { authAuthority } = routing();
-
-			ctx.set("Cache-Control", "no-store");
-			ctx.set("Referrer-Policy", "no-referrer");
-			if (ctx.get("host") !== authAuthority) {
-				ctx.status = 404;
-				return;
-			}
-			ctx.set("Set-Cookie", `${stateCookie}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
-			const { code, state } = ctx.query;
-			if (typeof code !== "string" || typeof state !== "string" || !code || !state) {
-				ctx.status = 400;
-				return;
-			}
-			try {
-				const result = await auth.completeLogin(code, state, cookie(ctx.get("cookie"), stateCookie));
-				const target = validTarget(result.redirectUri);
-				if (!target) {
-					ctx.status = 400;
-					return;
-				}
-				ctx.append("Set-Cookie", sessionHeader(result.session));
-				ctx.redirect(target);
-			} catch (error) {
-				logger.error({ err: error }, "OAuth callback failed");
-				ctx.status = error instanceof AuthenticationError ? 403 : 503;
-			}
-		});
+const jsonBody = async (ctx: Context): Promise<unknown> => {
+	if (ctx.request.type !== "application/json") throw new AuthRequestError(415, "Authentication requires JSON.");
+	await parseJson(ctx, async () => {});
+	if (!ctx.request.rawBody) throw new AuthRequestError(400);
+	return ctx.request.body;
 };
 
-export const createAuthRouter = (
-	auth: IAuthService,
-	config: IPaasConfig,
-	dependencies?: AuthRouterDependencies,
-): Router => createRouter(auth, config, dependencies);
+export const validManagementReturn = (value: unknown, origin: string): string | undefined => {
+	if (value === undefined) return "/";
+	if (
+		typeof value !== "string"
+		|| value.length > maxPasskeyDestinationLength
+		|| /\s/u.test(value)
+		|| value.includes("\\")
+	) {
+		return undefined;
+	}
+	try {
+		const url = new URL(value, origin);
+		if (url.origin !== origin || url.username || url.password) return undefined;
+		const path = decodeURIComponent(url.pathname);
+		if (path.startsWith("//") || /^\/(auth|api)(?:\/|$)/i.test(path) || path.includes("\\")) return undefined;
+		return `${url.pathname}${url.search}${url.hash}`;
+	} catch {
+		return undefined;
+	}
+};
 
-export const createAuthorizationRouter = (
-	config: IPaasConfig,
-	authorize: IAuthService["authorize"],
-	network: IngressNetwork,
-	auth?: IAuthService,
-	platform?: () => PlatformIngress,
-): Router => createRouter(auth, config, undefined, { network, authorize, platform });
+export const createAuthRouter = (deps: AuthRouterDependencies): Router => {
+	const router = new Router({ strict: true, sensitive: true });
+	const route =
+		(handler: (ctx: RouterContext, scope: AuthScope) => Promise<void> | void, managementOnly = false) =>
+		async (ctx: RouterContext): Promise<void> => {
+			ctx.set("Cache-Control", "no-store");
+			const scope = deps.scope(ctx.req);
+			if (!scope || (managementOnly && scope.audience !== "management")) {
+				ctx.status = 404;
+				return;
+			}
+			try {
+				if (ctx.method !== "GET" && ctx.method !== "HEAD" && ctx.get("origin") !== scope.origin) {
+					throw new AuthRequestError(403, "Authentication requires a same-origin request.");
+				}
+				await handler(ctx, scope);
+			} catch (error) {
+				if (error instanceof AuthRequestError) {
+					ctx.status = error.status;
+					ctx.body = { message: error.message };
+				} else if (error instanceof PasskeyAuthenticationError) {
+					ctx.status = loginErrorStatus[error.code];
+					ctx.body = { message: error.message };
+				} else if (error instanceof PasskeyRegistrationError) {
+					ctx.status = registrationErrorStatus[error.code];
+					ctx.body = { message: error.message };
+				} else {
+					logger.error({ err: error }, "Authentication request failed");
+					ctx.status = 503;
+					ctx.body = { message: "Authentication is unavailable. Try again shortly." };
+				}
+			}
+		};
+	const validReturn = (value: unknown, scope: AuthScope): string | undefined =>
+		scope.audience === "management"
+			? validManagementReturn(value, scope.origin)
+			: deps.validWorkloadReturn(value, scope.audience);
+	const stillAdmitted = (ctx: Context, scope: AuthScope): boolean => {
+		const current = deps.scope(ctx.req);
+		return current?.audience === scope.audience && current.origin === scope.origin;
+	};
+	const managementSession = (ctx: Context) =>
+		deps.sessions.verifyManagementSession(readSessionCookie(ctx.headers.cookie, "management"));
+	const sendSession = (ctx: Context, session: IssuedAuthSession) => {
+		const maxAge = Math.max(0, Math.floor((session.expiresAt - deps.now()) / 1000));
+		ctx.append("Set-Cookie", sessionCookie(session.audience, deps.baseDomain, session.token, maxAge));
+	};
+
+	router.get(
+		"/auth/status",
+		route((ctx, scope) => {
+			let status: UiAuthStatus = { state: "sign-in" };
+			if (scope.audience === "management") {
+				if (deps.store.getSetupStatus() === "incomplete") status = { state: "setup" };
+				else {
+					const session = managementSession(ctx);
+					if (session) status = { state: "authenticated", user: session.user };
+				}
+			}
+			ctx.body = status;
+		}),
+	);
+	router.get(
+		"/auth/login",
+		route(async (ctx, scope) => {
+			ctx.set("Referrer-Policy", "no-referrer");
+			ctx.set("Content-Security-Policy", "frame-ancestors 'none'");
+			const destination = validReturn(ctx.query["redirect_uri"], scope);
+			if (!destination) throw new AuthRequestError(400, "Invalid sign-in destination.");
+			if (scope.audience === "management" && managementSession(ctx)) {
+				ctx.redirect(destination);
+				return;
+			}
+			const page = await deps.frontend.resolve("/login.html");
+			if (page.kind !== "file" || page.path !== "login.html") throw new Error("Sign-in page is unavailable.");
+			ctx.type = "html";
+			ctx.body = Buffer.from(page.content);
+		}),
+	);
+	router.post(
+		"/auth/passkey/options",
+		route(async (ctx, scope) => {
+			const request = loginOptions.safeParse(await jsonBody(ctx));
+			const destination = request.success && validReturn(request.data.redirectUri, scope);
+			if (!destination) throw new AuthRequestError(400, "Invalid sign-in destination.");
+			if (scope.audience === "management" && deps.store.getSetupStatus() === "incomplete") {
+				throw new AuthRequestError(409, "Complete setup before signing in.");
+			}
+			const address = ctx.get(passkeyClientAddressHeader);
+			if (!isIP(address)) throw new AuthRequestError(403);
+			const attempt = await deps.login.begin(
+				scope,
+				destination,
+				address,
+				readOpaqueCookie(ctx.headers.cookie, passkeyAttemptCookie),
+			);
+			if (!stillAdmitted(ctx, scope)) throw new AuthRequestError(404);
+			ctx.set("Set-Cookie", attemptCookie(passkeyAttemptCookie, attempt.nonce));
+			ctx.body = attempt.options;
+		}),
+	);
+	router.post(
+		"/auth/passkey/verify",
+		route(async (ctx, scope) => {
+			const body = await jsonBody(ctx);
+			const result = await deps.login.finish(
+				scope,
+				readOpaqueCookie(ctx.headers.cookie, passkeyAttemptCookie),
+				body,
+				(destination) => stillAdmitted(ctx, scope) && validReturn(destination, scope) === destination,
+			);
+			sendSession(ctx, result.session);
+			ctx.body = { redirectUri: result.redirectUri } satisfies UiPasskeyLoginResult;
+		}),
+	);
+	router.post(
+		"/auth/logout",
+		route(async (ctx, scope) => {
+			if (!empty.safeParse(await jsonBody(ctx)).success) throw new AuthRequestError(400);
+			if (!stillAdmitted(ctx, scope)) throw new AuthRequestError(404);
+			deps.sessions.logout(readSessionCookie(ctx.headers.cookie, scope.audience), scope.audience);
+			ctx.set("Set-Cookie", sessionCookie(scope.audience, deps.baseDomain));
+			ctx.status = 204;
+		}),
+	);
+
+	router.post(
+		"/auth/setup/options",
+		route(async (ctx, scope) => {
+			const request = setupOptions.safeParse(await jsonBody(ctx));
+			if (!request.success)
+				throw new AuthRequestError(400, "Enter a setup code, username and valid email address.");
+			const attempt = await deps.registration.beginSetup(
+				scope.origin,
+				request.data,
+				readOpaqueCookie(ctx.headers.cookie, setupAttemptCookie),
+			);
+			if (!stillAdmitted(ctx, scope)) throw new AuthRequestError(404);
+			ctx.set("Set-Cookie", attemptCookie(setupAttemptCookie, attempt.nonce));
+			ctx.body = attempt.options;
+		}, true),
+	);
+	router.post(
+		"/auth/setup/verify",
+		route(async (ctx, scope) => {
+			const registration = parsePasskeyRegistration(await jsonBody(ctx));
+			if (!registration) throw new AuthRequestError(400);
+			const session = await deps.registration.finishSetup(
+				scope.origin,
+				readOpaqueCookie(ctx.headers.cookie, setupAttemptCookie),
+				registration,
+				() => stillAdmitted(ctx, scope),
+			);
+			sendSession(ctx, session);
+			ctx.status = 204;
+		}, true),
+	);
+
+	const account = (
+		handler: (
+			ctx: RouterContext,
+			scope: AuthScope,
+			session: NonNullable<ReturnType<typeof managementSession>>,
+		) => void | Promise<void>,
+	) =>
+		route((ctx, scope) => {
+			const session = managementSession(ctx);
+			if (!session) throw new AuthRequestError(401, "Sign in to manage your account.");
+			return handler(ctx, scope, session);
+		}, true);
+	router.get(
+		"/api/ui/account",
+		account((ctx, _scope, session) => {
+			ctx.body = { user: session.user, passkeys: deps.store.listPasskeys(session.user.id) } satisfies UiAccount;
+		}),
+	);
+	router.post(
+		"/api/ui/account/passkeys/options",
+		account(async (ctx, scope, session) => {
+			if (!empty.safeParse(await jsonBody(ctx)).success) throw new AuthRequestError(400);
+			if (!stillAdmitted(ctx, scope) || managementSession(ctx)?.id !== session.id)
+				throw new AuthRequestError(401);
+			ctx.body = await deps.registration.beginAccount(scope.origin, session);
+		}),
+	);
+	router.post(
+		"/api/ui/account/passkeys/verify",
+		account(async (ctx, scope, session) => {
+			const registration = parsePasskeyRegistration(await jsonBody(ctx));
+			if (!registration) throw new AuthRequestError(400);
+			await deps.registration.finishAccount(
+				scope.origin,
+				session,
+				registration,
+				() => stillAdmitted(ctx, scope) && managementSession(ctx)?.id === session.id,
+			);
+			ctx.status = 204;
+		}),
+	);
+	router.delete(
+		"/api/ui/account/passkeys/:id",
+		account((ctx, _scope, session) => {
+			const id = z.base64url().min(1).max(4096).safeParse(ctx.params["id"]);
+			if (!id.success) throw new AuthRequestError(404);
+			const result = deps.store.removePasskey(session.user.id, id.data);
+			if (result === "last") throw new AuthRequestError(409, "Keep at least one passkey on your account.");
+			if (result === "missing") throw new AuthRequestError(404, "Passkey not found.");
+			ctx.status = 204;
+		}),
+	);
+
+	return router;
+};

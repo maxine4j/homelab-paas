@@ -36,6 +36,8 @@ export class FrontendService implements Frontend {
 		if (
 			path.startsWith("/assets/")
 			|| path === "/assets"
+			|| path.startsWith("/auth-assets/")
+			|| path === "/auth-assets"
 			|| file.startsWith("pwa/")
 			|| file === "pwa"
 			|| path === "/favicon.ico"

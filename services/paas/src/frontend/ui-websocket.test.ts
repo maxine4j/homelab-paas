@@ -4,10 +4,24 @@ import { createServer } from "node:http";
 import { expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
 
+import type { AuthSession } from "../ingress/auth/types.ts";
 import { PlatformAdmission } from "../ingress/platform-admission.ts";
 import type { PlatformAuthority } from "../ingress/types.ts";
 import { sleep } from "../util/sleep.ts";
 import { UiWebSocket } from "./ui-websocket.ts";
+
+const token = "a".repeat(43);
+const cookies = `__Host-paas_management=${token}`;
+const validSession = {
+	id: "test-session",
+	user: { id: "test-user", username: "alice", email: "alice@example.test", role: "admin" },
+	audience: "management",
+	expiresAt: 1000,
+} satisfies AuthSession;
+const allow = { allowed: () => true, retain: () => () => {} };
+const sessions = {
+	verifyManagementSession: (value: string | undefined) => (value === token ? validSession : undefined),
+};
 
 test("cancels live subscriptions synchronously when ingress admission is revoked", async () => {
 	const management: PlatformAuthority = {
@@ -27,7 +41,7 @@ test("cancels live subscriptions synchronously when ingress admission is revoked
 			},
 		},
 		() => management.origin,
-		undefined,
+		sessions,
 		sleep,
 		{
 			allowed: (request) => ingress.match("tailscale", request.headers.host) === management,
@@ -40,7 +54,7 @@ test("cancels live subscriptions synchronously when ingress admission is revoked
 	const address = server.address();
 	if (!address || typeof address === "string") throw new Error("Missing test server address");
 	const url = `ws://127.0.0.1:${address.port}/api/ui/live`;
-	const headers = { host: management.authority, origin: management.origin };
+	const headers = { host: management.authority, origin: management.origin, cookie: cookies };
 	const socket = new WebSocket(url, { headers });
 	try {
 		await once(socket, "open");
@@ -78,12 +92,12 @@ test("upgrade protects origin/session, pushes initial subscriptions, closes malf
 	);
 	const adapter = new UiWebSocket(
 		{ subscribe },
-		() => "http://management.test",
+		() => "https://paas.internal.example.test",
 		{
-			verifyAuthCookie: (token) =>
-				authenticated && token === "valid" ? { userId: "1", username: "Alice" } : undefined,
+			verifyManagementSession: (value) => (authenticated ? sessions.verifyManagementSession(value) : undefined),
 		},
 		pause,
+		allow,
 	);
 	adapter.attach(server);
 	server.listen(0, "127.0.0.1");
@@ -94,15 +108,15 @@ test("upgrade protects origin/session, pushes initial subscriptions, closes malf
 	const sockets: WebSocket[] = [];
 	try {
 		for (const headers of [
-			{ origin: "http://evil.test", cookie: "__Secure-paas_session=valid" },
-			{ origin: "http://management.test", cookie: "__Secure-paas_session=valid; __Secure-paas_session=valid" },
+			{ origin: "http://evil.test", cookie: cookies },
+			{ origin: "https://paas.internal.example.test", cookie: `${cookies}; ${cookies}` },
 		]) {
 			const socket = new WebSocket(url, { headers });
 			sockets.push(socket);
 			await expect(once(socket, "open")).rejects.toThrow("403");
 		}
 		const socket = new WebSocket(url, {
-			headers: { origin: "http://management.test", cookie: "__Secure-paas_session=valid" },
+			headers: { origin: "https://paas.internal.example.test", cookie: cookies },
 		});
 		sockets.push(socket);
 		await once(socket, "open");
@@ -116,7 +130,7 @@ test("upgrade protects origin/session, pushes initial subscriptions, closes malf
 		expect(stopped).toHaveBeenCalledTimes(1);
 		authenticated = true;
 		const malformed = new WebSocket(url, {
-			headers: { origin: "http://management.test", cookie: "__Secure-paas_session=valid" },
+			headers: { origin: "https://paas.internal.example.test", cookie: cookies },
 		});
 		sockets.push(malformed);
 		await once(malformed, "open");
@@ -128,11 +142,6 @@ test("upgrade protects origin/session, pushes initial subscriptions, closes malf
 		await adapter.close();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 	}
-});
-
-test("adapter permits unauthenticated local management with the same origin guard", async () => {
-	const adapter = new UiWebSocket({ subscribe: () => () => {} }, () => "http://local.test", undefined, sleep);
-	await adapter.close();
 });
 
 test("large diagnostic histories are delivered while oversized input/output and excessive subscriptions close", async () => {
@@ -165,9 +174,10 @@ test("large diagnostic histories are delivered while oversized input/output and 
 				return () => {};
 			},
 		},
-		() => "http://local.test",
-		undefined,
+		() => "https://paas.internal.example.test",
+		sessions,
 		sleep,
+		allow,
 	);
 	adapter.attach(server);
 	server.listen(0, "127.0.0.1");
@@ -175,7 +185,10 @@ test("large diagnostic histories are delivered while oversized input/output and 
 	const address = server.address();
 	if (!address || typeof address === "string") throw new Error("Missing address");
 	const connect = async () => {
-		const socket = new WebSocket(`ws://127.0.0.1:${address.port}/api/ui/live`, { origin: "http://local.test" });
+		const socket = new WebSocket(`ws://127.0.0.1:${address.port}/api/ui/live`, {
+			origin: "https://paas.internal.example.test",
+			headers: { cookie: cookies },
+		});
 		await once(socket, "open");
 		return socket;
 	};

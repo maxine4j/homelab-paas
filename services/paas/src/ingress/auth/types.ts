@@ -1,61 +1,12 @@
-export interface AuthedUserDetails {
-	userId: string;
-	email?: string;
-	name?: string;
-}
-export type AuthorizationDecision = "allowed" | "login" | "missing" | AuthedUserDetails;
-export interface SessionConfig {
-	issuer: string;
-	audience: string;
-	signingKey: string;
-	ttlSeconds: number;
-}
-export type SessionProvider = "github" | "passkey";
-export interface SessionClaims extends AuthedUserDetails {
-	provider?: SessionProvider;
-	sessionId?: string;
-}
-export interface TokenClaims extends Partial<SessionClaims> {
-	nonce?: string;
-	redirectUri?: string;
-	authRevision?: string;
-}
-export interface EnrollmentSession {
-	userId: string;
-	sessionId: string;
-}
-export interface ManagementSession {
-	userId: string;
-	sessionId?: string;
-	canEnrollPasskeys: boolean;
-}
-export interface Login {
-	url: string;
-	state: string;
-	nonce: string;
-}
-export interface LoginResult {
-	session: string;
-	redirectUri: string;
-}
+import type { UiAuthUser } from "@homelab-paas/shared-contracts";
+
+export type AuthorizationDecision = "allowed" | "login" | "missing" | UiAuthUser;
 
 export interface VerifiedPasskeyRegistration {
 	id: string;
 	publicKey: Uint8Array<ArrayBuffer>;
 	counter: number;
 	transports?: readonly string[];
-}
-
-export interface NewPasskeyCredential extends VerifiedPasskeyRegistration {
-	githubUsername: string;
-}
-
-export interface PasskeyCredential extends NewPasskeyCredential {
-	userHandle: Uint8Array<ArrayBuffer>;
-}
-
-export interface PasskeyDisplayMetadata {
-	transports: string[];
 }
 
 export interface PasskeyRegistrationSettings {
@@ -108,12 +59,6 @@ export interface PasskeyAuthenticationOptions {
 	challenge: string;
 }
 
-export interface PasskeyAuthenticationAttempt {
-	challenge: string;
-	redirectUri: string;
-	authRevision?: string;
-}
-
 export interface PasskeyAuthenticationLogin {
 	options: PasskeyAuthenticationOptions;
 	nonce: string;
@@ -134,11 +79,44 @@ export interface PasskeyAssertion {
 export interface PasskeyAuthenticationVerification extends PasskeyAuthenticationSettings {
 	challenge: string;
 	assertion: PasskeyAssertion;
-	credential: PasskeyCredential;
+	credential: VerifiedPasskeyRegistration;
 }
-import type { UiAuthUser } from "@homelab-paas/shared-contracts";
 
 export type AuthAudience = "management" | "internal" | "public";
+
+export interface AuthScope {
+	audience: AuthAudience;
+	origin: string;
+}
+
+export interface PasskeyLoginAttempt extends AuthScope {
+	challenge: string;
+	redirectUri: string;
+}
+
+export interface VerifiedPasskeyLogin {
+	session: IssuedAuthSession;
+	redirectUri: string;
+}
+
+export interface SetupAttempt {
+	origin: string;
+	challenge: string;
+	generation: string;
+	username: string;
+	email: string;
+	userHandle: Uint8Array<ArrayBuffer>;
+}
+
+export interface SetupRegistrationOptions {
+	options: PasskeyRegistrationOptions;
+	nonce: string;
+}
+
+export interface AccountPasskeyAttempt {
+	origin: string;
+	sessionId: string;
+}
 
 export interface AuthSession {
 	id: string;

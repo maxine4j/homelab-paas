@@ -4,11 +4,9 @@ import { decodeDescriptorYaml, parseConfig } from "../config/paas-config.ts";
 import { DockerClient } from "../docker/docker-client.ts";
 import { EnvoyClient } from "../envoy/envoy-client.ts";
 import { GitClient } from "../git/git-client.ts";
-import { GitHubOauth2Provider } from "../ingress/auth/oauth-provider/github.ts";
 import { EnvironmentResolver } from "../reconciler/environment-resolver.ts";
 import { EndpointsStore } from "../reconciler/networking/endpoints-store.ts";
 import { ReconciliationStore } from "../reconciler/reconciliation-store.ts";
-import { testConfig } from "../util/test/config.ts";
 import { DomainError } from "./error.ts";
 import { TestPaasConfig as PaasConfig } from "./test/config.ts";
 import { parseYaml } from "./yaml.ts";
@@ -22,15 +20,6 @@ const envoy = new EnvoyClient(
 	{ createDiscoveryFile: fail, writeDiscoveryFile: fail, readConfigDump: fail },
 	async () => {},
 	{ attempts: 1, intervalMs: 0 },
-);
-const github = new GitHubOauth2Provider(
-	testConfig({
-		auth: {
-			...testConfig().getAuthConfig()!,
-			github: { ...testConfig().getAuthConfig()!.github, ...{ clientId: "id", clientSecret: "secret" } },
-		},
-	}),
-	fail,
 );
 
 test.each([
@@ -62,8 +51,6 @@ test.each([
 			).set("demo", undefined),
 	],
 	["environment", () => new EnvironmentResolver("/env", fail).resolve("demo", [{ name: "TOKEN", secret: true }])],
-	["GitHub token", () => github.fetchAccessToken("code", "https://example.com/callback")],
-	["GitHub profile", () => github.fetchUserDetails("token")],
 ] as const)("%s retains the original infrastructure cause", async (_name, run) => {
 	await expect(run()).rejects.toMatchObject({ cause });
 });
@@ -118,21 +105,4 @@ test("Envoy polling exhaustion retains the last connection failure", async () =>
 		{ attempts: 2, intervalMs: 0 },
 	);
 	await expect(client.apply({ clusters: [], listeners: [] })).rejects.toMatchObject({ cause: { cause } });
-});
-
-test.each(["token", "profile"])("GitHub %s failures retain HTTP response diagnostics", async (operation) => {
-	const provider = new GitHubOauth2Provider(
-		testConfig({
-			auth: {
-				...testConfig().getAuthConfig()!,
-				github: { ...testConfig().getAuthConfig()!.github, ...{ clientId: "id", clientSecret: "secret" } },
-			},
-		}),
-		async () => new Response("GitHub failure details", { status: 500 }),
-	);
-	await expect(
-		operation === "token"
-			? provider.fetchAccessToken("code", "https://example.com/callback")
-			: provider.fetchUserDetails("token"),
-	).rejects.toMatchObject({ cause: { message: expect.stringContaining("HTTP 500: GitHub failure details") } });
 });
