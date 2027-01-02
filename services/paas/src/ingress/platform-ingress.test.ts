@@ -5,57 +5,71 @@ import { testConfig } from "../util/test/config.ts";
 import { selectPlatformIngress, validIngressReturn } from "./platform-ingress.ts";
 
 const config = testConfig({
-	ingress: { baseDomain: "example.test", httpPort: 8081, httpsPort: 9443, management: { network: "tailscale" } },
 	services: { demo: { remote: "local", branch: "main", descriptorPath: "/demo.yaml" } },
 });
 const endpoint: Endpoint = { address: "127.0.0.1", port: 3000, network: "internet", auth: true, primary: true };
 
 test.each([
-	[{}, "tailscale", "auth.example.test"],
-	[{ "app.demo": endpoint }, "internet", "auth.example.test:9443"],
-	[{ "app.demo": { ...endpoint, static: true } }, "internet", "auth.example.test:9443"],
-	[{ "app.demo": { ...endpoint, auth: false } }, "tailscale", "auth.example.test"],
-	[{ "app.demo": { ...endpoint, network: "tailscale" } }, "tailscale", "auth.example.test"],
-	[{ "app.removed": endpoint }, "tailscale", "auth.example.test"],
-] satisfies [Record<string, Endpoint>, string, string][])(
-	"selects auth for routes %j",
-	(routes, network, authority) => {
+	[{}, false],
+	[{ "app.demo": endpoint }, true],
+	[{ "app.demo": { ...endpoint, static: true } }, true],
+	[{ "app.demo": { ...endpoint, auth: false } }, false],
+	[{ "app.demo": { ...endpoint, network: "tailscale" } }, false],
+	[{ "app.removed": endpoint }, false],
+] satisfies [Record<string, Endpoint>, boolean][])(
+	"selects platform hosts for published routes %j",
+	(routes, publicAuth) => {
 		const policy = selectPlatformIngress(config, routes);
 		expect(policy.management).toEqual({
 			network: "tailscale",
-			authority: "example.test",
-			origin: "https://example.test",
+			authority: "paas.internal.example.test",
+			origin: "https://paas.internal.example.test",
 		});
-		expect(policy.auth).toMatchObject({ network, authority });
+		expect(policy.internalAuth).toEqual({
+			network: "tailscale",
+			authority: "auth.internal.example.test",
+			origin: "https://auth.internal.example.test",
+		});
+		expect(policy.publicAuth).toEqual(
+			publicAuth
+				? {
+						network: "internet",
+						authority: "auth.public.example.test",
+						origin: "https://auth.public.example.test",
+					}
+				: undefined,
+		);
 	},
 );
 
-test("accepts only published return authorities and preserves path and query", () => {
-	const routes = { "app.demo": endpoint };
-	const policy = selectPlatformIngress(config, routes);
-	for (const authority of ["example.test", "demo.example.test:9443", "app.demo.example.test:9443"]) {
-		const url = `https://${authority}/path?q=one%20two`;
-		expect(validIngressReturn(url, config, policy, routes)).toBe(url);
+test("permits return to same-network, published and authenticated workloads", () => {
+	const routes: Record<string, Endpoint> = {
+		"app.demo": endpoint,
+		"site.demo": { ...endpoint, network: "tailscale", primary: false, static: true },
+		"open.demo": { ...endpoint, auth: false, primary: false },
+		"app.removed": endpoint,
+	};
+	for (const host of ["demo.public.example.test", "app--demo.public.example.test"]) {
+		const url = `https://${host}/path?q=one%20two`;
+		expect(validIngressReturn(url, config, "internet", routes)).toBe(url);
+		expect(validIngressReturn(url, config, "tailscale", routes)).toBeUndefined();
 	}
-	for (const authority of [
-		"example.test:9443",
-		"demo.example.test:8443",
-		"missing.demo.example.test:9443",
-		"auth.example.test:9443",
-		"someone@example.test:8443",
-	]) {
-		expect(validIngressReturn(`https://${authority}/`, config, policy, routes)).toBeUndefined();
-	}
-	expect(validIngressReturn("https://demo.example.test:9443/", config, policy, {})).toBeUndefined();
-});
-
-test("uses default HTTPS for tailnet workload returns and the management probe", () => {
-	const routes = { "app.demo": { ...endpoint, network: "tailscale" as const } };
-	const policy = selectPlatformIngress(config, routes);
-	for (const host of ["demo.example.test", "app.demo.example.test"]) {
-		expect(validIngressReturn(`https://${host}/path?q=1`, config, policy, routes)).toBe(`https://${host}/path?q=1`);
-		expect(validIngressReturn(`https://${host}:8443/`, config, policy, routes)).toBeUndefined();
-	}
-	const internetManagement = testConfig({ ingress: { baseDomain: "example.test", httpPort: 80, httpsPort: 443 } });
-	expect(selectPlatformIngress(internetManagement, {}).probe?.origin).toBe("https://paas-tailnet-probe.example.test");
+	expect(validIngressReturn("https://site--demo.internal.example.test/", config, "tailscale", routes)).toBe(
+		"https://site--demo.internal.example.test/",
+	);
+	for (const url of [
+		"http://demo.public.example.test/",
+		"https://demo.public.example.test:443/",
+		"https://demo.public.example.test:8443/",
+		"https://paas.internal.example.test/",
+		"https://auth.public.example.test/",
+		"https://open--demo.public.example.test/",
+		"https://app--removed.public.example.test/",
+		"https://missing--demo.public.example.test/",
+		"https://user@demo.public.example.test/",
+		"https://%64emo.public.example.test/",
+		"https://demo.public.example.test\\@evil.test/",
+	])
+		expect(validIngressReturn(url, config, "internet", routes)).toBeUndefined();
+	expect(validIngressReturn("https://demo.public.example.test/", config, "internet", {})).toBeUndefined();
 });

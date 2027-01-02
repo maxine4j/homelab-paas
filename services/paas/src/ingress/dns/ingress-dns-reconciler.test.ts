@@ -70,19 +70,17 @@ const setup = (
 };
 
 test("adopts and updates a public auth CNAME independently of tailnet management", async () => {
-	const auth = `auth.${apex}`;
+	const auth = `auth.public.${apex}`;
+	const web = `web--demo.public.${apex}`;
 	const existing = { id: 2, type: "CNAME", data: apex, ttl: 300 } as const;
 	const intent = new IngressDnsPolicy().project({
 		baseDomain: apex,
-		managementNetwork: "tailscale",
-		authNetwork: "internet",
-		enabled: false,
 		publicIngressTarget: "proxy.example.net",
-		gateway: "ready",
+		gatewayReady: false,
 		addresses: [tailnet.data],
 		expected: new Map(),
 		pausedOrRemoved: () => false,
-		routes: {},
+		routes: { "web.demo": { address: "127.0.0.1", port: 8080, network: "internet", auth: true, primary: false } },
 	});
 	const f = setup({ [parent]: [{ ...existing, name: auth }] }, undefined, {
 		intent,
@@ -101,16 +99,16 @@ test("adopts and updates a public auth CNAME independently of tailnet management
 	await f.dns.settle();
 	expect(f.mutate.mock.calls).toEqual([
 		[
+			{ zone: parent, name: web },
+			{ kind: "create", after: { type: "CNAME", data: "proxy.example.net", ttl: 300 } },
+		],
+		[
 			{ zone: parent, name: auth },
 			{ kind: "update", id: 2, after: { type: "CNAME", data: "proxy.example.net", ttl: 300 } },
 		],
-		[
-			{ zone: parent, name: apex },
-			{ kind: "create", after: tailnet },
-		],
 	]);
 	expect(f.dns.getStatus(auth)).toEqual({ code: "verified", hostname: auth });
-	expect(f.dns.getStatus(apex)).toEqual({ code: "verified", hostname: apex });
+	expect(f.dns.getStatus(`paas.internal.${apex}`).code).toBe("waiting-for-route");
 	await f.dns.stop();
 });
 
