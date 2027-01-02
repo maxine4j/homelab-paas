@@ -6,7 +6,7 @@ interface ReservedPort {
 	release(): Promise<void>;
 }
 
-const reservePort = async (): Promise<ReservedPort> => {
+export const reservePort = async (): Promise<ReservedPort> => {
 	const server = createServer().listen(0, "127.0.0.1");
 	await once(server, "listening");
 	const address = server.address();

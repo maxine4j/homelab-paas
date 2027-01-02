@@ -3,6 +3,7 @@ import { ExternalLink, Globe, Lock } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { HealthTimelineView } from "./health-timeline.tsx";
+import { IngressHosts } from "./ingress-hosts.tsx";
 import { StatusBadges } from "./status-badge.tsx";
 
 const IngressAccess = ({ isPublic }: { isPublic: boolean }) => (
@@ -115,21 +116,25 @@ export const ServiceResourcesView = ({
 									</code>
 								</div>
 							)}
-							{(resource.type === "web" || resource.type === "static") && (
-								<div className='resource-card-ingress'>
-									{policy?.["network"] === "tailscale" ? (
-										<span className='muted'>Tailscale ingress unavailable</span>
-									) : typeof policy?.["auth"] === "boolean" ? (
-										<IngressAccess isPublic={!policy["auth"]} />
-									) : (
-										<span className='muted'>Ingress access unavailable</span>
-									)}
-									{url && (
-										<a href={url} target='_blank' rel='noreferrer'>
-											{url} <ExternalLink aria-hidden='true' />
-										</a>
-									)}
-								</div>
+							{resource.ingressHosts ? (
+								<IngressHosts hosts={resource.ingressHosts} />
+							) : (
+								(resource.type === "web" || resource.type === "static") && (
+									<div className='resource-card-ingress'>
+										{policy?.["network"] === "tailscale" ? (
+											<span className='muted'>Tailscale ingress unavailable</span>
+										) : typeof policy?.["auth"] === "boolean" ? (
+											<IngressAccess isPublic={!policy["auth"]} />
+										) : (
+											<span className='muted'>Ingress access unavailable</span>
+										)}
+										{url && (
+											<a href={url} target='_blank' rel='noreferrer'>
+												{url} <ExternalLink aria-hidden='true' />
+											</a>
+										)}
+									</div>
+								)
 							)}
 							<HealthTimelineView
 								showLabel={false}

@@ -45,6 +45,7 @@ export class ContainerEnvironment {
 	private composeEnvironment: NodeJS.ProcessEnv = {};
 	private readonly descriptions: Record<string, string> = {};
 	private browserContainer: string | undefined;
+	private browserImage: string | undefined;
 	private installedBootstrap: string | undefined;
 	private originalHosts: string | undefined;
 	private registryTrustCreated = false;
@@ -53,8 +54,10 @@ export class ContainerEnvironment {
 		private readonly tailscaleCoordinator?: string,
 		image?: string,
 		private tailscaleImage?: string,
+		browserImage?: string,
 	) {
 		this.image = image ?? process.env["TEST_SERVICE_IMAGE"] ?? "homelab-paas/test-service:ci";
+		this.browserImage = browserImage;
 	}
 
 	setTailscaleImage(image: string): void {
@@ -76,12 +79,12 @@ export class ContainerEnvironment {
 		await this.git.init();
 		await this.github.server.listen();
 		// Keep image bytes in use; global setup resolved IDs because prune can remove tags.
-		await new ImageRetention(this.cluster, (args) => this.docker(args)).retain([
-			this.paasImage,
-			this.image,
-			...(this.tailscaleCoordinator ? [] : [process.env["PLAYWRIGHT_IMAGE"] ?? "homelab-paas/playwright:ci"]),
-			"envoyproxy/envoy:v1.37.0",
-		]);
+		const images = new ImageRetention(this.cluster, (args) => this.docker(args));
+		if (!this.browserImage)
+			[this.browserImage] = await images.resolve([
+				process.env["PLAYWRIGHT_IMAGE"] ?? "homelab-paas/playwright:ci",
+			]);
+		await images.retain([this.paasImage, this.image, this.browserImage!, "envoyproxy/envoy:v1.37.0"]);
 		this.config = parseYaml((await readFile(join(fixtures, "config.yaml")))!, "test config") as PlatformConfig;
 		this.config.metadata.clusterId = this.cluster;
 		this.config.ingress.baseDomain = `${this.cluster}.paas.test`;
@@ -154,7 +157,7 @@ export class ContainerEnvironment {
 	}
 
 	session(userId = "Alice", now = Date.now()): string {
-		return new JwtClient(testConfig(this.config), () => now).issue({ userId }, "session");
+		return new JwtClient(testConfig(this.config), () => now).issue({ userId, sessionId: randomUUID() }, "session");
 	}
 
 	async descriptor(serviceId: string, version: string, strategy = "recreate", ready = true): Promise<string> {
@@ -306,7 +309,7 @@ export class ContainerEnvironment {
 			.stdout;
 	}
 
-	async startBrowser(): Promise<string> {
+	async startBrowser(resolverOverrides = ""): Promise<string> {
 		const envoy = (await this.compose(["ps", "-q", "envoy"])).trim();
 		const address = (
 			await this.docker([
@@ -341,7 +344,9 @@ export class ContainerEnvironment {
 			`TEST_DOMAIN=${this.config.ingress.baseDomain}`,
 			"-e",
 			`ENVOY_ADDRESS=${address}`,
-			process.env["PLAYWRIGHT_IMAGE"] ?? "homelab-paas/playwright:ci",
+			"-e",
+			`TEST_HOST_RESOLVER_OVERRIDES=${resolverOverrides}`,
+			this.browserImage!,
 			"node",
 			resolve(import.meta.dirname, "browser-server.mjs"),
 		]);

@@ -9,7 +9,7 @@ export class PlatformAdmission {
 	}
 
 	match(network: PlatformAuthority["network"], authority: string | undefined): PlatformAuthority | undefined {
-		return [this.active.management, this.active.auth].find(
+		return [this.active.management, this.active.auth, this.active.probe].find(
 			(host) => host?.network === network && host.authority === authority,
 		);
 	}

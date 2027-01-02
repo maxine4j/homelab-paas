@@ -85,7 +85,11 @@ export class AuthService implements IAuthService, IPasskeySessionService {
 	verifyManagementSession(token: string | undefined): ManagementSession | undefined {
 		const claims = this.verifyAllowedSession(token);
 		if (!claims) return undefined;
-		return { userId: claims.userId, canEnrollPasskeys: this.enrollmentSession(claims) !== undefined };
+		return {
+			userId: claims.userId,
+			sessionId: claims.sessionId,
+			canEnrollPasskeys: this.enrollmentSession(claims) !== undefined,
+		};
 	}
 	issuePasskeySession(githubUsername: string): string {
 		try {

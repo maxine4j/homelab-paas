@@ -94,7 +94,7 @@ const fixture = async (environment: Record<string, string> = {}, value = testCon
 	};
 };
 
-test("enrollment editing preserves omitted keys, replaces configured keys and rejects invalid edits and reloads", async () => {
+test("generic edits preserve a host-supplied enrollment key and reject changes to enrollment and ingress", async () => {
 	const enabled = { ...testConfigValue(), tailscale: { authKey: "initial-enrollment-key" } };
 	const { config, disk, replace, write } = await fixture({ TAILSCALE_AUTH_KEY: "ignored-env-key" }, enabled);
 	const save = (path: string, value: JsonValue) =>
@@ -105,19 +105,17 @@ test("enrollment editing preserves omitted keys, replaces configured keys and re
 		kind: "secret",
 		configured: true,
 		managedByEnvironment: false,
-		readOnly: false,
+		readOnly: true,
 	});
 	expect(snapshot.config).toMatchObject({ tailscale: { authKey: "[redacted]" } });
-	await save("git.pollIntervalSeconds", 30);
+	const accepted = await save("git.pollIntervalSeconds", 30);
 	expect(disk()).toContain(enabled.tailscale.authKey);
-	const accepted = await save("tailscale.authKey", "replaced-enrollment-key");
-	expect(disk()).toContain("replaced-enrollment-key");
-	expect(JSON.stringify(accepted)).not.toContain("replaced-enrollment-key");
-	expect(config.redact("key replaced-enrollment-key")).toBe("key [redacted]");
-	for (const value of ["", "  ", "failed-enrollment-key\n", "[redacted]", null])
+	expect(JSON.stringify(accepted)).not.toContain(enabled.tailscale.authKey);
+	expect(config.redact(`key ${enabled.tailscale.authKey}`)).toBe("key [redacted]");
+	for (const value of ["replacement-enrollment-key", "", "  ", "failed-enrollment-key\n", "[redacted]", null])
 		await expect(save("tailscale.authKey", value)).rejects.toMatchObject({ kind: "invalid" });
 	await expect(save("ingress.management.network", "tailscale")).rejects.toMatchObject({ kind: "invalid" });
-	expect(write).toHaveBeenCalledTimes(2);
+	expect(write).toHaveBeenCalledTimes(1);
 	expect(config.getEditableConfig()).toEqual(accepted);
 
 	const logs = captureLogs();

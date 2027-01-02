@@ -41,7 +41,7 @@ test("disabling removes the gateway even if Envoy publication fails", async () =
 	await vi.waitFor(() => expect(sleep).toHaveBeenLastCalledWith(2000, expect.any(AbortSignal)));
 	expect(remove).toHaveBeenCalledOnce();
 	expect(reconciler.getStatus().state).toBe("outage");
-	expect(reconciler.requestRecovery({ authKey: "unused" })).toBe(false);
+	expect(reconciler.requestRecovery("unused")).toBe(false);
 	await reconciler.stop();
 });
 
@@ -55,8 +55,8 @@ test("coalesces overlapping hints and admits only one fresh recovery request", a
 	first.resolve({ state: "recovery-required", reason: "identity-lost", addresses: [] });
 	await vi.waitFor(() => expect(sleep).toHaveBeenCalledWith(30_000, expect.any(AbortSignal)));
 	expect(observe).toHaveBeenCalledTimes(2);
-	expect(reconciler.requestRecovery({ authKey: "test-sentinel" })).toBe(true);
-	expect(reconciler.requestRecovery({ authKey: "second" })).toBe(false);
+	expect(reconciler.requestRecovery("test-sentinel")).toBe(true);
+	expect(reconciler.requestRecovery("second")).toBe(false);
 	await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(3));
 	expect(observe).toHaveBeenLastCalledWith({ revision: "one" }, "test-sentinel");
 	expect(JSON.stringify(reconciler.getStatus())).not.toContain("test-sentinel");

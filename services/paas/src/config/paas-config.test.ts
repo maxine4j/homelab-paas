@@ -323,6 +323,72 @@ test("claims only the accepted Tailscale key revision and reloads enablement", a
 	expect(config.getTailscaleClaim()).toBeUndefined();
 });
 
+test("enables without a key and accepts only one first enrollment at the current revision", async () => {
+	let content = JSON.stringify(authenticatedConfig);
+	const config = new WritablePaasConfig(
+		new FileConfigStore(
+			async () => content,
+			async (_path, next, options) => {
+				await options?.beforeRename?.();
+				content = String(next);
+			},
+		),
+	);
+	await config.load();
+	const disabledRevision = config.getRevision();
+	await config.saveTailscaleEnrollment(disabledRevision, undefined, () => true);
+	expect(config.getTailscaleClaim()?.authKey).toBeUndefined();
+	await expect(config.saveTailscaleEnrollment(disabledRevision, "sentinel", () => true)).rejects.toMatchObject({
+		kind: "conflict",
+	});
+	const revision = config.getRevision();
+	await expect(
+		config.updateConfig({ revision, changes: [{ path: "tailscale.authKey", value: "sentinel" }] }),
+	).rejects.toMatchObject({ kind: "invalid" });
+	await expect(config.saveTailscaleEnrollment(revision, "sentinel", () => false)).rejects.toMatchObject({
+		kind: "conflict",
+	});
+	await config.saveTailscaleEnrollment(revision, "sentinel", () => true);
+	await expect(config.saveTailscaleEnrollment(config.getRevision(), "duplicate", () => true)).rejects.toMatchObject({
+		kind: "conflict",
+	});
+	expect(JSON.stringify(config.getEditableConfig())).not.toContain("sentinel");
+	expect(await config.consumeTailscaleKey(config.getRevision(), "sentinel")).toBe(true);
+	expect(content).not.toContain("sentinel");
+});
+
+test("persists only the network after proof validation while preserving the host reload barrier", async () => {
+	let content = JSON.stringify(authenticatedConfig);
+	const config = new WritablePaasConfig(
+		new FileConfigStore(
+			async () => content,
+			async (_path, next, options) => {
+				await options?.beforeRename?.();
+				content = String(next);
+			},
+		),
+	);
+	await config.load();
+	const original = content;
+	const revision = config.getRevision();
+	await expect(config.saveManagementNetwork(revision, "tailscale", () => false)).rejects.toMatchObject({
+		kind: "conflict",
+	});
+	expect(content).toBe(original);
+	await config.saveManagementNetwork(revision, "tailscale", () => true);
+	const saved = parseYaml(content, "test platform config");
+	expect(saved).toEqual({
+		...authenticatedConfig,
+		ingress: { ...authenticatedConfig.ingress, management: { network: "tailscale" } },
+	});
+	const restarted = new PaasConfig(async () => content);
+	await restarted.load();
+	expect(restarted.getIngressConfig().management.network).toBe("tailscale");
+	content = original;
+	await config.reload();
+	expect(config.getIngressConfig().management.network).toBe("tailscale");
+});
+
 test("reload publishes validated settings atomically and getters return independent values", async () => {
 	let content = JSON.stringify(authenticatedConfig);
 	const configuration = new PaasConfig(async () => content);

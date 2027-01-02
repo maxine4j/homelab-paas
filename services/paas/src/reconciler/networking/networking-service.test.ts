@@ -17,6 +17,45 @@ const old: Endpoint = {
 };
 const replacement: Endpoint = { ...old, address: "10.0.0.2" };
 
+test("hands off acceptance before source revocation and retries failed publication with admission closed", async () => {
+	const { endpoints, envoy } = fixture();
+	const admission = new PlatformAdmission();
+	const publicHost = { network: "internet", authority: "example.test", origin: "https://example.test" } as const;
+	const privateHost = {
+		network: "tailscale",
+		authority: "example.test:8443",
+		origin: "https://example.test:8443",
+	} as const;
+	let management: PlatformAuthority = publicHost;
+	const service = new NetworkingService(endpoints, envoy, undefined, { admission, select: () => ({ management }) });
+	envoy.waitForDrain = async () => {};
+	await service.setGatewayAddress("172.27.0.2", async () => true);
+	const handoff = Promise.withResolvers<void>();
+	const close = vi.fn();
+	admission.retain(publicHost, close);
+	const publish = vi
+		.fn<IEnvoyService["configureRoutes"]>()
+		.mockRejectedValueOnce(new Error("LDS failed"))
+		.mockResolvedValue(undefined);
+	envoy.configureRoutes = publish;
+	await service.applyManagementCutover(
+		"tailscale",
+		async () => {
+			management = privateHost;
+		},
+		() => handoff.promise,
+	);
+	expect(admission.current().management).toBe(publicHost);
+	expect(close).not.toHaveBeenCalled();
+	expect(publish).not.toHaveBeenCalled();
+	handoff.resolve();
+	await service.verifyRoutes();
+	expect(publish.mock.calls[0]?.[4]?.management).toBeUndefined();
+	expect(close).toHaveBeenCalledOnce();
+	expect(admission.current().management).toBe(privateHost);
+	expect(service.isPlatformCutoverPending()).toBe(false);
+});
+
 test("revokes superseded connections before withdrawal and retries failed drain with admission closed", async () => {
 	const { endpoints, envoy } = fixture();
 	const admission = new PlatformAdmission();
@@ -54,6 +93,53 @@ test("revokes superseded connections before withdrawal and retries failed drain 
 	await service.verifyRoutes();
 	expect(admission.match("tailscale", tailscale.authority)).toEqual(tailscale);
 	expect(service.getConfirmedDnsRoutes()?.platform?.auth).toEqual(tailscale);
+});
+
+test("preserves the confirmed DNS generation across unchanged gateway readiness checks", async () => {
+	const { service } = fixture();
+	await service.setGatewayAddress("172.27.0.2", async () => true);
+	const snapshot = service.getConfirmedDnsRoutes()!;
+	expect(snapshot.isCurrent()).toBe(true);
+	await service.setGatewayAddress("172.27.0.2", async () => true);
+	expect(snapshot.isCurrent()).toBe(true);
+	await service.setGatewayAddress("172.27.0.2", async () => false);
+	expect(snapshot.isCurrent()).toBe(false);
+});
+
+test("losing the alternate probe revokes it without draining Internet management", async () => {
+	const { endpoints, envoy } = fixture();
+	const admission = new PlatformAdmission();
+	const management = { network: "internet", origin: "https://example.test", authority: "example.test" } as const;
+	const probe = {
+		network: "tailscale",
+		origin: "https://probe.example.test:8443",
+		authority: "probe.example.test:8443",
+	} as const;
+	const service = new NetworkingService(endpoints, envoy, undefined, {
+		admission,
+		select: () => ({ management, probe }),
+	});
+	const drain = vi.fn(async () => {});
+	envoy.waitForDrain = drain;
+	await service.setGatewayAddress("172.27.0.2", async () => true);
+	expect(admission.current().probe).toBe(probe);
+	drain.mockClear();
+	await service.setGatewayAddress(undefined);
+	expect(drain).not.toHaveBeenCalled();
+	expect(admission.current().probe).toBeUndefined();
+	expect(admission.current().management).toBe(management);
+	expect(service.isPlatformCutoverPending()).toBe(false);
+});
+
+test("rejects an apply if current forwarding fails its live recheck", async () => {
+	const { service } = fixture();
+	const probe = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+	await service.setGatewayAddress("172.27.0.2", probe);
+	const save = vi.fn();
+	const handoff = vi.fn();
+	await expect(service.applyManagementCutover("tailscale", save, handoff)).rejects.toThrow("Ingress cutover");
+	expect(save).not.toHaveBeenCalled();
+	expect(handoff).not.toHaveBeenCalled();
 });
 
 test("keeps tailnet platform admission closed when forwarding is lost during replacement publication", async () => {

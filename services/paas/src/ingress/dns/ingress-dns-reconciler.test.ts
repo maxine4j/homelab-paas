@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 
-import type { IIngressDnsClient } from "./digitalocean-ingress-dns-client.ts";
+import { DnsProviderError, type IIngressDnsClient } from "./digitalocean-ingress-dns-client.ts";
 import { IngressDnsReconciler } from "./ingress-dns-reconciler.ts";
 import type { IIngressDnsStore } from "./ingress-dns-store.ts";
 import type { DnsState, DnsTuple, ZoneRecord } from "./types.ts";
@@ -14,7 +14,7 @@ const tailnet = { type: "A", data: "100.64.0.7", ttl: 300 } satisfies DnsTuple;
 const setup = (
 	inventory: Record<string, ZoneRecord[]>,
 	initial?: DnsState,
-	options: { invalidateOnSave?: boolean; rejectFirstSave?: boolean } = {},
+	options: { invalidateOnSave?: boolean; rejectFirstSave?: boolean; providerFailure?: boolean } = {},
 ) => {
 	let valid = true;
 	let rejectSave = options.rejectFirstSave;
@@ -39,7 +39,10 @@ const setup = (
 	});
 	const dns = new IngressDnsReconciler(
 		{
-			zones: async () => Object.keys(inventory),
+			zones: async () => {
+				if (options.providerFailure) throw new DnsProviderError("provider-payload-sentinel");
+				return Object.keys(inventory);
+			},
 			records: async (zone) => structuredClone(inventory[zone] ?? []),
 			mutate,
 		},
@@ -71,6 +74,8 @@ test("uses the longest managed zone even at its apex and preserves a matching un
 		],
 	]);
 	expect((await f.store.read()).owners.map(({ name }) => name)).toEqual([apex]);
+	expect(f.dns.getStatus(apex)).toEqual({ code: "verified", hostname: apex });
+	expect(f.dns.getStatus(outside)).toEqual({ code: "ownership-conflict", hostname: outside });
 	await f.dns.stop();
 });
 
@@ -101,6 +106,15 @@ test("rechecks confirmed generation after journaling and before any provider mut
 	await f.dns.settle();
 	expect(f.mutate).not.toHaveBeenCalled();
 	expect((await f.store.read()).owners.at(0)?.pending).toBeUndefined();
+	expect(f.dns.getStatus(apex)).toEqual({ code: "waiting-for-route", hostname: apex });
+	await f.dns.stop();
+});
+
+test("projects a provider failure without its response data", async () => {
+	const f = setup({}, undefined, { providerFailure: true });
+	f.dns.trigger();
+	await f.dns.settle();
+	expect(f.dns.getStatus(apex)).toEqual({ code: "provider-retry", hostname: apex });
 	await f.dns.stop();
 });
 

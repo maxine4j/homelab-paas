@@ -5,7 +5,8 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import type { UiTailscaleStatus } from "@homelab-paas/shared-contracts";
-import { expect, test } from "vitest";
+import { chromium, expect as browserExpect } from "@playwright/test";
+import { beforeAll, expect, test } from "vitest";
 import { WebSocket } from "ws";
 
 import { gatewayImage } from "../../src/tailscale/tailscale-docker.ts";
@@ -14,18 +15,35 @@ import { sleep } from "../../src/util/sleep.ts";
 import { parseYaml, stringifyYaml } from "../../src/util/yaml.ts";
 import { ContainerEnvironment } from "../util/container-environment.ts";
 import { artifactDirectory } from "../util/git.ts";
-import { ingressPorts } from "../util/ports.ts";
+import { reservePort } from "../util/ports.ts";
+import { startTailnetBrowserRelay } from "../util/tailnet-browser-relay.ts";
 import { waitFor } from "../util/wait.ts";
 
 const previousGatewayImage =
 	"tailscale/tailscale:v1.94.1@sha256:21df0b5a84efa35c0a507f4dd2340e1b1295683634a28968707354d5bd991d9c";
 const exec = promisify(execFile);
+let browserImage: string;
+
+beforeAll(async () => {
+	if (process.env["PAAS_TEST_TAILSCALE_GATEWAY"] !== "1") return;
+	if (process.env["PAAS_PRIVATE_TEST_ENGINE"] !== "1" || process.env["DOCKER_HOST"] || process.env["DOCKER_CONTEXT"])
+		throw new Error("Tailscale integration requires the private test Engine");
+	browserImage = (
+		await new ContainerEnvironment().docker([
+			"image",
+			"inspect",
+			"-f",
+			"{{.Id}}",
+			process.env["PLAYWRIGHT_IMAGE"] ?? "homelab-paas/playwright:ci",
+		])
+	).trim();
+});
 
 test
 	.skipIf(process.env["PAAS_TEST_TAILSCALE_GATEWAY"] !== "1")
 	.each([
-		"retains the gateway identity across repairs and requires authenticated recovery after state loss",
 		"protects management across listener and gateway changes",
+		"retains the gateway identity across repairs and requires authenticated recovery after state loss",
 	])(
 	"%s",
 	async (scenario) => {
@@ -45,13 +63,22 @@ test
 			])
 		).trim();
 		expect(isIPv4(bridgeGateway)).toBe(true);
-		const [port, socks] = await ingressPorts();
+		const [coordinatorPort, peerPort] = await Promise.all([reservePort(), reservePort()]);
+		const { port } = coordinatorPort;
+		const { port: socks } = peerPort;
+		let portsHeld = true;
+		const releasePorts = async () => {
+			if (!portsHeld) return;
+			portsHeld = false;
+			await Promise.all([coordinatorPort.release(), peerPort.release()]);
+		};
 		const coordinator = `http://${bridgeGateway}:${port}`;
 		const workloadImage = process.env["TEST_SERVICE_IMAGE"] ?? "homelab-paas/test-service:ci";
 		const workloadId = (
 			await new ContainerEnvironment().docker(["image", "inspect", "-f", "{{.Id}}", workloadImage])
 		).trim();
-		const env = new ContainerEnvironment(coordinator, workloadId);
+		const browserScenario = scenario === "protects management across listener and gateway changes";
+		const env = new ContainerEnvironment(coordinator, workloadId, undefined, browserImage);
 		const name = `${env.cluster}-tailscale`;
 		const headscale = `${env.cluster}-headscale`;
 		const peer = `${env.cluster}-peer`;
@@ -75,17 +102,23 @@ test
 		const status = async (): Promise<UiTailscaleStatus> => {
 			const response = await env.request(env.url("", management), cookie());
 			expect(response.status).toBe(200);
-			return response.json();
+			const observed: UiTailscaleStatus = await response.json();
+			lastStatus = observed;
+			return observed;
 		};
 		const ready = () =>
-			waitFor(
+			observe(
 				"locally ready Tailscale forwarding",
 				async () => {
-					lastStatus = await status();
-					return lastStatus.state === "enrolled" && lastStatus.forwardingReady && lastStatus;
+					const observed = await status();
+					return observed.state === "enrolled" && observed.forwardingReady && observed;
 				},
 				95_000,
 			);
+		const observe = <T>(label: string, action: () => Promise<T | undefined | false>, timeout?: number) => {
+			console.info(`[${env.cluster}] Waiting for ${label}`);
+			return waitFor(label, action, timeout);
+		};
 		const identity = async () => {
 			const info = JSON.parse(await ts("status", "--json", "--peers=false")) as {
 				Self: { ID: string };
@@ -120,6 +153,7 @@ test
 				"900",
 			]);
 			await env.start();
+			await releasePorts();
 			await chmod(directory, 0o755);
 			await atomicWriteFile(
 				`${directory}/config.yaml`,
@@ -217,13 +251,32 @@ test
 			await atomicWriteFile(approval, "", { mode: 0o600 });
 			env.config.tailscale = { authKey: initial };
 			const enrollmentStart = new Date().toISOString();
-			await config();
+			if (browserScenario) {
+				const postEnrollment = (action: string, body: object) =>
+					env.request(env.url("", `${management}/${action}`), cookie(), {
+						method: "POST",
+						body: JSON.stringify(body),
+						headers: {
+							"content-type": "application/json",
+							"x-paas-config": "1",
+							origin: new URL(env.url("")).origin,
+						},
+					});
+				expect((await postEnrollment("enable", { revision: (await status()).revision })).status).toBe(202);
+				const waiting = await waitFor("keyless gateway waiting for enrollment", async () => {
+					const candidate = await status();
+					return candidate.state === "waiting-for-key" && candidate;
+				});
+				expect((await postEnrollment("enroll", { revision: waiting.revision, authKey: initial })).status).toBe(
+					202,
+				);
+				env.config.tailscale = {};
+			} else await config();
 			expect((await env.request(env.url("", management))).status).toBe(302);
-			await waitFor(
+			await observe(
 				"pending device approval",
 				async () => {
-					lastStatus = await status();
-					return lastStatus.state === "pending-approval";
+					return (await status()).state === "pending-approval";
 				},
 				95_000,
 			);
@@ -232,7 +285,7 @@ test
 				(
 					await env.request(env.url("", `${management}/re-enroll`), cookie(), {
 						method: "POST",
-						body: JSON.stringify({ authKey: "fixture-pending-sentinel" }),
+						body: JSON.stringify({ revision: lastStatus?.revision, authKey: "fixture-pending-sentinel" }),
 						headers: {
 							"content-type": "application/json",
 							"x-paas-config": "1",
@@ -301,7 +354,7 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 					)
 				).stdout.trim();
 			const peerProbe = () => peerRequest("envoy-target:18443", "/_paas/tailscale-ready");
-			await waitFor("peer reaches health responder", async () => (await peerProbe()) === "204");
+			await observe("peer reaches health responder", async () => (await peerProbe()) === "204");
 			const originalWorkloads = await env.workloadIds("second");
 			const descriptor = parseYaml(await env.descriptor("second", "v1"), "mixed gateway fixture") as {
 				resources: Record<string, unknown>;
@@ -376,11 +429,71 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 					const first = once(socket, "message");
 					socket.send(JSON.stringify({ type: "subscribe", id: "services", target: { kind: "services" } }));
 					await first;
-					const closed = once(socket, "close");
+					const probeRelay = await startTailnetBrowserRelay(bridgeGateway, socks, v4);
+					const canonicalRelay = await startTailnetBrowserRelay(bridgeGateway, socks, v4);
+					try {
+						const browser = await chromium.connect(
+							await env.startBrowser(
+								`MAP paas-tailnet-probe.${base}:8443 ${probeRelay.address}, MAP ${base}:8443 ${canonicalRelay.address}`,
+							),
+						);
+						try {
+							const context = await browser.newContext();
+							await context.addCookies([
+								{
+									name: "__Secure-paas_session",
+									value: env.session(),
+									domain: `.${base}`,
+									path: "/",
+									secure: true,
+									httpOnly: true,
+									sameSite: "Lax",
+								},
+							]);
+							const page = await context.newPage();
+							await page.goto(env.url("", "/#/cluster"));
+							const testAccess = page.getByRole("button", { name: "Test browser access" });
+							const apply = page.getByRole("button", { name: "Apply", exact: true });
+							await testAccess.click();
+							await browserExpect(page.getByText(/^Browser probe failed/)).toBeVisible();
+							await browserExpect(apply).toBeDisabled();
+							expect((await status()).management?.requested).toBe("internet");
+							probeRelay.enable();
+							await testAccess.click();
+							await browserExpect(apply).toBeEnabled({ timeout: 15_000 });
+							await apply.click();
+							await browserExpect(page.getByText(/^Switch accepted/)).toBeVisible({ timeout: 15_000 });
+							const target = await page
+								.getByRole("link", { name: /to verify management access/ })
+								.getAttribute("href");
+							expect(target).toBe(`https://${tailAuthority}/?verify-management=tailscale#/cluster`);
+							const reopened = await context.newPage();
+							await expect(reopened.goto(target!)).rejects.toThrow();
+							await browserExpect(page.getByText("Confirmed", { exact: true })).toHaveCount(0);
+							await waitFor(
+								"live cutover accepts authenticated tailnet requests",
+								async () => (await tailManagement(management)).endsWith("200"),
+								120_000,
+							);
+							canonicalRelay.enable();
+							await reopened.goto(target!);
+							await browserExpect(reopened.getByText("Confirmed", { exact: true })).toBeVisible();
+							expect((await env.request(env.url("", management), cookie())).status).toBe(404);
+						} finally {
+							await browser.close();
+						}
+					} finally {
+						await Promise.all([probeRelay.close(), canonicalRelay.close()]);
+					}
+					await observe(
+						"source WebSocket closes after apply",
+						async () => socket.readyState === WebSocket.CLOSED,
+					);
 					env.config.ingress.management = { network: "tailscale" };
-					await config();
+					expect(
+						parseYaml((await readFile(`${env.directory}/etc/config.yaml`))!, "saved live cutover"),
+					).toMatchObject({ ingress: { management: { network: "tailscale" } } });
 					await env.compose(["restart", "paas"]);
-					await closed;
 				} finally {
 					socket.terminate();
 				}
@@ -492,6 +605,20 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 					async () => (await tailManagement("/api/ui/live", liveHeaders)) === "101",
 					120_000,
 				);
+				env.config.ingress.management = { network: "internet" };
+				await config();
+				await env.compose(["restart", "paas"]);
+				await waitFor(
+					"host-local Internet recovery",
+					async () => {
+						const response = await env.request(env.url("", management), cookie());
+						return (
+							response.status === 200
+							&& (await response.json()).management?.active?.network === "internet"
+						);
+					},
+					120_000,
+				);
 				return;
 			}
 			for (const action of ["pause", "resume"]) {
@@ -533,6 +660,7 @@ socket.setTimeout(2000, () => process.exit(0));
 				expect(contents !== undefined && !contents.includes(initial)).toBe(true);
 			}
 			await docker(["exec", name, "test", "!", "-e", "/run/paas-enroll/key"]);
+			console.info(`[${env.cluster}] Checking enrollment redaction in Docker events`);
 			const events = await docker([
 				"events",
 				"--since",
@@ -558,7 +686,7 @@ socket.setTimeout(2000, () => process.exit(0));
 			const oldOverride = (await readFile(override))!;
 			await atomicWriteFile(override, oldOverride.replace(olderId, gatewayImage), { mode: 0o600 });
 			await env.compose(["up", "-d", "--no-deps", "--force-recreate", "paas"]);
-			await waitFor(
+			await observe(
 				"gateway image upgraded",
 				async () =>
 					(await docker(["inspect", "-f", "{{.Image}}", name])).trim()
@@ -600,7 +728,7 @@ socket.setTimeout(2000, () => process.exit(0));
 			} finally {
 				await env.compose(["unpause", "paas"]);
 			}
-			await waitFor("replacement Envoy reachable from peer", async () => (await peerProbe()) === "204");
+			await observe("replacement Envoy reachable from peer", async () => (await peerProbe()) === "204");
 			expect(await env.envoyConfigDump()).toContain(replacementAddress);
 			expect(await identity()).toEqual(original);
 			await env.waitReady("public", "v1");
@@ -627,7 +755,7 @@ socket.setTimeout(2000, () => process.exit(0));
 				workloadId,
 				"600",
 			]);
-			await waitFor(
+			await observe(
 				"foreign attachment withdraws forwarding",
 				async () => (await status()).reason === "unexpected-attachment",
 			);
@@ -652,15 +780,15 @@ socket.setTimeout(2000, () => process.exit(0));
 			await ready();
 			expect(await identity()).toEqual(original);
 			await docker(["stop", headscale]);
-			await waitFor("coordinator outage", async () => (await status()).state === "outage", 100_000);
+			await observe("coordinator outage", async () => (await status()).state === "outage", 100_000);
 			await docker(["start", headscale]);
 			await ready();
 			expect(await identity()).toEqual(original);
 			const origin = new URL(env.url("")).origin;
-			const request = (authKey: string, source: string, token: string) =>
+			const request = async (authKey: string, source: string, token: string) =>
 				env.request(env.url("", `${management}/re-enroll`), token, {
 					method: "POST",
-					body: JSON.stringify({ authKey }),
+					body: JSON.stringify({ revision: (await status()).revision, authKey }),
 					headers: { "content-type": "application/json", "x-paas-config": "1", origin: source },
 				});
 			expect(original.id).toMatch(/^\d+$/);
@@ -693,13 +821,13 @@ socket.setTimeout(2000, () => process.exit(0));
 			await config();
 			await ready();
 			expect(await identity()).toEqual(original);
-			await waitFor(
+			await observe(
 				"tailnet static restored after gateway recovery",
 				async () => (await tailRequest("second")) === "tailnet fixture200",
 			);
 			const state = `${env.directory}/var/_paas/tailscale/node`;
 			await rename(state, `${state}-fixture-backup`);
-			await waitFor(
+			await observe(
 				"missing identity requires recovery",
 				async () => (await status()).reason === "identity-lost",
 			);
@@ -746,6 +874,7 @@ socket.setTimeout(2000, () => process.exit(0));
 				},
 			);
 		} finally {
+			await releasePorts();
 			probeAbort.abort();
 			await probeWork;
 			await docker(["rm", "-f", "-v", peer, headscale, imageHolder, foreign, reservation]).catch(() => {});
@@ -758,5 +887,6 @@ socket.setTimeout(2000, () => process.exit(0));
 		}
 		if (failure) throw failure;
 	},
-	780_000,
+	// The lifecycle case crosses several one-minute configuration reloads and gateway health intervals.
+	1_080_000,
 );

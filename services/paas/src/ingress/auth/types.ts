@@ -26,6 +26,7 @@ export interface EnrollmentSession {
 }
 export interface ManagementSession {
 	userId: string;
+	sessionId?: string;
 	canEnrollPasskeys: boolean;
 }
 export interface Login {

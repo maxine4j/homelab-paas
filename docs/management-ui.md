@@ -1,6 +1,6 @@
 # Management UI
 
-Static resources participate in resource inspection, service aggregation and ingress links alongside web resources. Their cards show the configured bundle path and ingress policy. Internet resources show the resource or primary link. Tailscale resources show ingress as unavailable. Structured descriptor responses use the [canonical workload ingress fields](configuration.md#workload-ingress). They have no containers or container logs. The primary link is selected across web and static resources together. Snapshot-based health and sync are defined in [static publication](reconciliation-and-deployments.md#static-publication).
+Web and static cards and resource details show each resource hostname and its primary alias separately. Confirmed routes display their effective Internet or Tailnet network and PaaS authentication requirement. Links follow confirmed routing and alias ownership, with HTTPS on port 8443 for tailnet hostnames. An unavailable route shows the configured policy where known. Static cards also show the bundle path. Static resources have no containers or container logs. The primary alias is selected across web and static resources together. See [workload ingress policy](configuration.md#workload-ingress) and [static publication](reconciliation-and-deployments.md#static-publication).
 
 Dashboard resources participate in resource inspection and service aggregation alongside web and static resources. Their cards show the descriptor's display title and the committed source path, without image, ingress, container or container-log affordances; the resource configuration view shows the same sanitized descriptor fields. Health and sync reflect [dashboard publication](reconciliation-and-deployments.md#dashboard-publication) inspection: current output reports Healthy and Synced, missing output Missing and OutOfSync, different output Degraded and OutOfSync, and unavailable inspection Unknown, with the paused override unchanged. Dashboards never receive ingress links and are never selected as the primary resource.
 
@@ -8,13 +8,35 @@ The browser favicon is the 🍝 emoji. The navbar emoji sits on a dark neutral b
 
 The React management UI is served by the control plane at the cluster's base hostname. It supports platform configuration edits, service secret edits, passkey enrollment and read-only service/resource inspection. Open the [selected management origin](networking-and-auth.md#platform-ingress) from the configured network. With auth and TLS configured, Envoy requires an allowlisted session. Missing or invalid sessions on the selected network redirect to the [provider chooser](networking-and-auth.md#github-passkeys-and-jwt-sessions). Management ingress blocks API paths outside `/api/ui/`.
 
-Without auth/TLS, the base hostname serves HTTP without authentication for trusted local development only. See [management ingress and enrollment](configuration.md#management-ingress-and-tailscale-enrollment) for the network setting and enrollment key editor contract. Bootstrap port publication remains operator-owned.
+Without auth/TLS, the base hostname serves HTTP without authentication for trusted local development only. Gateway and cutover APIs require a currently allowlisted session in every mode. Bootstrap port publication remains operator-owned.
 
 ### Tailscale gateway API
 
-`GET /api/ui/cluster/tailscale` requires an authenticated management session. It returns enrollment state, validated addresses, local forwarding readiness, observation time when available, and a fixed reason code. See [Tailscale TCP forwarding](networking-and-auth.md#tailscale-tcp-forwarding) for the readiness signal.
+`GET /api/ui/cluster/tailscale` returns enrollment state, validated addresses, local forwarding readiness, observation time when available, and a fixed reason code. It also reports the current configuration revision, requested management network, confirmed management and authentication origins when available, and DNS status. Local forwarding readiness measures the [gateway-to-Envoy path](networking-and-auth.md#tailscale-tcp-forwarding).
 
-`POST /api/ui/cluster/tailscale/re-enroll` requires the same session, a same-origin JSON request, and the `X-Paas-Config: 1` header. Send `{ "authKey": "<fresh key>" }` when status reports `recovery-required`. HTTP 202 means the control plane admitted one in-memory request. Poll the GET endpoint for its result. HTTP 409 means recovery is ineligible or already running. See the [key and recovery procedure](configuration.md#management-ingress-and-tailscale-enrollment).
+In **Cluster → Config**, enable the gateway first, then wait for **Waiting for an enrollment key**. Submit a fresh key. If the device needs approval, approve it in the Tailscale admin console. When replacement is required, use a fresh replacement key. The credential field clears after submission. For an outage, check the reported reason, coordinator reachability and forwarding, then refresh while reconciliation retries. A gateway status failure leaves the rest of Cluster Config available.
+
+All management writes below send JSON up to 4 KiB, require the exact active management `Origin` and use `X-Paas-Config: 1`.
+
+| POST under `/api/ui/cluster/tailscale` | Request body            | Eligible state    |
+| -------------------------------------- | ----------------------- | ----------------- |
+| `/enable`                              | `{ revision }`          | Disabled          |
+| `/enroll`                              | `{ revision, authKey }` | Waiting for key   |
+| `/re-enroll`                           | `{ revision, authKey }` | Recovery required |
+
+HTTP 202 acknowledges submission. Poll status for the result. On HTTP 409, refresh before retrying. Initial enrollment removes the saved key before daemon submission. Recovery holds the replacement key in memory. See [key selection and recovery](configuration.md#management-ingress-and-tailscale-enrollment).
+
+### Move management between networks
+
+1. Set the target probe DNS first. Point `paas-tailnet-probe.<baseDomain>` at the gateway and allow TCP 8443 through your tailnet grants, or point `paas-internet-probe.<baseDomain>` at the Internet HTTPS listener. Keep canonical DNS on the source while testing. Check both address families and verify your browser trusts the wildcard certificate. [Probe route admission](networking-and-auth.md#management-probe-admission)
+2. Choose **Test browser access**. The browser sends `{ revision, network }` to `POST /api/ui/cluster/management-cutover/prepare`. It receives a two-minute attempt and sends `{ attemptId }` in a credentialed POST to the returned probe URL with redirects disabled. A failed test leaves Apply disabled. Check the probe name, target port, certificate, tailnet access and current sign-in before testing again.
+3. Choose **Apply** while proof is fresh. The browser posts `{ attemptId }` to `/api/ui/cluster/management-cutover/apply`. HTTP 202 acknowledges the persistent request. A failed or stale proof requires a fresh test. If the response is lost, check the canonical destination and the requested placement before attempting another switch.
+4. Update canonical DNS when operator-managed. If the provider reports a retry, wait for a successful retry. If ownership conflicts, use the [DNS ownership runbook](networking-and-auth.md#ownership-and-recovery). Provider verification precedes client cache expiry. Compare authoritative DNS with the affected browser's resolver if the destination still fails.
+5. Open the offered canonical URL. The destination displays **Confirmed** after an authenticated status response identifies the expected active network and origin. Check the active auth host and port and register its exact `/auth/callback` URL with GitHub. Auth placement can differ from management placement when Internet workloads require PaaS authentication.
+
+If publication stays pending or the GUI is unreachable, use the host console. In `/etc/homelab-paas/config.yaml`, set `ingress.management.network` to `internet` and restart the control plane. Restore canonical Internet DNS and check the Internet OAuth callback.
+
+For enrollment recovery from the host, preserve the enrollment record and matching daemon state together. Restore the pair from backup if available. Once Internet management is available, the replacement-key action can recover a rejected identity in place. To provision a fresh identity entirely from the host, remove the `tailscale` section, restart and wait for the gateway container to be removed. Move `/var/homelab-paas/_paas/tailscale` to a private backup location on the host with its existing permissions. Add `tailscale.authKey` with a fresh one-use key in the restricted YAML file and restart again. Approve the new device if required, and update address-dependent grants and DNS before moving management. [Host configuration contract](configuration.md#management-ingress-and-tailscale-enrollment) [Retained gateway state](architecture.md#tailscale-gateway-state)
 
 ## Install on a phone
 

@@ -59,6 +59,7 @@ export class PasskeyRegistration implements IPasskeyRegistration {
 		private readonly store: IEnrollmentStore,
 		private readonly webauthn: IPasskeyWebAuthn,
 		private readonly attempts: IPasskeyAttempts<EnrollmentSession>,
+		private readonly currentOrigin: () => string = () => settings.origin,
 	) {}
 
 	async begin(token: string | undefined, origin: string | undefined): Promise<PasskeyRegistrationOptions> {
@@ -92,7 +93,12 @@ export class PasskeyRegistration implements IPasskeyRegistration {
 
 		let credential: VerifiedPasskeyRegistration | undefined;
 		try {
-			credential = await this.webauthn.verifyRegistration({ ...this.settings, challenge, response });
+			credential = await this.webauthn.verifyRegistration({
+				...this.settings,
+				origin: this.currentOrigin(),
+				challenge,
+				response,
+			});
 		} catch {
 			throw new PasskeyRegistrationError("verification");
 		}
@@ -109,7 +115,7 @@ export class PasskeyRegistration implements IPasskeyRegistration {
 	}
 
 	private requireSession(token: string | undefined, origin: string | undefined): EnrollmentSession {
-		if (origin !== this.settings.origin) throw new PasskeyRegistrationError("origin");
+		if (!origin || origin !== this.currentOrigin()) throw new PasskeyRegistrationError("origin");
 		const session = this.sessions.verifyEnrollmentSession(token);
 		if (!session) throw new PasskeyRegistrationError("session");
 		return session;

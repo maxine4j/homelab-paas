@@ -1,6 +1,13 @@
-import { uiPaasReleaseTracks, type UiGitRefresh } from "@homelab-paas/shared-contracts";
+import {
+	ingressNetworkSchema,
+	uiPaasReleaseTracks,
+	type UiGitRefresh,
+	type UiTailscaleStatus,
+	type UiTailscaleRecoveryRequest,
+} from "@homelab-paas/shared-contracts";
 import { bodyParser } from "@koa/bodyparser";
 import Router from "@koa/router";
+import type { Context, Middleware } from "koa";
 import { z } from "zod";
 
 import { ConfigEditError } from "../config/paas-config.ts";
@@ -15,10 +22,10 @@ import {
 	type IServiceRedeployer,
 } from "../reconciler/reconciler-service.ts";
 import type { IVersionDiscovery } from "../releases/version-discovery.ts";
-import type { ITailscaleManagement } from "../tailscale/tailscale-reconciler.ts";
 import { UpdateLaunchError, type IUpdateLauncher } from "../update/update-launcher.ts";
 import type { IUpdateStore } from "../update/update-store.ts";
 import { logger } from "../util/logger.ts";
+import type { IManagementCutover } from "./management-cutover.ts";
 import { PaasUiError, type IPaasUiService } from "./paas-ui-service.ts";
 import {
 	createPasskeyEnrollmentRouter,
@@ -45,6 +52,17 @@ const updatePath = "/cluster/update";
 const releaseTrack = z.enum(uiPaasReleaseTracks).default("stable");
 const updateRequest = z.strictObject({ image: z.string().regex(/^\S+$/), track: releaseTrack });
 const invalidUpdateRequest = "Invalid control-plane update request";
+const revision = z.string().min(1).max(128);
+const authKey = z
+	.string()
+	.max(1024)
+	.regex(/^\S+$/)
+	.refine((key) => key !== "[redacted]" && !/\p{Cc}/u.test(key));
+const gatewayRequests = {
+	enable: z.strictObject({ revision }),
+	enroll: z.strictObject({ revision, authKey }),
+	"re-enroll": z.strictObject({ revision, authKey }),
+};
 const updateLaunchStatus = { active: 409, "recovery-required": 409, ineligible: 409, unavailable: 503 } as const;
 
 /** Management API; configured sessions are verified even behind Envoy. */
@@ -59,7 +77,10 @@ export const createPaasUiRouter = (
 	passkeys?: PasskeyEnrollmentDependencies,
 	versions?: IVersionDiscovery,
 	update?: Pick<IUpdateLauncher, "launch" | "history"> & Pick<IUpdateStore, "readLatest" | "release">,
-	tailscale?: ITailscaleManagement,
+	tailscale?: { getStatus(): UiTailscaleStatus },
+	enrollment?: (revision: string, authKey: string | undefined, allowed: () => boolean) => Promise<void>,
+	cutover?: IManagementCutover,
+	recover?: (request: UiTailscaleRecoveryRequest, allowed: () => boolean) => Promise<boolean>,
 ): Router<ManagementRequestState> => {
 	const router = new Router<ManagementRequestState>({ prefix: "/api/ui" });
 	router.use(async (context, next) => {
@@ -76,7 +97,9 @@ export const createPaasUiRouter = (
 			}
 			await next();
 		} catch (error) {
-			logger.error({ err: error }, "Management API request failed");
+			if (/^\/api\/ui\/cluster\/(?:tailscale|management-cutover|config)(?:\/|$)/.test(context.path))
+				logger.error("Cluster configuration request failed");
+			else logger.error({ err: error }, "Management API request failed");
 			if (error instanceof UpdateLaunchError) {
 				context.status = updateLaunchStatus[error.code];
 				context.body =
@@ -145,6 +168,31 @@ export const createPaasUiRouter = (
 		if (!secrets) throw new SecretEditError("unavailable");
 		context.body = await secrets.read(context.params["serviceId"]!);
 	});
+	const currentSession = (context: Context) =>
+		sessions?.verifyManagementSession(readManagementSessionCookie(context));
+	const guardedWrite: Middleware<ManagementRequestState> = async (context, next) => {
+		if (!context.state.managementSession) {
+			context.status = 401;
+			return;
+		}
+		const origin = managementOrigin?.();
+		if (!origin || context.get("origin") !== origin || context.get("x-paas-config") !== "1") {
+			context.status = 403;
+			return;
+		}
+		if (!context.is("application/json")) {
+			context.status = 415;
+			return;
+		}
+		await next();
+	};
+	const smallJson = bodyParser({
+		enableTypes: ["json"],
+		jsonLimit: "4kb",
+		onError(error) {
+			throw new UiRequestError("status" in error && error.status === 413 ? 413 : 400);
+		},
+	});
 	if (tailscale) {
 		const path = "/cluster/tailscale";
 		router.get(path, (context) => {
@@ -154,49 +202,59 @@ export const createPaasUiRouter = (
 			}
 			context.body = tailscale.getStatus();
 		});
-		router.post(
-			`${path}/re-enroll`,
-			async (context, next) => {
-				if (!context.state.managementSession) {
-					context.status = 401;
-					return;
-				}
-				if (
-					context.get("origin") !== (managementOrigin?.() ?? `${context.protocol}://${context.host}`)
-					|| context.get("x-paas-config") !== "1"
-				) {
-					context.status = 403;
-					return;
-				}
-				if (!context.is("application/json")) {
-					context.status = 415;
-					return;
-				}
-				await next();
-			},
-			bodyParser({
-				enableTypes: ["json"],
-				jsonLimit: "4kb",
-				onError(error) {
-					throw new UiRequestError(
-						"status" in error && error.status === 413 ? 413 : 400,
-						"Invalid Tailscale recovery request",
-					);
-				},
-			}),
-			(context) => {
-				const request = z
-					.strictObject({
-						authKey: z
-							.string()
-							.max(1024)
-							.regex(/^\S+$/)
-							.refine((key) => key !== "[redacted]" && !/\p{Cc}/u.test(key)),
-					})
-					.safeParse(context.request.body);
-				context.status = !request.success ? 400 : tailscale.requestRecovery(request.data) ? 202 : 409;
-			},
-		);
+		router.post(`${path}/re-enroll`, guardedWrite, smallJson, async (context) => {
+			const request = gatewayRequests["re-enroll"].safeParse(context.request.body);
+			if (!request.success) throw new UiRequestError(400);
+			const allowed = () => Boolean(currentSession(context)) && context.get("origin") === managementOrigin?.();
+			if (!allowed()) {
+				context.status = 403;
+				return;
+			}
+			if (!recover) throw new ConfigEditError("unavailable");
+			context.status = (await recover(request.data, allowed)) ? 202 : 409;
+		});
+		for (const action of ["enable", "enroll"] as const) {
+			router.post(`${path}/${action}`, guardedWrite, smallJson, async (context) => {
+				const request = gatewayRequests[action].safeParse(context.request.body);
+				if (!request.success) throw new UiRequestError(400);
+				if (!enrollment) throw new ConfigEditError("unavailable");
+				const key =
+					"authKey" in request.data && typeof request.data.authKey === "string"
+						? request.data.authKey
+						: undefined;
+				await enrollment(
+					request.data.revision,
+					key,
+					() => Boolean(currentSession(context)) && context.get("origin") === managementOrigin?.(),
+				);
+				context.status = 202;
+			});
+		}
+	}
+	if (cutover) {
+		router.post("/cluster/management-cutover/prepare", guardedWrite, smallJson, (context) => {
+			const request = z.strictObject({ revision, network: ingressNetworkSchema }).safeParse(context.request.body);
+			if (!request.success) throw new UiRequestError(400);
+			const session = currentSession(context);
+			if (!session || context.get("origin") !== managementOrigin?.()) {
+				context.status = 403;
+				return;
+			}
+			context.body = cutover.prepare(session, request.data.revision, request.data.network);
+		});
+		router.post("/cluster/management-cutover/apply", guardedWrite, smallJson, async (context) => {
+			const request = z.strictObject({ attemptId: z.string().min(1).max(128) }).safeParse(context.request.body);
+			if (!request.success) throw new UiRequestError(400);
+			const handedOff = Promise.withResolvers<void>();
+			context.res.once("finish", handedOff.resolve);
+			context.res.once("close", handedOff.resolve);
+			await cutover.apply(
+				request.data.attemptId,
+				() => (context.get("origin") === managementOrigin?.() ? currentSession(context) : undefined),
+				() => (context.res.destroyed || context.res.writableFinished ? Promise.resolve() : handedOff.promise),
+			);
+			context.status = 202;
+		});
 	}
 	router.put(
 		"/services/:serviceId/secrets",

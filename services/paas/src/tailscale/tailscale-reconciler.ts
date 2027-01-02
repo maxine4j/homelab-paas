@@ -1,4 +1,4 @@
-import type { UiTailscaleRecoveryRequest, UiTailscaleStatus } from "@homelab-paas/shared-contracts";
+import type { UiTailscaleStatus } from "@homelab-paas/shared-contracts";
 
 import type { IPaasConfig } from "../config/paas-config.ts";
 import { createLogger } from "../util/logger.ts";
@@ -8,7 +8,7 @@ import type { ITailscaleEnrollment } from "./tailscale-enrollment.ts";
 
 export interface ITailscaleManagement {
 	getStatus(): UiTailscaleStatus;
-	requestRecovery(request: UiTailscaleRecoveryRequest): boolean;
+	requestRecovery(authKey: string): boolean;
 }
 
 interface GatewayConfig {
@@ -51,9 +51,14 @@ export class TailscaleReconciler implements ITailscaleManagement {
 		return structuredClone(this.status);
 	}
 
-	requestRecovery({ authKey }: UiTailscaleRecoveryRequest): boolean {
+	canEnroll(): boolean {
+		return !this.stopped && !this.running && !this.recovery && this.status.state === "waiting-for-key";
+	}
+
+	requestRecovery(authKey: string): boolean {
 		if (
-			!this.config.getTailscaleClaim()
+			this.stopped
+			|| !this.config.getTailscaleClaim()
 			|| this.status.state !== "recovery-required"
 			|| this.recovery !== undefined
 			|| this.running

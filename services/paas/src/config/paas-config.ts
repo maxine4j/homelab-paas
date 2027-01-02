@@ -1,5 +1,6 @@
 import type {
 	JsonValue,
+	IngressNetwork,
 	ParsedServiceDescriptor,
 	ServiceDescriptor,
 	UiConfigField,
@@ -172,6 +173,7 @@ export class PaasConfig implements IPaasConfig {
 					|| path === "version"
 					|| path.startsWith("metadata.")
 					|| path.startsWith("ingress.")
+					|| path === "tailscale.authKey"
 					|| (!secret && JSON.stringify(safe) !== JSON.stringify(comparable)),
 			});
 		};
@@ -182,7 +184,7 @@ export class PaasConfig implements IPaasConfig {
 				kind: "secret",
 				configured: false,
 				managedByEnvironment: false,
-				readOnly: false,
+				readOnly: true,
 			});
 		return { config: this.sanitize(current), revision: this.document!.revision, fields };
 	}
@@ -190,6 +192,63 @@ export class PaasConfig implements IPaasConfig {
 	getTailscaleClaim(): { revision: string; authKey?: string } | undefined {
 		const tailscale = this.requireConfig().tailscale;
 		return tailscale && { revision: this.document!.revision, authKey: tailscale.authKey };
+	}
+
+	getRevision(): string {
+		return this.document!.revision;
+	}
+
+	saveTailscaleEnrollment(revision: string, authKey: string | undefined, eligible: () => boolean): Promise<void> {
+		return this.editIngress(revision, (candidate) => {
+			const claim = this.getTailscaleClaim();
+			if (!eligible() || (authKey === undefined ? claim !== undefined : !claim || claim.authKey !== undefined))
+				throw new ConfigEditError("conflict");
+			candidate["tailscale"] = authKey === undefined ? {} : { authKey };
+		});
+	}
+
+	saveManagementNetwork(revision: string, network: IngressNetwork, claimProof: () => boolean): Promise<void> {
+		return this.editIngress(
+			revision,
+			(candidate) => {
+				if (!claimProof() || !this.getTlsConfig() || network === this.getIngressConfig().management.network)
+					throw new ConfigEditError("conflict");
+				candidate["ingress"] = { ...(candidate["ingress"] as object), management: { network } };
+			},
+			false,
+		);
+	}
+
+	admitTailscaleRecovery(revision: string, request: () => boolean): Promise<boolean> {
+		return this.serial(async () => {
+			const document = await this.store.read().catch(() => {
+				throw new ConfigEditError("unavailable");
+			});
+			return document.revision === revision && this.getRevision() === revision && request();
+		});
+	}
+
+	private editIngress(
+		revision: string,
+		edit: (candidate: Record<string, unknown>) => void,
+		notify = true,
+	): Promise<void> {
+		return this.serial(async () => {
+			try {
+				const document = await this.store.read();
+				if (document.revision !== revision || this.getRevision() !== revision)
+					throw new ConfigEditError("conflict");
+				const candidate = structuredClone(document.value) as Record<string, unknown>;
+				edit(candidate);
+				const next = this.parseDocument(candidate);
+				this.document = await this.store.write(candidate, revision);
+				this.current = next;
+				if (notify) this.changes?.publish({ desiredInputs: true });
+			} catch (error) {
+				if (error instanceof ConfigEditError) throw error;
+				throw new ConfigEditError(error instanceof ConfigRevisionConflict ? "conflict" : "unavailable");
+			}
+		});
 	}
 
 	consumeTailscaleKey(revision: string, authKey: string): Promise<boolean> {
@@ -509,8 +568,11 @@ export function parseConfig(value: unknown): PlatformConfig {
 		throw new Error("Invalid platform configuration: Tailscale management ingress requires TLS");
 	if (data.auth) {
 		data.ingress.httpsPort ??= 443;
-		if (data.ingress.httpPort === data.ingress.httpsPort || "auth" in data.services)
-			throw new Error("Invalid platform configuration: check ingress ports and reserved auth hostname");
+		if (
+			data.ingress.httpPort === data.ingress.httpsPort
+			|| ["auth", "paas-tailnet-probe", "paas-internet-probe"].some((id) => Object.hasOwn(data.services, id))
+		)
+			throw new Error("Invalid platform configuration: check ingress ports and reserved platform hostnames");
 	}
 	if (data.tailscale && (data.ingress.httpPort === 18443 || data.ingress.httpsPort === 18443))
 		throw new Error("Invalid platform configuration: Tailscale reserves ingress port 18443");

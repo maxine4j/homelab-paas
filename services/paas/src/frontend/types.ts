@@ -1,5 +1,15 @@
 import type { DockerContainerDetails, ServiceContainer } from "../docker/types.ts";
 import type { ManagementSession } from "../ingress/auth/types.ts";
+import type { PlatformAuthority } from "../ingress/types.ts";
+
+export interface CutoverAttempt {
+	sessionId: string;
+	source: PlatformAuthority;
+	probe: PlatformAuthority;
+	revision: string;
+	expiresAt: number;
+	proved: boolean;
+}
 
 export interface ManagementRequestState {
 	managementSession?: ManagementSession;

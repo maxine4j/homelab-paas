@@ -1,3 +1,5 @@
+import type { UiIngressDnsStatus } from "@homelab-paas/shared-contracts";
+
 import { createLogger } from "../../util/logger.ts";
 import type { ISleep } from "../../util/sleep.ts";
 import { DnsProviderError, type IIngressDnsClient } from "./digitalocean-ingress-dns-client.ts";
@@ -46,6 +48,9 @@ export class IngressDnsReconciler implements IIngressDnsReconciler {
 	private timer: AbortController | undefined;
 	private failures = 0;
 	private providerDelay = 0;
+	private readonly observed = new Map<string, UiIngressDnsStatus>();
+	private observation: { generation: number; current: () => boolean } | undefined;
+	private unavailable: UiIngressDnsStatus["code"] = "unknown";
 
 	constructor(
 		private readonly client: IIngressDnsClient,
@@ -55,6 +60,12 @@ export class IngressDnsReconciler implements IIngressDnsReconciler {
 		private readonly sleep: ISleep,
 		private readonly runTask: (work: () => Promise<boolean>) => Promise<boolean> = (work) => work(),
 	) {}
+
+	getStatus(hostname: string): UiIngressDnsStatus {
+		if (this.observation?.generation !== this.generation || !this.observation.current())
+			return { code: "waiting-for-route", hostname };
+		return this.observed.get(hostname) ?? { code: this.unavailable, hostname };
+	}
 
 	trigger(): void {
 		if (this.cancellation.signal.aborted) return;
@@ -130,6 +141,9 @@ export class IngressDnsReconciler implements IIngressDnsReconciler {
 			const { intent } = snapshot;
 			const current = () =>
 				!this.cancellation.signal.aborted && generation === this.generation && snapshot.isCurrent();
+			this.observation = { generation, current };
+			this.observed.clear();
+			this.unavailable = "unknown";
 			const state = await this.store.read();
 			const actions = (await this.store.readActions()).filter(({ id }) => !Object.hasOwn(state.actions, id));
 			const names = new Set([
@@ -139,6 +153,7 @@ export class IngressDnsReconciler implements IIngressDnsReconciler {
 			if (!current()) return generation === this.generation;
 			for (const name of names) {
 				if (intent.target(name) !== "hold") continue;
+				this.observed.set(name, { code: "waiting-for-route", hostname: name });
 				const own = state.owners.find((entry) => entry.name === name);
 				if (!own?.held)
 					this.log.info(
@@ -168,12 +183,17 @@ export class IngressDnsReconciler implements IIngressDnsReconciler {
 				if (!current() || this.providerDelay) break;
 				const entry = state.owners.find((owner) => owner.name === name);
 				const target = intent.target(name);
-				if (entry?.held || target === "hold" || (!entry && !Array.isArray(target))) continue;
+				if (entry?.held) {
+					this.observed.set(name, { code: "manual", hostname: name });
+					continue;
+				}
+				if (target === "hold" || (!entry && !Array.isArray(target))) continue;
 				const zone = zoneFor(zones, name);
 				try {
 					if (!zone || (entry && zone !== entry.zone))
 						throw new DnsConflict("Managed zone missing or changed");
 					await this.reconcileName({ zone, name }, entry, target, state, intent, zones, current);
+					if (current()) this.observed.set(name, { code: "verified", hostname: name });
 				} catch (error) {
 					retry = this.report(error, { zone: entry?.zone ?? zone, name }) || retry;
 				}
@@ -462,9 +482,15 @@ export class IngressDnsReconciler implements IIngressDnsReconciler {
 	private report(error: unknown, owner?: { zone?: string; name: string }): boolean {
 		if (this.cancellation.signal.aborted) return false;
 		const conflict = error instanceof DnsConflict;
+		const code = conflict ? "ownership-conflict" : error instanceof DnsProviderError ? "provider-retry" : "unknown";
+		if (owner) this.observed.set(owner.name, { code, hostname: owner.name });
+		else this.unavailable = code;
 		if (error instanceof DnsProviderError) this.providerDelay = Math.max(this.providerDelay, error.retryAfterMs);
-		const reason =
-			conflict || error instanceof DnsProviderError ? error.message : "DNS state or snapshot unavailable";
+		const reason = conflict
+			? error.message
+			: code === "provider-retry"
+				? "DNS provider request unavailable"
+				: "DNS state or snapshot unavailable";
 		this.log.warn(
 			{
 				targetHost: owner?.name,

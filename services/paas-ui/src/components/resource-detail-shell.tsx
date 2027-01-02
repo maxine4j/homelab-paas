@@ -3,6 +3,7 @@ import { ExternalLink } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { ResourceDetailTabs } from "./detail-tabs.tsx";
+import { IngressHosts } from "./ingress-hosts.tsx";
 import { StatusBadges } from "./status-badge.tsx";
 
 export const ResourceDetailShell = ({
@@ -27,13 +28,17 @@ export const ResourceDetailShell = ({
 					{resource && <StatusBadges health={resource.health} sync={resource.sync} />}
 				</div>
 				<div className='resource-ingress-links'>
-					{[...new Set([resource?.primaryUrl, resource?.url])]
-						.filter((url) => url !== undefined)
-						.map((url) => (
-							<a key={url} className='primary-web-link' href={url} target='_blank' rel='noreferrer'>
-								{url} <ExternalLink aria-hidden='true' />
-							</a>
-						))}
+					{resource?.ingressHosts ? (
+						<IngressHosts hosts={resource.ingressHosts} />
+					) : (
+						[...new Set([resource?.primaryUrl, resource?.url])]
+							.filter((url) => url !== undefined)
+							.map((url) => (
+								<a key={url} className='primary-web-link' href={url} target='_blank' rel='noreferrer'>
+									{url} <ExternalLink aria-hidden='true' />
+								</a>
+							))
+					)}
 				</div>
 			</div>
 		</div>

@@ -1,3 +1,5 @@
+import type { IngressNetwork } from "./service-descriptor.ts";
+
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 
 export interface UiConfigField {
@@ -112,13 +114,20 @@ export interface UiHealthTimeline {
 	observedAt: number;
 }
 
+export interface UiIngressHost {
+	hostname: string;
+	kind: "resource" | "primary";
+	desired?: { network: IngressNetwork; auth: boolean };
+	active?: { network: IngressNetwork; auth: boolean; url: string };
+}
+
 export interface UiResource {
 	healthTimeline?: UiHealthTimeline;
 	resourceId: string;
 	sync: SyncStatus;
 	health: HealthStatus;
 	type: string;
-	/** Desired web or static ingress URLs; presence does not imply readiness. */
+	ingressHosts?: UiIngressHost[];
 	url?: string;
 	primaryUrl?: string;
 	config?: JsonValue;
@@ -258,7 +267,21 @@ export interface UiPaasUpdateConflict {
 	attemptId?: string;
 }
 export interface UiTailscaleRecoveryRequest {
+	revision: string;
 	authKey: string;
+}
+
+export interface UiIngressDnsStatus {
+	code: "manual" | "waiting-for-route" | "provider-retry" | "ownership-conflict" | "unknown" | "verified";
+	hostname?: string;
+}
+
+export interface UiManagementCutover {
+	attemptId: string;
+	probeUrl: string;
+	targetOrigin: string;
+	network: IngressNetwork;
+	expiresAt: number;
 }
 
 export interface UiTailscaleStatus {
@@ -289,4 +312,12 @@ export interface UiTailscaleStatus {
 	addresses: string[];
 	forwardingReady: boolean;
 	observedAt?: string;
+	revision?: string;
+	management?: {
+		requested: IngressNetwork;
+		route: "confirmed" | "pending" | "unavailable";
+		active?: { origin: string; network: IngressNetwork };
+		auth?: { origin: string; network: IngressNetwork };
+	};
+	dns?: UiIngressDnsStatus;
 }

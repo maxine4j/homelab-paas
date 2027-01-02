@@ -7,6 +7,7 @@ import { DetailTabs } from "../components/detail-tabs.tsx";
 import type { Route } from "../types.ts";
 import { AuthSettings } from "./auth-settings.tsx";
 import { PaasVersions } from "./paas-versions.tsx";
+import { TailscaleSettings } from "./tailscale-settings.tsx";
 
 export const ClusterPage = ({
 	cluster,
@@ -78,6 +79,11 @@ export const ClusterPage = ({
 						))}
 					</dl>
 				</section>
+				<TailscaleSettings
+					baseDomain={String(
+						cluster.fields.find((field) => field.path === "ingress.baseDomain")?.value ?? "",
+					)}
+				/>
 				<ConfigEditor snapshot={cluster} />
 			</>
 		) : (

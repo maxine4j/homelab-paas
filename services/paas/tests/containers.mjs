@@ -119,7 +119,7 @@ try {
 		} catch {
 			await run(["pull", envoy]);
 		}
-		await loadImages(mode !== "integration");
+		await loadImages(mode !== "integration" || gateway);
 	}
 	if (mode !== "e2e") {
 		const flags = gateway ? ["-e", "PAAS_TEST_TAILSCALE_GATEWAY=1"] : [];

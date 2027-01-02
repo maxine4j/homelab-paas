@@ -133,7 +133,11 @@ test("issues passkey sessions with distinct IDs and authorizes workloads without
 	});
 	expect(await f.service.authorize("private", first, "private;v2-internet-session-web")).toEqual({ userId: "ALICE" });
 	expect(f.service.verifyEnrollmentSession(first)).toBeUndefined();
-	expect(f.service.verifyManagementSession(first)).toEqual({ userId: "ALICE", canEnrollPasskeys: false });
+	expect(f.service.verifyManagementSession(first)).toEqual({
+		userId: "ALICE",
+		sessionId: "random-nonce",
+		canEnrollPasskeys: false,
+	});
 	expect(f.provider.fetchAccessToken).not.toHaveBeenCalled();
 	expect(f.provider.fetchUserDetails).not.toHaveBeenCalled();
 });
@@ -142,7 +146,11 @@ test("checks the current allowlist for issuance, existing sessions and enrollmen
 	const f = fixture();
 	const login = f.service.beginLogin("https://demo.example.test/");
 	const github = await f.service.completeLogin("code", login.state, "random-nonce");
-	expect(f.service.verifyManagementSession(github.session)).toEqual({ userId: "alice", canEnrollPasskeys: true });
+	expect(f.service.verifyManagementSession(github.session)).toMatchObject({
+		userId: "alice",
+		sessionId: expect.any(String),
+		canEnrollPasskeys: true,
+	});
 	const passkey = f.service.issuePasskeySession("alice");
 	expect(f.tokens.verify(passkey, "session")?.sessionId).not.toBe(
 		f.tokens.verify(github.session, "session")?.sessionId,
@@ -162,7 +170,11 @@ test("requires both GitHub provenance and a session ID for enrollment", () => {
 		const token = f.tokens.issue({ userId: "alice", ...provenance }, "session");
 		expect(f.service.verifyAuthCookie(token)).toEqual({ userId: "alice" });
 		expect(f.service.verifyEnrollmentSession(token)).toBeUndefined();
-		expect(f.service.verifyManagementSession(token)).toEqual({ userId: "alice", canEnrollPasskeys: false });
+		expect(f.service.verifyManagementSession(token)).toEqual({
+			userId: "alice",
+			sessionId: f.tokens.verify(token, "session")?.sessionId,
+			canEnrollPasskeys: false,
+		});
 	}
 });
 

@@ -24,6 +24,11 @@ export const selectPlatformIngress = (config: IPaasConfig, routes: Record<string
 	return {
 		management: select(baseDomain, management.network),
 		auth: authenticated ? select(authHostname(baseDomain), publicLogin ? "internet" : "tailscale") : undefined,
+		probe: authenticated
+			? management.network === "internet"
+				? select(`paas-tailnet-probe.${baseDomain}`, "tailscale")
+				: select(`paas-internet-probe.${baseDomain}`, "internet")
+			: undefined,
 	};
 };
 

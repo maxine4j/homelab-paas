@@ -35,6 +35,8 @@ import { CachedPaasUiService } from "./frontend/cached-paas-ui-service.ts";
 import { createFrontendRouter } from "./frontend/frontend-router.ts";
 import { FrontendService } from "./frontend/frontend-service.ts";
 import { DirectoryUiFiles } from "./frontend/frontend-store.ts";
+import { ManagementCutover } from "./frontend/management-cutover.ts";
+import { createManagementProbeRouter } from "./frontend/management-probe-router.ts";
 import { ManagementRefreshService } from "./frontend/management-refresh-service.ts";
 import { ManagementStateTask } from "./frontend/management-state-task.ts";
 import { createPaasUiRouter } from "./frontend/paas-ui-router.ts";
@@ -392,6 +394,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	};
 	const platformHttp = new PlatformHttp(platformAdmission);
 	const platform = () => platformAdmission.current();
+	const cutover = new ManagementCutover(config, networking, platform, Date.now, nanoid);
 	let sessions: AuthService | undefined;
 	const app = new Koa().use(createMetricsMiddleware(metrics, Date.now)).use(createRequestLogger());
 	if (secureIngress)
@@ -414,7 +417,8 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	const frontend = new FrontendService(
 		new DirectoryUiFiles(fileURLToPath(new URL("../../paas-ui/dist", import.meta.url)), lstat, readFileBytes),
 	);
-	const managementOrigin = (): string => selectPlatform({}).management!.origin;
+	const managementOrigin = (): string =>
+		secureIngress ? (platform().management?.origin ?? "") : selectPlatform({}).management!.origin;
 	const certificates = new FileCertificateStore(`${STATE_DIRECTORY}/envoy`, readFile, secureWrite);
 	let renewal: TlsCertRenewalTask | undefined;
 	let passkeyEnrollment: PasskeyEnrollmentDependencies | undefined;
@@ -457,11 +461,12 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 				credentials,
 				authOrigin: () => platform().auth?.origin,
 				registration: new PasskeyRegistration(
-					{ rpId: baseDomain, origin: managementOrigin() },
+					{ rpId: baseDomain, origin: selectPlatform({}).management!.origin },
 					auth,
 					credentials,
 					webauthn,
 					new PasskeyAttempts(Date.now),
+					managementOrigin,
 				),
 			};
 			passkeys = new PasskeyAuthentication(
@@ -514,12 +519,24 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		events,
 		health,
 		dockerLogs,
+		() => {
+			const confirmed = networking.getConfirmedDnsRoutes();
+			if (!confirmed) return undefined;
+			return Object.fromEntries(
+				Object.entries(confirmed.routes).filter(
+					([, endpoint]) =>
+						(endpoint.network === "internet" || confirmed.gatewayReady)
+						&& (!endpoint.auth || !secureIngress || platform().auth),
+				),
+			);
+		},
 	);
 	const uiService = new CachedPaasUiService(
 		inspection,
 		config,
 		changes,
 		new HealthHistoryService(new HealthHistoryStore(state), Date.now),
+		inspection,
 	);
 	serviceSnapshots = () => uiService.listServices();
 	const managementState = new ManagementStateTask(health, uiService);
@@ -610,8 +627,52 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			history: () => updateLauncher.history(),
 			release: (attemptId) => updateStore.release(attemptId),
 		},
-		tailscale,
+		{
+			getStatus: () => {
+				const { baseDomain, management } = config.getIngressConfig();
+				const { management: active, auth } = platform();
+				const route =
+					active?.network === management.network
+						? "confirmed"
+						: active || networking.isPlatformCutoverPending()
+							? "pending"
+							: "unavailable";
+				return {
+					...tailscale.getStatus(),
+					revision: config.getRevision(),
+					management: {
+						requested: management.network,
+						route,
+						active: active && { origin: active.origin, network: active.network },
+						auth: auth && { origin: auth.origin, network: auth.network },
+					},
+					dns: config.getTlsConfig()?.dns.reconcileTailscale
+						? ingressDns.getStatus(baseDomain)
+						: { code: "manual", hostname: baseDomain },
+				};
+			},
+		},
+		(revision, key, allowed) =>
+			config.saveTailscaleEnrollment(
+				revision,
+				key,
+				() =>
+					allowed()
+					&& (key === undefined ? tailscale.getStatus().state === "disabled" : tailscale.canEnroll()),
+			),
+		secureIngress ? cutover : undefined,
+		({ revision, authKey }, allowed) =>
+			config.admitTailscaleRecovery(revision, () => allowed() && tailscale.requestRecovery(authKey)),
 	);
+	if (secureIngress)
+		app.use(
+			createManagementProbeRouter(
+				platformHttp,
+				platform,
+				(token) => sessions?.verifyManagementSession(token),
+				cutover,
+			).routes(),
+		);
 	app.use(ui.routes()).use(ui.allowedMethods());
 	app.use(createFrontendRouter(frontend, authAuthority).routes());
 	let workloadIngressReady = false;

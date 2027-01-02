@@ -39,6 +39,10 @@ export class CachedPaasUiService implements IPaasUiService, IUiStateCache {
 		private readonly config: IPaasConfig,
 		private readonly changes: IChangeBus,
 		private readonly history: IHealthHistoryService,
+		private readonly ingress?: {
+			observeIngress(serviceId: string, resource: UiResource): UiResource;
+			observeServiceIngress(service: UiService): UiService;
+		},
 	) {}
 
 	getCluster(): Promise<UiCluster> {
@@ -78,14 +82,16 @@ export class CachedPaasUiService implements IPaasUiService, IUiStateCache {
 
 	async getService(serviceId: string): Promise<UiService> {
 		this.assertService(serviceId);
-		return this.read(this.services, serviceId, () => this.observe(serviceId));
+		const service = await this.read(this.services, serviceId, () => this.observe(serviceId));
+		return this.ingress?.observeServiceIngress(service) ?? service;
 	}
 
 	async getResource(serviceId: string, resourceId: string): Promise<UiResource> {
 		this.assertService(serviceId);
-		return this.read(this.resources, JSON.stringify([serviceId, resourceId]), async () =>
+		const resource = await this.read(this.resources, JSON.stringify([serviceId, resourceId]), async () =>
 			this.ui.getResource(serviceId, resourceId, await this.getService(serviceId)),
 		);
+		return this.ingress?.observeIngress(serviceId, resource) ?? resource;
 	}
 
 	getEvents(serviceId: string): Promise<UiServiceEvent[]> {

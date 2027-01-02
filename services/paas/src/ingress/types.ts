@@ -9,4 +9,5 @@ export interface PlatformAuthority {
 export interface PlatformIngress {
 	management?: PlatformAuthority;
 	auth?: PlatformAuthority;
+	probe?: PlatformAuthority;
 }

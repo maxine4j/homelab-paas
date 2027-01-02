@@ -5,6 +5,7 @@ import { parseConfig, decodeDescriptorYaml } from "../config/paas-config.ts";
 import type { DockerContainerDetails } from "../docker/types.ts";
 import type { IResourceHealthReader } from "../health/resource-health-service.ts";
 import { ResourceRoutingPolicy } from "../reconciler/networking/resource-routing-policy.ts";
+import type { Endpoint } from "../reconciler/networking/types.ts";
 import { ResourceSpecification } from "../reconciler/resource-specification.ts";
 import type { IDashboardInspector } from "../reconciler/resources/dashboard/types.ts";
 import { ResourceStatusService } from "../status/resource-status-service.ts";
@@ -124,6 +125,7 @@ const fixture = (
 	health: HealthStatus = "Degraded",
 	paused = false,
 	dashboards?: { inspect: IDashboardInspector["inspect"] },
+	confirmedIngress?: () => Readonly<Record<string, Endpoint>> | undefined,
 ) => {
 	const config = parseConfig({
 		version: 1,
@@ -175,6 +177,7 @@ const fixture = (
 		},
 	]);
 	const refineStatus = vi.fn<IResourceHealthReader["refineStatus"]>((status) => status);
+	const platformConfig = testConfig(config);
 	const service = new PaasUiService(
 		new ResourceRoutingPolicy(),
 		new ResourceStatusService(
@@ -186,7 +189,7 @@ const fixture = (
 			undefined,
 			dashboards,
 		),
-		testConfig(config),
+		platformConfig,
 		{ fetchFile, readCommit },
 		decodeDescriptorYaml,
 		{
@@ -211,10 +214,12 @@ const fixture = (
 		{ list: listEvents, append: async () => {} },
 		{ getStatus: (_serviceId, _resourceId, containers) => (containers.length ? health : "Missing"), refineStatus },
 		{ follow: followLogs, followControlPlane, followIngress },
+		confirmedIngress,
 	);
 	return {
 		service,
 		config,
+		platformConfig,
 		fetchFile,
 		readCommit,
 		listServiceContainers,
@@ -561,6 +566,42 @@ test("web inspection exposes resource URLs and only the primary service alias", 
 		primaryUrl: "http://demo.example.com",
 	});
 	expect((await f.service.getResource("demo", "db")).url).toBeUndefined();
+});
+
+test("projects confirmed resource and alias ownership independently from configured ingress", async () => {
+	const internet = { network: "internet", auth: false, address: "10.0.0.2", port: 80 } as const;
+	const tailnet = { ...internet, network: "tailscale", auth: true, static: true } as const;
+	let routes: Record<string, Endpoint> | undefined = {
+		"app.demo": { ...internet, primary: true },
+		"site.demo": tailnet,
+	};
+	const f = fixture("Healthy", false, undefined, () => routes);
+	f.platformConfig.getIngressConfig().httpsPort = 443;
+	f.fetchFile.mockResolvedValue({
+		revision: "new",
+		content: JSON.stringify({
+			...descriptor,
+			resources: {
+				app: descriptor.resources.app,
+				site: { type: "static", path: "/dist", primary: true, ingress: { network: "tailscale", auth: true } },
+			},
+		}),
+	});
+	const snapshot = await f.service.getService("demo");
+	const app = snapshot.resources.find((resource) => resource.resourceId === "app")!;
+	const site = snapshot.resources.find((resource) => resource.resourceId === "site")!;
+	expect(app.primaryUrl).toBe("https://demo.example.com");
+	expect(site.ingressHosts).toMatchObject([
+		{ kind: "resource", active: { network: "tailscale", auth: true, url: "https://site.demo.example.com:8443" } },
+		{ kind: "primary", desired: { network: "tailscale", auth: true } },
+	]);
+	routes = { "app.demo": internet, "site.demo": { ...tailnet, primary: true } };
+	expect(f.service.observeIngress("demo", app).primaryUrl).toBeUndefined();
+	expect(f.service.observeIngress("demo", site).primaryUrl).toBe("https://demo.example.com:8443");
+	routes = { "app.demo": internet };
+	expect(f.service.observeIngress("demo", site).ingressHosts?.every(({ active }) => !active)).toBe(true);
+	routes = undefined;
+	expect(f.service.observeIngress("demo", app).url).toBeUndefined();
 });
 
 test("management operations preserve causes for internal diagnostics", async () => {

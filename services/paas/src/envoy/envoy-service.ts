@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 import type { IPaasConfig } from "../config/paas-config.ts";
 import { passkeyClientAddressHeader } from "../ingress/auth/types.ts";
 import { resourceHostnames } from "../ingress/ingress-hostnames.ts";
-import { platformAuthPaths } from "../ingress/platform-http.ts";
+import { managementProbePath, platformAuthPaths } from "../ingress/platform-http.ts";
 import { selectPlatformIngress } from "../ingress/platform-ingress.ts";
 import type { PlatformIngress } from "../ingress/types.ts";
 import { routeBinding, routeBindingHeader } from "../reconciler/networking/route-binding.ts";
@@ -376,6 +376,22 @@ export class EnvoyService implements IEnvoyService {
 		const platformHosts = (network: Endpoint["network"]) => {
 			const cluster = platformCluster(network);
 			return [
+				...(platform.probe?.network === network
+					? [
+							{
+								name: "management-probe",
+								domains: [platform.probe.authority],
+								routes: ["OPTIONS", "POST"].map((method) => ({
+									match: {
+										path: managementProbePath,
+										headers: [{ name: ":method", string_match: { exact: method } }],
+									},
+									route: { cluster, timeout: requestTimeout },
+									typed_per_filter_config: authDisabled,
+								})),
+							},
+						]
+					: []),
 				...(platform.auth?.network === network ? [authHost(network)] : []),
 				...(platform.management?.network === network
 					? [
@@ -431,10 +447,12 @@ export class EnvoyService implements IEnvoyService {
 			},
 		});
 		const redirectDomains = [
-			...platformHosts("internet").flatMap(({ domains }) => {
-				const host = domains[0]!.split(":")[0]!;
-				return [host, `${host}:*`];
-			}),
+			...platformHosts("internet")
+				.filter(({ name }) => name !== "management-probe")
+				.flatMap(({ domains }) => {
+					const host = domains[0]!.split(":")[0]!;
+					return [host, `${host}:*`];
+				}),
 			...entries.flatMap(([id, endpoint]) => this.resourceHost(id, endpoint).domains),
 		];
 		return [

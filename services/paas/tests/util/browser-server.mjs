@@ -23,11 +23,15 @@ await execute("certutil", [
 ]);
 const domain = process.env["TEST_DOMAIN"];
 const address = process.env["ENVOY_ADDRESS"];
+const overrides = process.env["TEST_HOST_RESOLVER_OVERRIDES"];
 const server = await chromium.launchServer({
 	host: "0.0.0.0",
 	port: 3000,
 	env: { ...process.env, HOME: "/tmp/browser-home" },
-	args: [`--host-resolver-rules=MAP ${domain} ${address}, MAP *.${domain} ${address}`, "--no-proxy-server"],
+	args: [
+		`--host-resolver-rules=${overrides ? `${overrides}, ` : ""}MAP ${domain} ${address}, MAP *.${domain} ${address}`,
+		"--no-proxy-server",
+	],
 });
 console.log(server.wsEndpoint());
 for (const signal of ["SIGTERM", "SIGINT"])

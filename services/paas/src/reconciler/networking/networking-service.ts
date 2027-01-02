@@ -63,7 +63,7 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 	private confirmedTailnet: Record<string, Endpoint> = {};
 	private confirmedRoutes: Record<string, Endpoint> | undefined;
 	private dnsRevision = 0;
-	private settledDnsRevision = -1;
+	private pendingDnsChanges = 0;
 	private readonly dnsPolicies = new Map<string, ReadonlyMap<string, Endpoint["network"]>>();
 	private readonly ingressPolicies = new Map<string, { resourceIds: readonly string[]; tailnetAlias: boolean }>();
 
@@ -88,9 +88,35 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 		return this.platform !== undefined && this.platformNeedsDrain;
 	}
 
+	/** Holds the routing queue until the accepting HTTP response has been handed off. */
+	applyManagementCutover(
+		target: Endpoint["network"],
+		save: () => Promise<void>,
+		handoff: () => Promise<void>,
+	): Promise<void> {
+		const accepted = Promise.withResolvers<void>();
+		const operation = this.pending.then(async () => {
+			try {
+				if (target === "tailscale" && (!this.gatewayReady || !(await this.gatewayProbe?.())))
+					throw new IngressCutoverError();
+				await save();
+			} catch (error) {
+				accepted.reject(error);
+				return;
+			}
+			accepted.resolve();
+			await handoff();
+			this.platformNeedsDrain = true;
+			this.platform?.admission.update({});
+			await this.publish(await this.endpoints.getAll(), true);
+		});
+		this.track(operation);
+		return accepted.promise;
+	}
+
 	getConfirmedDnsRoutes(): ConfirmedIngressRoutes | undefined {
 		const revision = this.dnsRevision;
-		const isCurrent = () => revision === this.dnsRevision && revision === this.settledDnsRevision;
+		const isCurrent = () => revision === this.dnsRevision && this.pendingDnsChanges === 0;
 		if (!this.confirmedRoutes || !isCurrent()) return undefined;
 		return {
 			platform: this.confirmedPlatform,
@@ -152,7 +178,7 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 			this.appliedGatewayAddress = address;
 			this.gatewayConfirmed = true;
 		});
-		this.track(operation, () => changed);
+		this.track(operation, () => changed, false);
 		return operation;
 	}
 
@@ -277,14 +303,19 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 		return operation;
 	}
 
-	private track(operation: Promise<unknown>, notify: () => boolean = () => true): void {
-		const revision = ++this.dnsRevision;
+	private track(operation: Promise<unknown>, changed: () => boolean = () => true, invalidateOnQueue = true): void {
+		this.pendingDnsChanges++;
+		if (invalidateOnQueue) this.dnsRevision++;
 		this.pending = operation.then(
 			() => {
-				this.settledDnsRevision = revision;
-				if (notify()) this.ingressChanged?.();
+				this.pendingDnsChanges--;
+				if (!changed()) return;
+				if (!invalidateOnQueue) this.dnsRevision++;
+				this.ingressChanged?.();
 			},
 			() => {
+				this.pendingDnsChanges--;
+				if (!invalidateOnQueue) this.dnsRevision++;
 				this.confirmedRoutes = undefined;
 			},
 		);
@@ -318,11 +349,13 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 
 	private revokeTailnetPlatform(): void {
 		const current = this.platform?.admission.current();
-		if (current?.management?.network === "tailscale" || current?.auth?.network === "tailscale") {
-			this.platformNeedsDrain = true;
+		const servingTailnet = current?.management?.network === "tailscale" || current?.auth?.network === "tailscale";
+		if (servingTailnet || current?.probe?.network === "tailscale") {
+			this.platformNeedsDrain ||= servingTailnet;
 			this.platform?.admission.update({
 				management: current.management?.network === "internet" ? current.management : undefined,
 				auth: current.auth?.network === "internet" ? current.auth : undefined,
+				probe: current.probe?.network === "internet" ? current.probe : undefined,
 			});
 		}
 	}
@@ -348,7 +381,11 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 				await this.envoy.configureRoutes(routes, true, this.gatewayAddress, this.gatewayReady, retained);
 				await this.envoy.waitForDrain();
 			} else if (changed) throw new IngressCutoverError();
-			const next = { management: retained.management ?? management, auth: retained.auth ?? auth };
+			const next = {
+				management: retained.management ?? management,
+				auth: retained.auth ?? auth,
+				probe: available(desired.probe),
+			};
 			await this.envoy.configureRoutes(routes, verify || changed, this.gatewayAddress, this.gatewayReady, next);
 			const admitsTailnet = next.management?.network === "tailscale" || next.auth?.network === "tailscale";
 			if ((changed || verify) && admitsTailnet && !(await this.gatewayProbe?.())) {

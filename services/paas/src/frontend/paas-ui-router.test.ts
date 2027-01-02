@@ -96,11 +96,12 @@ const fixture = async (
 		admission: "idle" as const,
 	}));
 	const release = vi.fn(async (_id: string) => {});
+	let fixtureOrigin = "";
 	const router = createPaasUiRouter(
 		service,
 		{ refreshOne, refreshAll },
 		authenticated === "unconfigured" ? undefined : { verifyManagementSession },
-		updateStatus ? () => updateOrigin : undefined,
+		updateStatus ? () => updateOrigin : tailscale ? () => fixtureOrigin : undefined,
 		{
 			redeploy,
 		},
@@ -110,6 +111,10 @@ const fixture = async (
 		{ discover },
 		{ launch, readLatest, history, release },
 		tailscale,
+		undefined,
+		undefined,
+		async ({ revision, authKey }, allowed) =>
+			revision === "revision" && allowed() && Boolean(tailscale?.requestRecovery(authKey)),
 	);
 	const responseClosed = Promise.withResolvers<void>();
 	const requestHandled = Promise.withResolvers<void>();
@@ -123,6 +128,7 @@ const fixture = async (
 		}
 	});
 	const server = await startTestApi(app.use(router.routes()).use(router.allowedMethods()));
+	fixtureOrigin = server.origin;
 	return {
 		...server,
 		calls,
@@ -157,8 +163,11 @@ test("Tailscale status and recovery require an authenticated session and recover
 	const unauthenticated = await fixture("unconfigured", undefined, tailscale);
 	const authenticated = await fixture(true, undefined, tailscale);
 	const path = "/api/ui/cluster/tailscale";
-	const post = (origin: string, headers: Record<string, string>, body = JSON.stringify({ authKey })) =>
-		fetch(`${origin}${path}/re-enroll`, { method: "POST", headers, body });
+	const post = (
+		origin: string,
+		headers: Record<string, string>,
+		body = JSON.stringify({ revision: "revision", authKey }),
+	) => fetch(`${origin}${path}/re-enroll`, { method: "POST", headers, body });
 	const validHeaders = { origin: authenticated.origin, "x-paas-config": "1", "content-type": "application/json" };
 	const logs = captureLogs();
 	try {
@@ -172,7 +181,7 @@ test("Tailscale status and recovery require an authenticated session and recover
 		const accepted = await post(authenticated.origin, validHeaders);
 		expect(accepted.status).toBe(202);
 		expect((await accepted.text()).includes(authKey)).toBe(false);
-		expect(requestRecovery).toHaveBeenCalledWith({ authKey });
+		expect(requestRecovery).toHaveBeenCalledWith(authKey);
 		expect((await post(authenticated.origin, validHeaders)).status).toBe(409);
 		expect(await (await fetch(authenticated.origin + path)).json()).toEqual(getStatus());
 		expect(logs.lines.join("").includes(authKey)).toBe(false);

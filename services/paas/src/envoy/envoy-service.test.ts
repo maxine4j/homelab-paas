@@ -82,7 +82,15 @@ test("places management and auth independently and excludes tailnet names from t
 		"app.demo.example.test",
 		"app.demo.example.test:*",
 	]);
-	expect(hosts("https").map((host) => host.name)).toEqual(["auth", "app.demo"]);
+	expect(hosts("https").map((host) => host.name)).toEqual(["management-probe", "auth", "app.demo"]);
+	const probe = hosts("https").find(({ name }) => name === "management-probe")!;
+	expect(probe.domains).toEqual(["paas-internet-probe.example.test:9443"]);
+	expect(probe.routes.map(({ match }) => match)).toEqual(
+		["OPTIONS", "POST"].map((method) => ({
+			path: "/_paas/management-cutover/probe",
+			headers: [{ name: ":method", string_match: { exact: method } }],
+		})),
+	);
 	const gateway = "tailscale-172.27.0.2";
 	expect(hosts(gateway).map((host) => host.name)).toEqual(["health", "management"]);
 	const management = hosts(gateway).find(({ name }) => name === "management")!;
@@ -91,7 +99,7 @@ test("places management and auth independently and excludes tailnet names from t
 		management.routes.filter((route) => route.route).every((route) => route.route!.cluster === "paas-tailscale"),
 	).toBe(true);
 	await service.configureRoutes({ "app.demo": { ...web, auth: false } }, false, "172.27.0.2", true);
-	expect(hosts("https").map((host) => host.name)).toEqual(["app.demo"]);
+	expect(hosts("https").map((host) => host.name)).toEqual(["management-probe", "app.demo"]);
 	expect(hosts(gateway).map((host) => host.name)).toEqual(["health", "auth", "management"]);
 	await service.configureRoutes({}, false, "172.27.0.2", false);
 	expect(hosts(gateway).map((host) => host.name)).toEqual(["health"]);

@@ -24,6 +24,9 @@ export type {
 export type {
 	UiTailscaleRecoveryRequest,
 	UiTailscaleStatus,
+	UiIngressHost,
+	UiIngressDnsStatus,
+	UiManagementCutover,
 	UiAuthSettings,
 	UiPasskeyEligibility,
 	UiSecrets,

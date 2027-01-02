@@ -6,6 +6,8 @@ import type { Middleware } from "koa";
 import type { PlatformAdmission } from "./platform-admission.ts";
 import type { PlatformAuthority } from "./types.ts";
 
+export const managementProbePath = "/_paas/management-cutover/probe";
+
 export const platformAuthPaths = [
 	"/oauth/github/login",
 	"/auth/callback",
@@ -32,11 +34,26 @@ export class PlatformHttp {
 		return host === this.admission.current().management ? host : undefined;
 	}
 
+	probe(request: IncomingMessage): PlatformAuthority | undefined {
+		const host = this.match(request);
+		return host === this.admission.current().probe ? host : undefined;
+	}
+
 	middleware(): Middleware {
 		return (ctx, next) => {
 			const host = this.match(ctx.req);
 			if (!host) {
 				ctx.status = 403;
+				return;
+			}
+			if (host === this.admission.current().probe) {
+				if (ctx.url === managementProbePath && (ctx.method === "POST" || ctx.method === "OPTIONS"))
+					return next();
+				ctx.status = 404;
+				return;
+			}
+			if (ctx.path === managementProbePath) {
+				ctx.status = 404;
 				return;
 			}
 			const allowed =
