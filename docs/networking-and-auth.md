@@ -218,6 +218,16 @@ Only WebSocket requests disable the route request timeout; ordinary HTTP request
 
 Platform authorization is checked only at the initial handshake. Session expiry or allowlist removal does not terminate established workload sockets; reconnecting requires a fresh authorization check. Applications own origin validation, message authorization and any ongoing session checks. Connections stay with their original container until closed. An [internet-to-Tailscale cutover](#internet-to-tailscale-cutover) terminates WebSockets on the withdrawn public hostnames. This differs from the management socket's continuous session revalidation.
 
+### Authentication storage
+
+The appliance stores users, passkey public keys, sessions and setup state in `/var/lib/paas/platform/auth/auth.sqlite`. The auth directory and database use modes `0700` and `0600`. The installer explicitly initializes the database before publishing the initial configuration. Startup requires an intact, initialized database for the installed base domain. Missing or corrupt auth data prevents startup. The installer's retry path opens the existing database without replacing it. Backing up or recovering a lost passkey or auth database is outside this release.
+
+While setup is incomplete, the installer can issue a code that expires after 30 minutes. A replacement invalidates the old code and its pending registrations. The database retains only the code hash and limits failures across restarts to ten per five-minute window. Completing setup consumes the code and atomically creates the admin, one passkey and a management session. The completion record permanently closes setup.
+
+Each account has a stable opaque ID, username, email and role. The passkey store records each credential's ID, public key, signature counter, transports and creation time. The authenticator retains the private key. An account can have additional passkeys and must retain at least one.
+
+Sessions use random 256-bit bearer tokens. SQLite stores SHA-256 token hashes and binds each session to its user, audience and fixed expiration. Management and public workload sessions expire after seven days. Internal workload sessions expire after 30 days. Viewing or using a session leaves its expiration unchanged. Logout revokes the matching audience's session.
+
 ### GitHub, passkeys and JWT sessions
 
 The configured GitHub user allowlist governs both GitHub OAuth and passkey access. `AuthService` derives the GitHub callback URL from the configured ingress domain and HTTPS port and supplies the same URL to GitHub for authorization and token exchange. See [configuration](configuration.md#implemented-deployment-mvp) for the URL to register.
