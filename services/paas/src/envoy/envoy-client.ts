@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { z } from "zod";
 
+import { envoyDirectory } from "../store/platform-paths.ts";
 import type { ISleep } from "../util/sleep.ts";
 import { stringifyYaml } from "../util/yaml.ts";
 import type { IEnvoyTransport } from "./envoy-transport.ts";
@@ -157,7 +158,7 @@ export class EnvoyClient implements IEnvoyClient {
 								config_source: {
 									resource_api_version: "V3",
 									path_config_source: {
-										path: `/var/homelab-paas/_paas/envoy/rds-${route_config.name}.yaml`,
+										path: `${envoyDirectory}/rds-${route_config.name}.yaml`,
 									},
 								},
 							},

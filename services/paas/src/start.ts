@@ -17,7 +17,7 @@ import { DockerEventWatcher } from "./docker/docker-event-watcher.ts";
 import { DockerHostPathResolver } from "./docker/docker-host-path-resolver.ts";
 import { DockerLogClient } from "./docker/docker-log-client.ts";
 import { DockerLogService } from "./docker/docker-log-service.ts";
-import { DASHBOARD_DIRECTORY, DockerService } from "./docker/docker-service.ts";
+import { DockerService } from "./docker/docker-service.ts";
 import {
 	DockerTelemetryCertificates,
 	telemetryDirectory,
@@ -130,6 +130,16 @@ import {
 	platformSocket,
 	staticSocket,
 } from "./store/internal-storage.ts";
+import {
+	authDatabasePath,
+	dashboardDirectory,
+	envoyDirectory,
+	ingressTlsDirectory,
+	platformDirectory,
+	secretDirectory,
+	servicesDirectory,
+	tlsDirectory,
+} from "./store/platform-paths.ts";
 import { ServiceStorage } from "./store/service-storage.ts";
 import { TailscaleDocker } from "./tailscale/tailscale-docker.ts";
 import { TailscaleEnrollment } from "./tailscale/tailscale-enrollment.ts";
@@ -147,9 +157,6 @@ import type { Lifecycle } from "./util/lifecycle.ts";
 import { createRequestLogger, logger, withLogContext } from "./util/logger.ts";
 import { sleep } from "./util/sleep.ts";
 
-const SERVICE_DIRECTORY = "/var/homelab-paas";
-const STATE_DIRECTORY = "/var/homelab-paas/_paas";
-
 export async function start(lifecycle: Lifecycle, options: StartOptions = {}): Promise<void> {
 	const changes = new ChangeBus();
 	const config = new PaasConfig(new FileConfigStore(readFile, atomicWriteFile), process.env, changes);
@@ -162,9 +169,9 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			baseDomain ?? config.getIngressConfig().baseDomain,
 			beforeExpansion,
 		);
-	const storage = new InternalStorage("/var/homelab-paas", staticFiles);
+	const storage = new InternalStorage(staticFiles);
 	await storage.initialize();
-	const discoveryTokenPath = `${STATE_DIRECTORY}/metrics-discovery.token`;
+	const discoveryTokenPath = `${platformDirectory}/metrics-discovery.token`;
 	let discoveryToken = await readFile(discoveryTokenPath);
 	if (discoveryToken === undefined) {
 		discoveryToken = randomBytes(32).toString("base64url");
@@ -173,7 +180,6 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	if (discoveryToken.length !== 43 || /[^\w-]/.test(discoveryToken)) {
 		throw new Error("Invalid metrics discovery credential");
 	}
-	await mkdir(DASHBOARD_DIRECTORY, { recursive: true, mode: 0o755 });
 	let serviceSnapshots: IPaasUiService["listServices"] = async () => [];
 	const metrics = new MetricsService(config.getClusterId(), config.getBuildRevision(), () => serviceSnapshots());
 	const secureWrite: FileWriter = async (path, content) => {
@@ -209,7 +215,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	await once(telemetry, "listening");
 	telemetry.on("error", (err) => logger.error({ err }, "Docker telemetry listener failed"));
 	const specification = new ResourceSpecification(() => telemetryCredentials.clientFingerprint);
-	const state = new ServiceStorage(SERVICE_DIRECTORY, staticFiles, storage);
+	const state = new ServiceStorage(servicesDirectory, staticFiles, storage);
 	const store = new ReconciliationStore(state);
 	const events = new ServiceEventStore(state);
 	const endpoints = new EndpointsStore(state, () => state.listServices(), store);
@@ -233,7 +239,6 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 					dockerClient,
 					hostPaths,
 					config.getClusterId(),
-					STATE_DIRECTORY,
 					config.getIngressConfig(),
 					async () =>
 						(
@@ -242,7 +247,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 							)
 						).filter((network) => network !== null),
 					createHash("sha256")
-						.update(await readFileBytes(`${STATE_DIRECTORY}/envoy/envoy.yaml`))
+						.update(await readFileBytes(`${envoyDirectory}/envoy.yaml`))
 						.digest("hex"),
 				);
 	const dockerLogs = new DockerLogService(docker, new DockerLogClient(dockerTransport), config);
@@ -252,7 +257,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		new EnvoyClient(
 			new NodeEnvoyTransport(
 				{
-					directory: `${STATE_DIRECTORY}/envoy`,
+					directory: envoyDirectory,
 					adminSocketPath: envoyAdminSocketPath,
 					timeoutMs: 2000,
 					maxResponseBytes: 16 * 1024 * 1024,
@@ -321,7 +326,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	);
 	const ingressDns = new IngressDnsReconciler(
 		new DigitalOceanIngressDnsClient(() => config.getTlsConfig()?.dns.credentials.apiToken, fetch, Date.now),
-		new IngressDnsStore(STATE_DIRECTORY, readFile, secureWrite),
+		new IngressDnsStore(platformDirectory, readFile, secureWrite),
 		() => ingressDnsSnapshot.read(),
 		() => config.getReconciliationConfig(),
 		sleep,
@@ -342,9 +347,9 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		await tailscale.stop();
 	});
 	const routing = new ResourceRoutingPolicy();
-	const git = new GitService(new GitClient(new NodeGitTransport(config)), `${STATE_DIRECTORY}/git`, storage);
-	const staticStore = new StaticStore(SERVICE_DIRECTORY, staticFiles, storage);
-	const dashboards = new DashboardPublicationStore(DASHBOARD_DIRECTORY, staticFiles);
+	const git = new GitService(new GitClient(new NodeGitTransport(config)), `${platformDirectory}/git`, storage);
+	const staticStore = new StaticStore(servicesDirectory, staticFiles, storage);
+	const dashboards = new DashboardPublicationStore(dashboardDirectory, staticFiles);
 	const internalCleanup = new InternalCleanup(config, git, decodeDescriptor, networking, storage, Date.now);
 	const observations = new RuntimeObservations(docker, Date.now);
 	const health = new ResourceHealthService(
@@ -373,7 +378,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		],
 		progress,
 	);
-	const environment = new EnvironmentResolver("/etc/homelab-paas/env", readFile, hostPaths);
+	const environment = new EnvironmentResolver(secretDirectory, readFile, hostPaths);
 	const desiredInputs = new DesiredInputs(
 		routing,
 		config,
@@ -446,7 +451,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	);
 	const managementOrigin = (): string =>
 		secureIngress ? (platform().management?.origin ?? "") : selectPlatform({}).management!.origin;
-	const certificates = new FileCertificateStore(`${STATE_DIRECTORY}/envoy`, readFile, secureWrite);
+	const certificates = new FileCertificateStore(ingressTlsDirectory, readFile, secureWrite);
 	let renewal: TlsCertRenewalTask | undefined;
 	let passkeyEnrollment: PasskeyEnrollmentDependencies | undefined;
 	let authAuthority: (() => string) | undefined;
@@ -471,7 +476,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		sessions = auth;
 		const { baseDomain } = config.getIngressConfig();
 		authAuthority = () => platform().auth?.authority ?? "";
-		const passkeyStore = new PasskeyStore(`${STATE_DIRECTORY}/auth/passkeys.sqlite`);
+		const passkeyStore = new PasskeyStore(authDatabasePath);
 		const credentials = await passkeyStore.initialize().then(
 			() => passkeyStore,
 			(err: unknown) => {
@@ -519,7 +524,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			new AcmeClient(
 				new DigitalOceanDnsAcmeChallengeProvider(config, fetch),
 				new AcmeAccountStore(
-					new FileSystemKeyValueStore<string>(STATE_DIRECTORY, readFile, secureWrite, remove, {
+					new FileSystemKeyValueStore<string>(tlsDirectory, readFile, secureWrite, remove, {
 						extension: "pem",
 						serialize: (value) => value,
 						deserialize: (value) => value,
@@ -609,7 +614,6 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	await watcher.start();
 	const gitRefreshService = new GitRefreshService(config, git, scheduler, changes);
 	const gitRefresh = new ManagementRefreshService(gitRefreshService, managementState, audit, scheduler, scheduler);
-	const secretDirectory = "/etc/homelab-paas/env";
 	const writeSecrets: FileWriter = async (path, content) => {
 		await mkdir(secretDirectory, { recursive: true, mode: 0o700 });
 		await chmod(secretDirectory, 0o700);

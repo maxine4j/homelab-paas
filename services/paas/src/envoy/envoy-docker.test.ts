@@ -54,7 +54,6 @@ const fixture = () => {
 		docker,
 		{ resolve: async (path) => `/host${path}` },
 		"demo",
-		"/state",
 		{
 			httpPort: 80,
 			httpsPort: 443,
@@ -75,15 +74,24 @@ test("replaces outdated owned Envoy, attaches the service bridge, and reuses the
 	expect(f.docker.createContainer).toHaveBeenCalledWith(
 		expect.objectContaining({
 			name,
-			command: ["-c", "/state/envoy/envoy.yaml", "--drain-time-s", "60"],
+			command: ["-c", "/var/lib/paas/platform/envoy/envoy.yaml", "--drain-time-s", "60"],
 			hostPorts: [
 				{ containerPort: 80, hostPort: 80, protocol: "tcp", bindAddress: "" },
 				{ containerPort: 443, hostPort: 443, protocol: "tcp", bindAddress: "" },
 			],
 			volumes: [
-				{ hostPath: "/host/state/envoy", mountPath: "/state/envoy", readOnly: true },
-				{ hostPath: "/host/state/envoy-admin", mountPath: "/state/envoy-admin", readOnly: false },
-				{ hostPath: "/host/state/static-ingress", mountPath: "/state/static-ingress", readOnly: true },
+				{
+					hostPath: "/host/var/lib/paas/platform/envoy",
+					mountPath: "/var/lib/paas/platform/envoy",
+					readOnly: true,
+				},
+				{ hostPath: "/host/run/paas/envoy-admin", mountPath: "/run/paas/envoy-admin", readOnly: false },
+				{ hostPath: "/host/run/paas/static-ingress", mountPath: "/run/paas/static-ingress", readOnly: true },
+				{
+					hostPath: "/host/var/lib/paas/platform/tls/ingress",
+					mountPath: "/var/lib/paas/platform/tls/ingress",
+					readOnly: true,
+				},
 			],
 			restartPolicy: "unless-stopped",
 		}),

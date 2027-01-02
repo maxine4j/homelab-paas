@@ -333,7 +333,7 @@ test.each([undefined, 443])(
 						lb_endpoints: [
 							{
 								endpoint: {
-									address: { pipe: { path: "/var/homelab-paas/_paas/static-ingress/static.sock" } },
+									address: { pipe: { path: "/run/paas/static-ingress/static.sock" } },
 								},
 							},
 						],
@@ -610,7 +610,7 @@ test("secures external traffic with SDS, fail-closed authorization and isolated 
 			},
 		})),
 	);
-	expect(text).toContain("/var/homelab-paas/_paas/envoy/sds.yaml");
+	expect(text).toContain("/var/lib/paas/platform/tls/ingress/sds.yaml");
 	expect(text).toContain('"failure_mode_allow":false');
 	expect(text).toContain('"path_prefix":"/auth/check"');
 	expect(text).toContain('"allowed_upstream_headers":{"patterns":[{"exact":"cookie"},{"exact":"location"},');

@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 
+import { configPath } from "../store/platform-paths.ts";
 import type { FileReader, FileWriteOptions, FileWriter } from "../util/file.ts";
 import { parseYaml, stringifyYaml, YamlError } from "../util/yaml.ts";
 import type { ConfigDocument } from "./types.ts";
-
-const CONFIG_PATH = "/etc/homelab-paas/config.yaml";
 
 export interface IConfigStore {
 	/** Reads parsed YAML and an opaque content revision; throws a sanitized infrastructure error. */
@@ -22,12 +21,12 @@ export class FileConfigStore implements IConfigStore {
 	) {}
 	async read(): Promise<ConfigDocument> {
 		try {
-			const content = await this.readFile(CONFIG_PATH);
+			const content = await this.readFile(configPath);
 			if (!content) throw new Error("Configuration file is missing or empty");
 			return this.document(content);
 		} catch (cause) {
 			throw new Error(
-				"Cannot load platform configuration; check /etc/homelab-paas/config.yaml against the platform configuration contract",
+				`Cannot load platform configuration; check ${configPath} against the platform configuration contract`,
 				{ cause },
 			);
 		}
@@ -39,12 +38,12 @@ export class FileConfigStore implements IConfigStore {
 			const options: FileWriteOptions = { mode: 0o600 };
 			if (expectedRevision !== undefined) {
 				options.beforeRename = async () => {
-					const current = await this.readFile(CONFIG_PATH);
+					const current = await this.readFile(configPath);
 					if (current === undefined || this.revision(current) !== expectedRevision)
 						throw new ConfigRevisionConflict("Platform configuration changed before replacement");
 				};
 			}
-			await this.writeFile(CONFIG_PATH, content, options);
+			await this.writeFile(configPath, content, options);
 			return document;
 		} catch (cause) {
 			if (cause instanceof ConfigRevisionConflict) throw cause;
@@ -54,7 +53,7 @@ export class FileConfigStore implements IConfigStore {
 	private document(content: string): ConfigDocument {
 		try {
 			return {
-				value: parseYaml(content, CONFIG_PATH),
+				value: parseYaml(content, configPath),
 				revision: this.revision(content),
 			};
 		} catch (error) {

@@ -1,11 +1,12 @@
 import { expect, test } from "vitest";
 
+import { dashboardDirectory } from "../store/platform-paths.ts";
 import { testConfig } from "../util/test/config.ts";
 import { DockerClientError } from "./docker-client.ts";
 import type { IDockerClient } from "./docker-client.ts";
 import { DockerHostPathResolver } from "./docker-host-path-resolver.ts";
 import type { IHostPathResolver } from "./docker-host-path-resolver.ts";
-import { DASHBOARD_DIRECTORY, DockerService, DockerServiceError } from "./docker-service.ts";
+import { DockerService, DockerServiceError } from "./docker-service.ts";
 import { telemetryClientDirectory } from "./docker-telemetry-certificates.ts";
 import type { DockerContainer, DockerContainerDetails, DockerControlPlaneContainer, DockerNetwork } from "./types.ts";
 
@@ -311,13 +312,22 @@ test("prepares only writable opted-in mounts using the uniquely identified contr
 });
 
 test.each(["metrics", "other-service"])("resolves %s volumes before ownership and mounting", async (serviceId) => {
-	const f = fixture({
-		async listContainers() {
-			return [
-				{ ...container, labels: { "homelab-paas.cluster": "local", "homelab-paas.role": "control-plane" } },
-			];
+	const f = fixture(
+		{
+			async listContainers() {
+				return [
+					{ ...container, labels: { "homelab-paas.cluster": "local", "homelab-paas.role": "control-plane" } },
+				];
+			},
 		},
-	});
+		undefined,
+		{
+			async resolve(path) {
+				expect(path).toMatch(/^\/var\/lib\/paas\/services\//);
+				return path.replace("/var/lib/paas", "/host/state");
+			},
+		},
+	);
 	const volumes = [
 		{ name: "grafana", mountPath: "/data", ownership: { uid: 472, gid: 0 } },
 		{ mountPath: "/home/agent/.config/gh", readOnly: true },
@@ -334,7 +344,7 @@ test.each(["metrics", "other-service"])("resolves %s volumes before ownership an
 	});
 	expect(f.calls.find(({ operation }) => operation === "prepareVolumeOwnership")?.args).toEqual([
 		container.imageId,
-		[`/var/homelab-paas/${serviceId}/volumes/_grafana`],
+		[`/host/state/services/${serviceId}/volumes/_grafana`],
 		{
 			"homelab-paas.cluster": "local",
 			"homelab-paas.owner-service": serviceId,
@@ -348,19 +358,34 @@ test.each(["metrics", "other-service"])("resolves %s volumes before ownership an
 				{
 					mountPath: "/data",
 					ownership: { uid: 472, gid: 0 },
-					hostPath: `/var/homelab-paas/${serviceId}/volumes/_grafana`,
+					hostPath: `/host/state/services/${serviceId}/volumes/_grafana`,
 				},
-				{ ...volumes.at(1), hostPath: `/var/homelab-paas/${serviceId}/volumes/app/home/agent/.config/gh` },
+				{ ...volumes.at(1), hostPath: `/host/state/services/${serviceId}/volumes/app/home/agent/.config/gh` },
 				{
 					mountPath: "/unowned",
 					ownership: false,
-					hostPath: `/var/homelab-paas/${serviceId}/volumes/_unowned`,
+					hostPath: `/host/state/services/${serviceId}/volumes/_unowned`,
 				},
 				volumes.at(3),
 			],
 		}),
 	]);
 	expect(volumes.map(({ hostPath }) => hostPath)).toEqual([undefined, undefined, undefined, "/var/run/docker.sock"]);
+});
+
+test("refuses to create a generated volume without a verified host mount", async () => {
+	const f = fixture({}, undefined, { resolve: async () => undefined });
+	await expect(
+		f.service.createResourceContainer({
+			serviceId: "demo",
+			resourceId: "app",
+			revision: "rev",
+			spec: "spec",
+			imageId: "image",
+			volumes: [{ mountPath: "/data" }],
+		}),
+	).rejects.toMatchObject({ kind: "infrastructure" });
+	expect(f.calls).toEqual([]);
 });
 
 test("binds the reserved dashboard source read-only through the control-plane backing directory", async () => {
@@ -377,7 +402,7 @@ test("binds the reserved dashboard source read-only through the control-plane ba
 					running: true,
 					labels,
 					networks: {},
-					mounts: [{ type: "bind", source: "/repo/local/etc", destination: "/etc/homelab-paas" }],
+					mounts: [{ type: "bind", source: "/repo/local/data", destination: "/var/lib/paas" }],
 				};
 			},
 		},
@@ -391,14 +416,14 @@ test("binds the reserved dashboard source read-only through the control-plane ba
 		spec: "spec",
 		imageId: "image",
 		volumes: [
-			{ hostPath: DASHBOARD_DIRECTORY, mountPath: "/etc/homelab-paas/grafana", readOnly: true },
+			{ hostPath: dashboardDirectory, mountPath: "/dashboards", readOnly: true },
 			{ hostPath: "/var/run/docker.sock", mountPath: "/var/run/docker.sock", readOnly: true },
 		],
 	});
 	expect(f.calls.find(({ operation }) => operation === "createContainer")?.args).toEqual([
 		expect.objectContaining({
 			volumes: [
-				{ hostPath: "/repo/local/etc/grafana", mountPath: "/etc/homelab-paas/grafana", readOnly: true },
+				{ hostPath: "/repo/local/data/platform/grafana/dashboards", mountPath: "/dashboards", readOnly: true },
 				{ hostPath: "/var/run/docker.sock", mountPath: "/var/run/docker.sock", readOnly: true },
 			],
 		}),
@@ -408,7 +433,7 @@ test("binds the reserved dashboard source read-only through the control-plane ba
 
 test("rejects writable or unresolved reserved dashboard sources without creating containers", async () => {
 	const base = { serviceId: "metrics", resourceId: "grafana", revision: "rev", spec: "spec", imageId: "image" };
-	const volume = { hostPath: DASHBOARD_DIRECTORY, mountPath: "/etc/homelab-paas/grafana" };
+	const volume = { hostPath: dashboardDirectory, mountPath: "/dashboards" };
 	const writable = fixture();
 	await expect(
 		writable.service.createResourceContainer({ ...base, volumes: [{ ...volume, readOnly: false }] }),
@@ -426,7 +451,7 @@ test("rejects writable or unresolved reserved dashboard sources without creating
 	await expect(fixture().service.createResourceContainer({ ...base, volumes: [volume] })).rejects.toMatchObject({
 		kind: "infrastructure",
 	});
-	expect(resolved).toEqual([DASHBOARD_DIRECTORY]);
+	expect(resolved).toEqual([dashboardDirectory]);
 	for (const f of [writable, unresolved]) {
 		expect(f.calls.some(({ operation }) => operation === "createContainer")).toBe(false);
 	}

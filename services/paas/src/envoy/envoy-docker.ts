@@ -4,6 +4,12 @@ import { join } from "node:path/posix";
 import type { CreateContainerOptions, IDockerClient } from "../docker/docker-client.ts";
 import type { IHostPathResolver } from "../docker/docker-host-path-resolver.ts";
 import type { DockerContainerDetails, DockerNetwork, Labels } from "../docker/types.ts";
+import {
+	envoyAdminDirectory,
+	envoyDirectory,
+	ingressTlsDirectory,
+	staticIngressDirectory,
+} from "../store/platform-paths.ts";
 
 export const envoyDrainSeconds = 60;
 
@@ -37,7 +43,6 @@ export class EnvoyDocker implements IEnvoyDocker {
 		private readonly docker: Engine,
 		private readonly hostPaths: IHostPathResolver,
 		clusterId: string,
-		private readonly stateDirectory: string,
 		private readonly ports: { httpPort: number; httpsPort?: number },
 		private readonly serviceNetworks: () => Promise<DockerNetwork[]>,
 		private readonly bootstrapRevision: string,
@@ -99,17 +104,18 @@ export class EnvoyDocker implements IEnvoyDocker {
 		}
 		if (!image) throw new Error("Envoy image is unavailable");
 		const volumes = await Promise.all(
-			["envoy", "envoy-admin", "static-ingress"].map(async (directory) => {
-				const mountPath = join(this.stateDirectory, directory);
-				const hostPath = await this.hostPaths.resolve(mountPath);
-				if (!hostPath) throw new Error(`Cannot resolve the Envoy ${directory} bind mount`);
-				return { hostPath, mountPath, readOnly: directory !== "envoy-admin" };
-			}),
+			[envoyDirectory, envoyAdminDirectory, staticIngressDirectory, ingressTlsDirectory].map(
+				async (mountPath) => {
+					const hostPath = await this.hostPaths.resolve(mountPath);
+					if (!hostPath) throw new Error(`Cannot resolve the Envoy bind mount for ${mountPath}`);
+					return { hostPath, mountPath, readOnly: mountPath !== envoyAdminDirectory };
+				},
+			),
 		);
 		const options: CreateContainerOptions = {
 			name: this.name,
 			image: image.id,
-			command: ["-c", join(this.stateDirectory, "envoy/envoy.yaml"), "--drain-time-s", String(envoyDrainSeconds)],
+			command: ["-c", join(envoyDirectory, "envoy.yaml"), "--drain-time-s", String(envoyDrainSeconds)],
 			env: { ENVOY_UID: "0" },
 			volumes,
 			hostPorts: [this.ports.httpPort, ...(this.ports.httpsPort ? [this.ports.httpsPort] : [])].map((port) => ({
