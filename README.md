@@ -1,36 +1,35 @@
 # homelab-paas
 
-Install on your Linux Docker host:
+Run Git-managed services on a single Linux Docker host. The control plane manages Envoy, Tailscale, DigitalOcean DNS and TLS.
+
+## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/maxine4j/homelab-paas/refs/heads/main/prod/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/maxine4j/homelab-paas/main/prod/install.sh | sudo bash
 ```
 
-The installer asks for your root domain, admin's GitHub username, ACME email, GitHub OAuth credentials, and DigitalOcean token. Credential input is hidden. Then edit `/etc/homelab-paas/config.yaml` only to add your service configurations. Follow [production deployment](prod/README.md) for prerequisites and startup.
+Have your base domain, a DigitalOcean DNS token and a one-time, non-ephemeral Tailscale enrollment key ready. The installer hides both credentials. Approve the device in Tailscale if prompted. See [production deployment](prod/README.md) for prerequisites and how to resume an interrupted install.
 
-A single-host platform for running services with Docker Engine, Envoy, and a TypeScript/Node.js control plane. Service descriptors are managed in Git and reconciled into Docker workloads.
-
-The platform is under development. See the [architecture](docs/architecture.md) for the intended design, the [implemented deployment MVP](docs/configuration.md#implemented-deployment-mvp) for current capabilities, and the [management UI](docs/management-ui.md) for read-only cluster and resource inspection.
+From a device on your tailnet, open the printed management URL. Enter the single-use code within 30 minutes, choose a username, enter your email and register a passkey. Add your first Git source in the [management UI](docs/management-ui.md).
 
 ## Local development
 
-Use Node.js 24, the pnpm version pinned in `package.json`, and Docker with Compose. On macOS, `./scripts/bootstrap.sh` installs the Homebrew tools and workspace dependencies. Otherwise:
+Use Node.js 24, the pnpm version pinned in `package.json`, and Docker Engine. On macOS, `./scripts/bootstrap.sh` installs the Homebrew tools and workspace dependencies.
 
 ```sh
+nvm use
 pnpm install --frozen-lockfile
 ```
 
-Start Docker, then build the fixture image and start Envoy and the control plane:
+Start Docker and launch the development environment.
 
 ```sh
 pnpm dev:deploy
-curl --fail http://localhost/health
-curl --fail http://test-service.localhost/ping
 ```
 
-The control plane reads the fixture descriptor from the checkout's committed `HEAD`. See [development](docs/development.md) for configuration, reload behaviour, verification, and shutdown details.
+See [development](docs/development.md) for fixtures, browser sign-in, verification and shutdown.
 
-For development processes outside Docker, use `pnpm dev`. Run repository checks with:
+Run the repository checks.
 
 ```sh
 pnpm check

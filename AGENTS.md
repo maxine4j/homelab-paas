@@ -2,7 +2,7 @@
 
 ## Project
 
-homelab-paas is a single-host platform using Docker Engine, Envoy, and one TypeScript/Node.js control-plane container. Docker Compose is used only for the local development bootstrap; see [development](docs/development.md#local-container-environment).
+homelab-paas is a single-host platform using Docker Engine and one TypeScript/Node.js control plane. It manages Envoy and a Tailscale gateway in production, [development](docs/development.md#local-container-environment) and container tests.
 
 The documents below define the intended platform. Align changes with them; existing implementation is not the source of product requirements. Management UI requirements are defined in [management UI](docs/management-ui.md).
 
@@ -27,7 +27,7 @@ Read [architecture](docs/architecture.md) before platform changes, then the rele
 | Task                                                                                      | Required reference                                                       |
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | Configuration, descriptors, validation, secrets, volumes, limits                          | [Configuration](docs/configuration.md)                                   |
-| Docker networks, Envoy, ingress, egress, OAuth, sessions, TLS                             | [Networking and authentication](docs/networking-and-auth.md)             |
+| Docker networks, Envoy, ingress, egress, passkeys, sessions, TLS                          | [Networking and authentication](docs/networking-and-auth.md)             |
 | Git, reconciliation, state, retries, images, deployments, readiness, termination, removal | [Reconciliation and deployments](docs/reconciliation-and-deployments.md) |
 | PostgreSQL, RabbitMQ, generated credentials, injected connection variables                | [Managed resources](docs/managed-resources.md)                           |
 | Workspace, tooling, scripts, dependencies, verification                                   | [Development](docs/development.md)                                       |
