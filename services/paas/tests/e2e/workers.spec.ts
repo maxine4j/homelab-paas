@@ -8,6 +8,8 @@ import { waitFor } from "../util/wait.ts";
 test("workers stay private through rollout, failed health checks, recovery and restart", async ({
 	environment: env,
 }) => {
+	// Include the private tailnet, two controller restarts and the failed surge readiness window.
+	test.setTimeout(240_000);
 	const worker = (version: string, ready = true): WorkerResource => ({
 		type: "worker",
 		image: env.image,

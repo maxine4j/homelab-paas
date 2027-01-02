@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 
 import { readFile } from "../../src/util/file.ts";
+import prepareImages from "../image-setup.ts";
 import { ContainerEnvironment } from "../util/container-environment.ts";
 import { captureDiagnostics } from "../util/diagnostics.ts";
 import { waitFor } from "../util/wait.ts";
@@ -8,6 +9,7 @@ import { waitFor } from "../util/wait.ts";
 test.skipIf(process.env["PAAS_TEST_TAILSCALE_GATEWAY"] !== "1")(
 	"one-time approval and managed infrastructure repairs preserve the tailnet identity",
 	async () => {
+		await prepareImages();
 		const env = new ContainerEnvironment();
 		const gateway = `${env.cluster}-tailscale`;
 		const inspect = async (name: string) => JSON.parse(await env.docker(["inspect", name]))[0];

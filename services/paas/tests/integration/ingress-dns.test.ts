@@ -101,7 +101,6 @@ const setup = async (initial: Record<number, Row>, initialPublicAddress?: string
 		{
 			bootstrap: async () => {},
 			configureRoutes: applied,
-			waitForDrain: async () => {},
 			revokeInternetRoutes: () => revoke(),
 		},
 		undefined,

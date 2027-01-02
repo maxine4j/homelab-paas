@@ -38,7 +38,7 @@ test("preformatted inspection content keeps long lines in horizontal scroll area
 	await page.getByText("Live state JSON", { exact: true }).click();
 	await checkBlocks(".inspection-panel pre");
 	await page.goto(env.url("", "/#/services/public/resources/app/logs"));
-	await checkBlocks('pre[aria-label="Container logs"]');
+	await checkBlocks('[aria-label="Container logs"] pre.log-plain');
 	await env.git.commit({ "public.sd.yaml": "version: 999\n" });
 	await page.goto(env.url("", "/#/services/public/events"));
 	const diagnostics = page.locator(".event-diagnostics").first();

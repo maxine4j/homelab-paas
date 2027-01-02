@@ -261,7 +261,7 @@ test("Secrets loads independently of unavailable Git/Docker snapshots and retain
 		/>,
 	);
 	expect(html).toContain("Service secrets");
-	expect(html).not.toContain("/etc/homelab-paas/env/demo.env");
+	expect(html).not.toContain("/etc/paas/env/demo.env");
 	expect(html).toContain('href="#/services/demo/secrets" aria-current="page"');
 	expect(html).not.toContain("Docker unavailable");
 });

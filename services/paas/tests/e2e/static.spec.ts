@@ -107,7 +107,13 @@ test("static bundles retain ingress policy, clean replacements and shared primar
 			&& (await (await env.request(env.url("public"))).text()) === "second static bundle",
 	);
 	expect(await (await env.request(env.url("public"))).text()).toBe("second static bundle");
-	expect((await env.request(env.url("site--public"))).status).toBe(302);
+	expect((await env.request(env.url("site--public"))).status).toBe(404);
+	const internal = env.url("site--public", "/", "internal");
+	expect((await env.request(internal)).status).toBe(302);
+	expect((await env.request(internal, `__Secure-paas_internal=${env.publicToken}`)).status).toBe(302);
+	expect(await (await env.request(internal, `__Secure-paas_internal=${env.internalToken}`)).text()).toBe(
+		"second static bundle",
+	);
 	for (const path of ["/old.js", "/stale"])
 		expect((await env.request(env.url("assets--public", path))).status).toBe(404);
 	await env.docker(["restart", env.controller]);

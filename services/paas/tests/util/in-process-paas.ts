@@ -93,7 +93,6 @@ export const inProcessPaas = async (
 			{
 				createDiscoveryFile: (name, content) => transport.createDiscoveryFile(name, content),
 				readConfigDump: () => transport.readConfigDump(),
-				readDrainStats: () => transport.readDrainStats(),
 				writeDiscoveryFile: async (name, content) => {
 					writes.push(name);
 					await transport.writeDiscoveryFile(name, content);

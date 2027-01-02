@@ -140,7 +140,7 @@ test.each([true, false])(
 				url: "https://grafana.metrics.example.test",
 				primaryUrl: "https://metrics.example.test",
 				config: {
-					image: "ghcr.io/maxine4j/homelab-paas/metrics-grafana:latest",
+					image: "ghcr.io/maxine4j/homelab-paas/metrics-grafana:v1.0.0",
 					ingress: { network: "internet", auth: !isPublic, port: 3000 },
 				},
 				containers: [],
@@ -152,7 +152,7 @@ test.each([true, false])(
 		expect(html).toContain(isPublic ? "Public ingress" : "Private ingress");
 		expect(html).toContain(isPublic ? 'data-icon="globe"' : 'data-icon="lock"');
 		expect(html).toContain("badge-healthy");
-		expect(html).toContain("ghcr.io/maxine4j/homelab-paas/metrics-grafana:latest");
+		expect(html).toContain("ghcr.io/maxine4j/homelab-paas/metrics-grafana:v1.0.0");
 		expect(html).not.toMatch(/<a\b[^>]*>(?:(?!<\/a>)[\s\S])*<a\b/);
 		expect(html).toMatch(
 			/<h3><a class="resource-inspection-link"[^>]*>grafana<\/a><\/h3><span class="eyebrow">web<\/span>/,

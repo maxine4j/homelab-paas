@@ -45,7 +45,7 @@ test("configuration uses one card with volume sections and omits the redundant r
 				type: "web",
 				image: "app:1",
 				volumes: [
-					{ hostPath: "/var/homelab-paas/codex-runner/codex-home", mountPath: "/data/codex" },
+					{ hostPath: "/var/lib/paas/services/codex-runner/volumes/codex-home", mountPath: "/data/codex" },
 					{ hostPath: "/var/codex-runner/workspace", mountPath: "/workspace" },
 				],
 				devices: [{ hostPath: "/dev/dri", mountPath: "/dev/dri", permissions: "rwm" }],
@@ -60,7 +60,7 @@ test("configuration uses one card with volume sections and omits the redundant r
 	expect(html).not.toContain("<dt>Type</dt>");
 	expect(html).not.toContain("Storage &amp; devices");
 	expect(html).not.toContain("<dt>Devices</dt>");
-	expect(html).toContain("/var/homelab-paas/codex-runner/codex-home");
+	expect(html).toContain("/var/lib/paas/services/codex-runner/volumes/codex-home");
 	expect(html).toContain("/workspace");
 	expect(html).toContain("/dev/dri");
 	expect(html).toContain("44");

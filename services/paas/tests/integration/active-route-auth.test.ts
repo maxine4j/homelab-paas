@@ -118,7 +118,6 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 					{
 						createDiscoveryFile: (name, content) => transport.createDiscoveryFile(name, content),
 						readConfigDump: () => transport.readConfigDump(),
-						readDrainStats: () => transport.readDrainStats(),
 						writeDiscoveryFile: async (name, content) => {
 							if (name === "rds-https.yaml" && hold) {
 								hold.reached();

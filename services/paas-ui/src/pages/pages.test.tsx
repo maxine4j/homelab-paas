@@ -788,7 +788,7 @@ test("both service event views show missing names, host edit path and safe synta
 			...events[0]!,
 			secretFailure: {
 				reason: "missing-variables" as const,
-				filePath: "/etc/homelab-paas/env/demo.env",
+				filePath: "/etc/paas/env/demo.env",
 				hostFilePath: "/srv/config/env/demo.env",
 				missingVariables: ["TOKEN", "PASSWORD"],
 			},
@@ -813,7 +813,7 @@ test("both service event views show missing names, host edit path and safe synta
 		expect(html).toContain("TOKEN, PASSWORD");
 		expect(html).toContain("Edit on Docker host");
 		expect(html).toContain("/srv/config/env/demo.env");
-		expect(html).toContain("/etc/homelab-paas/env/demo.env");
+		expect(html).toContain("/etc/paas/env/demo.env");
 	}
 	const syntax = renderToStaticMarkup(
 		<ServiceEvents
