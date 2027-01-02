@@ -6,7 +6,7 @@ import { ChangeBus } from "../events/change-bus.ts";
 import { testConfig } from "../util/test/config.ts";
 import { ResourceHealthService } from "./resource-health-service.ts";
 
-test("static health observes snapshot integrity independently of Docker containers", async () => {
+test("static health observes published identity independently of Docker containers", async () => {
 	const inspect = vi.fn(async () => "current" as "current" | "missing" | "different");
 	const config = testConfig({ services: { demo: { remote: "repo", descriptorPath: "sd.yaml" } } });
 	const health = new ResourceHealthService(

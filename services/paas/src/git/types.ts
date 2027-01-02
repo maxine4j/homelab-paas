@@ -14,6 +14,12 @@ export interface GitDirectoryFile {
 	content: Uint8Array;
 }
 
+export interface GitDirectory {
+	files: GitDirectoryFile[];
+	/** Identifies the exported paths and blob IDs regardless of commit and file mode. */
+	contentId: string;
+}
+
 export interface GitRefreshResult {
 	serviceId: string;
 	refreshed: boolean;

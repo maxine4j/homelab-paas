@@ -168,9 +168,13 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 	let auth = await startAuth();
 	const tailAuth = await startAuth("tailscale");
 	const bundles = new StaticStore(join(root, "services"), files);
-	await bundles.publish({ serviceId: "demo", resourceId: "site", path: "dist", revision: "fixture" }, [
-		{ path: "index.html", content: Buffer.from("tailnet static bundle") },
-	]);
+	await bundles.publish(
+		{ serviceId: "demo", resourceId: "site", path: "dist", revision: "fixture" },
+		{
+			contentId: "a".repeat(64),
+			files: [{ path: "index.html", content: Buffer.from("tailnet static bundle") }],
+		},
+	);
 	const tailStaticPath = join(runtime, "static-ingress/tail-static.sock");
 	const tailStatic = new Koa()
 		.use(createStaticRouter(new StaticService(config, tailnetEndpoints, bundles, "tailscale")))
