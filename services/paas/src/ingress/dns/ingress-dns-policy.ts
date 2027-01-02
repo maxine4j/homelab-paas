@@ -1,7 +1,9 @@
 import { isIP } from "node:net";
 
-import { authHostname, resourceHostnames } from "../ingress-hostnames.ts";
-import { normalizeAddress } from "./record-schema.ts";
+import type { IngressNetwork } from "@homelab-paas/shared-contracts";
+
+import { authHostname, managementHostname, resourceHostnames, serviceHostname } from "../ingress-hostnames.ts";
+import { isTailnetAddress, normalizeAddress } from "./record-schema.ts";
 import type { DnsTuple, IngressDnsInput, IngressDnsIntent } from "./types.ts";
 
 export interface IIngressDnsPolicy {
@@ -10,80 +12,65 @@ export interface IIngressDnsPolicy {
 
 export class IngressDnsPolicy implements IIngressDnsPolicy {
 	project(input: IngressDnsInput): IngressDnsIntent {
-		const base = input.baseDomain.toLowerCase();
-		const confirmed = new Map(
-			Object.entries(input.routes).flatMap(([id, endpoint]) =>
-				resourceHostnames(id, endpoint, base).map((name) => [name, endpoint.network] as const),
-			),
-		);
-		confirmed.set(base, input.managementNetwork);
-		const auth = authHostname(base);
-		if (input.authNetwork) confirmed.set(auth, input.authNetwork);
+		const base = input.baseDomain;
+		const confirmed = new Map<string, IngressNetwork>([
+			[managementHostname(base), "tailscale"],
+			[authHostname(base, "tailscale"), "tailscale"],
+		]);
+		const publicAuth = authHostname(base, "internet");
+		for (const [id, endpoint] of Object.entries(input.routes)) {
+			const serviceId = id.split(".").at(1);
+			if (!serviceId || input.pausedOrRemoved(serviceId)) continue;
+			for (const hostname of resourceHostnames(id, endpoint, base)) confirmed.set(hostname, endpoint.network);
+			if (endpoint.network === "internet" && endpoint.auth) confirmed.set(publicAuth, "internet");
+		}
+
 		const publicNames = new Set(
 			[...confirmed].filter(([, network]) => network === "internet").map(([name]) => name),
 		);
+		const expectedNames = new Set<string>();
 		for (const [service, names] of input.expected) {
 			if (input.pausedOrRemoved(service)) continue;
 			for (const [id, network] of names) {
-				if (network === "internet" && !confirmed.has(`${id}.${base}`)) publicNames.add(`${id}.${base}`);
+				const name =
+					id === service
+						? serviceHostname(service, base, network)
+						: resourceHostnames(id, { network, primary: false }, base)[0];
+				expectedNames.add(name);
 			}
 		}
-		const publicTarget = input.publicIngressTarget;
-		const manageAll = input.automatic === true || publicTarget !== undefined;
-		const manageTailnet = input.enabled || manageAll;
-		const managedNames = new Set<string>();
-		if (manageAll) {
-			for (const name of publicNames) {
-				if (confirmed.get(name) === "internet") managedNames.add(name);
-			}
-		}
-		for (const [name, network] of confirmed) {
-			if (network !== "tailscale" || !manageTailnet) continue;
-			if (name === base || name === auth) {
-				if (input.gateway === "ready") managedNames.add(name);
-			} else if (input.gateway !== "disabled") managedNames.add(name);
-		}
-		const byAddress = new Map<string, DnsTuple>();
+
+		const tailnetRecords = new Map<string, DnsTuple>();
 		for (const data of input.addresses) {
 			const family = isIP(data);
 			if (!family || data.includes("%")) continue;
 			const type = family === 4 ? "A" : "AAAA";
 			const address = normalizeAddress(type, data);
-			byAddress.set(address, { type, data: address, ttl: 300 });
+			if (isTailnetAddress({ type, data: address }))
+				tailnetRecords.set(address, { type, data: address, ttl: 300 });
 		}
-		const records = [...byAddress.values()];
+		const publicTarget = input.publicIngressTarget;
+		const family = publicTarget ? isIP(publicTarget) : 0;
+		const publicRecord: DnsTuple | undefined = publicTarget
+			? { type: family === 4 ? "A" : family === 6 ? "AAAA" : "CNAME", data: publicTarget, ttl: 300 }
+			: undefined;
+		const zone = new RegExp(`^([a-z0-9-]+)\\.(?:internal|public)\\.${base.replaceAll(".", "\\.")}$`);
 		return {
 			publicNames,
-			managedNames,
-			autoAdopt: input.automatic,
-			publicDiscoveryPending:
-				manageAll && !publicTarget && [...managedNames].some((name) => publicNames.has(name)),
+			managedNames: new Set(confirmed.keys()),
+			autoAdopt: true,
+			publicDiscoveryPending: publicNames.size > 0 && !publicRecord,
 			target: (name) => {
 				const network = confirmed.get(name);
-				if (network === "internet") {
-					if (!publicTarget) return manageAll ? "hold" : "internet";
-					const family = isIP(publicTarget);
-					const type = family === 4 ? "A" : family === 6 ? "AAAA" : "CNAME";
-					return [{ type, data: publicTarget, ttl: 300 }];
-				}
-				if (name === base || name === auth) {
-					if (network === "tailscale" && manageTailnet)
-						return input.gateway === "ready" && records.length ? records : "hold";
-					if (!network && manageAll) return "hold";
-				}
-				if (!manageTailnet || (!manageAll && input.gateway === "disabled")) return "withdrawn";
-				if (!name.endsWith(`.${base}`) && name !== base) return "withdrawn";
-				const id = name.slice(0, -(base.length + 1));
-				const service = id.split(".").at(-1)!;
-				const desired = input.expected.get(service);
-				if (input.gateway === "disabled" && (network === "tailscale" || desired?.get(id) === "tailscale"))
-					return "withdrawn";
-				if (network === "tailscale") {
-					if (desired && desired.get(id) !== "tailscale") return "hold";
-					return input.gateway === "ready" && records.length ? records : "hold";
-				}
-				if (input.pausedOrRemoved(service)) return "withdrawn";
-				return !desired || desired.has(id) ? "hold" : "withdrawn";
+				if (network === "internet") return publicRecord ? [publicRecord] : "hold";
+				if (network === "tailscale")
+					return input.gatewayReady && tailnetRecords.size ? [...tailnetRecords.values()] : "hold";
+				if (name === publicAuth) return "withdrawn";
+				if (expectedNames.has(name)) return "hold";
+				const service = zone.exec(name)?.[1]?.split("--").at(-1);
+				return service && !input.pausedOrRemoved(service) && !input.expected.has(service)
+					? "hold"
+					: "withdrawn";
 			},
 		};
 	}

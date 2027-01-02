@@ -12,9 +12,10 @@ test("management PWA assets require a session", async ({ environment: env, page,
 		const target = env.url("", path);
 		const anonymous = await env.request(target);
 		expect(anonymous.status, path).toBe(302);
-		expect(anonymous.headers.get("location")).toBe(
-			env.url("", `/auth/login?redirect_uri=${encodeURIComponent(target)}`),
-		);
+		const login = new URL(anonymous.headers.get("location")!, target);
+		expect(login.origin).toBe(new URL(target).origin);
+		expect(login.pathname).toBe("/auth/login");
+		expect(login.searchParams.get("redirect_uri")).toBe(path);
 		expect((await env.request(env.url("auth", path))).status, path).toBe(404);
 	}
 

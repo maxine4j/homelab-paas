@@ -1,9 +1,15 @@
 import type { IPaasConfig } from "../../config/paas-config.ts";
+import { ingressDomain } from "../ingress-hostnames.ts";
 import type { IAcmeClient } from "./acme-client.ts";
 import type { Certificate } from "./types.ts";
 
+export const ingressCertificateDomains = (baseDomain: string): string[] => [
+	`*.${ingressDomain(baseDomain, "tailscale")}`,
+	`*.${ingressDomain(baseDomain, "internet")}`,
+];
+
 export interface ITlsCertProvisionService {
-	/** Provisions the platform base-domain and wildcard certificate. Provisioning failures propagate. */
+	/** Provisions one SAN certificate for the internal and public wildcard zones. */
 	provisionCert(): Promise<Certificate>;
 }
 
@@ -15,18 +21,11 @@ export class TlsCertProvisionService implements ITlsCertProvisionService {
 	async provisionCert(): Promise<Certificate> {
 		return this.client.provision({
 			domains: this.requiredDomains(),
-			email: this.config.getTlsConfig()!.acme.email,
 		});
 	}
 	/** Coverage required by the current effective platform configuration. */
 	requiredDomains(): string[] {
 		const { baseDomain } = this.config.getIngressConfig();
-		return [
-			baseDomain,
-			`*.${baseDomain}`,
-			...Object.keys(this.config.getServices())
-				.sort()
-				.map((id) => `*.${id}.${baseDomain}`),
-		];
+		return ingressCertificateDomains(baseDomain);
 	}
 }

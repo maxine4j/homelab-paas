@@ -28,7 +28,6 @@ export class AcmeClient implements IAcmeClient {
 			const records = new Map<string, DnsChallengeRecord>();
 			const cert = await client.auto({
 				csr,
-				email: request.email,
 				termsOfServiceAgreed: true,
 				challengePriority: ["dns-01"],
 				challengeCreateFn: async (authorization, challenge, value) => {

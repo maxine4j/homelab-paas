@@ -1,5 +1,7 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { uiLiveServerSchema } from "@homelab-paas/shared-contracts";
 import { expect, test, vi } from "vitest";
@@ -21,9 +23,11 @@ import { ResourceRoutingPolicy } from "../../src/reconciler/networking/resource-
 import { ResourceSpecification } from "../../src/reconciler/resource-specification.ts";
 import { ResourceStatusService } from "../../src/status/resource-status-service.ts";
 import { InMemoryKeyValueStore } from "../../src/store/in-memory-store.ts";
+import { mkdtemp, rm } from "../../src/util/file.ts";
 import { probe } from "../../src/util/healthcheck.ts";
 import { sleep } from "../../src/util/sleep.ts";
 import { testConfig } from "../../src/util/test/config.ts";
+import { administrator } from "../util/administrator.ts";
 import { MockHttpServer } from "../util/http-server.ts";
 
 test("HTTP health polling pushes resource health over WebSocket with independent sync while retaining container state", async () => {
@@ -108,12 +112,14 @@ test("HTTP health polling pushes resource health over WebSocket with independent
 		new HealthHistoryService(new HealthHistoryStore(new InMemoryKeyValueStore<unknown>()), Date.now),
 	);
 	const task = new ManagementStateTask(health, cache);
-	const adapter = new UiWebSocket(
-		new UiLiveService(cache, ui, changes),
-		() => "http://management.test",
-		undefined,
-		sleep,
-	);
+	const directory = await mkdtemp(join(tmpdir(), "health-session-"));
+	const { auth, token, sessions } = await administrator(directory);
+	const origin = "https://paas.internal.example.test";
+	const headers = { origin, host: new URL(origin).host, cookie: `__Host-paas_management=${token}` };
+	const adapter = new UiWebSocket(new UiLiveService(cache, ui, changes), () => origin, sessions, sleep, {
+		allowed: (request) => request.headers.host === headers.host,
+		retain: () => () => {},
+	});
 	adapter.attach(server);
 	let socket: WebSocket | undefined;
 	try {
@@ -121,7 +127,7 @@ test("HTTP health polling pushes resource health over WebSocket with independent
 		await once(server, "listening");
 		const address = server.address();
 		if (!address || typeof address === "string") throw new Error("Missing listener");
-		socket = new WebSocket(`ws://127.0.0.1:${address.port}/api/ui/live`, { origin: "http://management.test" });
+		socket = new WebSocket(`ws://127.0.0.1:${address.port}/api/ui/live`, { headers });
 		await once(socket, "open");
 		const received: unknown[] = [];
 		socket.on("message", (bytes) => received.push(uiLiveServerSchema.parse(JSON.parse(String(bytes)))));
@@ -198,7 +204,9 @@ test("HTTP health polling pushes resource health over WebSocket with independent
 	} finally {
 		socket?.terminate();
 		await adapter.close();
+		auth.close();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 		await endpoint.close();
+		await rm(directory, { recursive: true, force: true });
 	}
 });

@@ -23,6 +23,7 @@ import { ResourceStatusService } from "../../src/status/resource-status-service.
 import { mkdtemp, rm } from "../../src/util/file.ts";
 import { sleep } from "../../src/util/sleep.ts";
 import { testConfig } from "../../src/util/test/config.ts";
+import { administrator } from "../util/administrator.ts";
 import { MockHttpServer } from "../util/http-server.ts";
 
 test("ingress subscription discovers owned Envoy and streams bounded redacted Docker output over WebSocket", async () => {
@@ -86,12 +87,13 @@ test("ingress subscription discovers owned Envoy and streams bounded redacted Do
 		{ getStatus: () => "Unknown", refineStatus: (health) => health },
 		logs,
 	);
-	const adapter = new UiWebSocket(
-		new UiLiveService(ui, ui, new ChangeBus()),
-		() => "http://management.test",
-		undefined,
-		sleep,
-	);
+	const { auth, token, sessions } = await administrator(directory);
+	const origin = "https://paas.internal.example.test";
+	const headers = { origin, host: new URL(origin).host, cookie: `__Host-paas_management=${token}` };
+	const adapter = new UiWebSocket(new UiLiveService(ui, ui, new ChangeBus()), () => origin, sessions, sleep, {
+		allowed: (request) => request.headers.host === headers.host,
+		retain: () => () => {},
+	});
 	const server = createServer();
 	adapter.attach(server);
 	server.listen(0, "127.0.0.1");
@@ -99,7 +101,7 @@ test("ingress subscription discovers owned Envoy and streams bounded redacted Do
 	const address = server.address();
 	if (!address || typeof address === "string") throw new Error("Missing listener");
 	const socket = new WebSocket(`ws://127.0.0.1:${address.port}/api/ui/live`, {
-		headers: { origin: "http://management.test" },
+		headers,
 	});
 	const snapshots: string[] = [];
 	socket.on("message", (message) => {
@@ -131,9 +133,13 @@ test("ingress subscription discovers owned Envoy and streams bounded redacted Do
 		expect(latest.data.content.split("\n").filter(Boolean)).toHaveLength(200);
 		socket.send(JSON.stringify({ type: "unsubscribe", id: "ingress" }));
 		await expect.poll(() => canceled).toBe(true);
+		const closed = once(socket, "close");
+		auth.revokeSession(token, "management");
+		expect((await closed).at(0)).toBe(1008);
 	} finally {
 		socket.terminate();
 		await adapter.close();
+		auth.close();
 		await new Promise<void>((resolve) => server.close(() => resolve()));
 		await dockerApi.close();
 		await rm(directory, { recursive: true, force: true });

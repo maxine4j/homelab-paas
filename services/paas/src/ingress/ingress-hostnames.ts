@@ -5,7 +5,7 @@ import type { Endpoint } from "../reconciler/networking/types.ts";
 export const INGRESS_HTTP_PORT = 80;
 export const INGRESS_HTTPS_PORT = 443;
 
-const ingressDomain = (baseDomain: string, network: IngressNetwork): string =>
+export const ingressDomain = (baseDomain: string, network: IngressNetwork): string =>
 	`${network === "tailscale" ? "internal" : "public"}.${baseDomain}`;
 
 export const serviceHostname = (serviceId: string, baseDomain: string, network: IngressNetwork): string =>

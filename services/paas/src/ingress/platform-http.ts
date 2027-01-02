@@ -6,17 +6,23 @@ import type { Middleware } from "koa";
 import type { PlatformAdmission } from "./platform-admission.ts";
 import type { PlatformAuthority } from "./types.ts";
 
-export const managementProbePath = "/_paas/management-cutover/probe";
-
 export const platformAuthPaths = [
-	"/oauth/github/login",
-	"/auth/callback",
 	"/auth/login",
+	"/auth/status",
 	"/auth/passkey/options",
 	"/auth/passkey/verify",
+	"/auth/logout",
 ] as const;
+const setupPaths = ["/auth/setup/options", "/auth/setup/verify"] as const;
 
-const isPlatformAuthPath = (path: string): boolean => platformAuthPaths.some((route) => route === path);
+const isPlatformAuthRequest = (path: string, method: string): boolean => {
+	if (method === "GET") return path === "/auth/login" || path === "/auth/status" || path.startsWith("/auth-assets/");
+	if (method === "HEAD") return path === "/auth/login" || path.startsWith("/auth-assets/");
+	return (
+		method === "POST"
+		&& platformAuthPaths.some((route) => route !== "/auth/login" && route !== "/auth/status" && route === path)
+	);
+};
 
 /** Binds admission to the accepting server's network and tears down pooled requests at revocation. */
 export class PlatformHttp {
@@ -30,36 +36,28 @@ export class PlatformHttp {
 	}
 
 	management(request: IncomingMessage): PlatformAuthority | undefined {
-		const host = this.match(request);
+		const host = this.authority(request);
 		return host === this.admission.current().management ? host : undefined;
 	}
 
-	probe(request: IncomingMessage): PlatformAuthority | undefined {
-		const host = this.match(request);
-		return host === this.admission.current().probe ? host : undefined;
+	authority(request: IncomingMessage): PlatformAuthority | undefined {
+		const network = this.networks.get(request.socket);
+		return network && this.admission.match(network, request.headers.host);
 	}
 
 	middleware(): Middleware {
 		return (ctx, next) => {
-			const host = this.match(ctx.req);
+			const host = this.authority(ctx.req);
 			if (!host) {
 				ctx.status = 403;
 				return;
 			}
-			if (host === this.admission.current().probe) {
-				if (ctx.url === managementProbePath && (ctx.method === "POST" || ctx.method === "OPTIONS"))
-					return next();
-				ctx.status = 404;
-				return;
-			}
-			if (ctx.path === managementProbePath) {
-				ctx.status = 404;
-				return;
-			}
+			const management = host === this.admission.current().management;
 			const allowed =
-				host === this.admission.current().auth
-					? isPlatformAuthPath(ctx.path) || ctx.path.startsWith("/assets/")
-					: !/^\/(?:auth|oauth|health)(?:\/|$)/.test(ctx.path);
+				isPlatformAuthRequest(ctx.path, ctx.method)
+				|| (management
+					&& ((ctx.method === "POST" && setupPaths.some((path) => path === ctx.path))
+						|| !/^\/(?:auth|oauth|health|_paas)(?:\/|$)/.test(ctx.path)));
 			if (!allowed) {
 				ctx.status = 404;
 				return;
@@ -76,10 +74,5 @@ export class PlatformHttp {
 			}
 			return next();
 		};
-	}
-
-	private match(request: IncomingMessage): PlatformAuthority | undefined {
-		const network = this.networks.get(request.socket);
-		return network && this.admission.match(network, request.headers.host);
 	}
 }
