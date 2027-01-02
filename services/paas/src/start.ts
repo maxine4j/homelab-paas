@@ -673,7 +673,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 					sessions,
 					workloadId: (host) => {
 						const id = workloadHostId(host, baseDomain, network);
-						return id && Object.hasOwn(config.getServices(), id.split(".").at(-1)!) ? id : undefined;
+						return id && config.hasService(id.split(".").at(-1)!) ? id : undefined;
 					},
 					authOrigin: () =>
 						(network === "tailscale" ? platform().internalAuth : platform().publicAuth)?.origin,
@@ -849,7 +849,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 						}),
 						internalCleanup.run().then(() => logger.info("Internal platform cleanup completed")),
 						dashboards
-							.pruneRemoved((id) => Object.hasOwn(config.getServices(), id))
+							.pruneRemoved((id) => config.hasService(id))
 							.then(() => logger.info("Dashboard publication cleanup completed")),
 					]);
 					const failures = results

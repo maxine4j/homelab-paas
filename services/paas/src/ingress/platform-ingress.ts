@@ -17,12 +17,9 @@ export const selectPlatformIngress = (
 	routes: Readonly<Record<string, Endpoint>>,
 ): PlatformIngress => {
 	const { baseDomain } = config.getIngressConfig();
-	const services = config.getServices();
 	const publicLogin = Object.entries(routes).some(([id, route]) => {
 		const serviceId = id.split(".").at(1);
-		return (
-			route.network === "internet" && route.auth && serviceId !== undefined && Object.hasOwn(services, serviceId)
-		);
+		return route.network === "internet" && route.auth && serviceId !== undefined && config.hasService(serviceId);
 	});
 	return {
 		management: authority(managementHostname(baseDomain), "tailscale"),
@@ -44,14 +41,13 @@ export const validIngressReturn = (
 	if (!url || url.origin !== requestedOrigin || url.protocol !== "https:" || url.username || url.password)
 		return undefined;
 	const { baseDomain } = config.getIngressConfig();
-	const services = config.getServices();
 	const matches = Object.entries(routes).some(([id, endpoint]) => {
 		const serviceId = id.split(".").at(1);
 		return (
 			endpoint.network === network
 			&& endpoint.auth
 			&& serviceId !== undefined
-			&& Object.hasOwn(services, serviceId)
+			&& config.hasService(serviceId)
 			&& resourceHostnames(id, endpoint, baseDomain).includes(url.host)
 		);
 	});

@@ -42,6 +42,8 @@ export interface IPaasConfig {
 	getGitConfig(): PlatformConfig["git"];
 	getGitEnvironment(): Readonly<Record<string, string | undefined>>;
 	getReconciliationConfig(): PlatformConfig["reconciliation"];
+	/** Tests membership in the accepted configuration without copying service sources. */
+	hasService(serviceId: string): boolean;
 	getServices(): PlatformConfig["services"];
 	/** Independent public snapshot. Secret values are never included. */
 	getEditableConfig(): UiEditableConfig;
@@ -125,6 +127,9 @@ export class PaasConfig implements IPaasConfig {
 	}
 	getReconciliationConfig(): PlatformConfig["reconciliation"] {
 		return structuredClone(this.requireConfig().reconciliation);
+	}
+	hasService(serviceId: string): boolean {
+		return Object.hasOwn(this.requireConfig().services, serviceId);
 	}
 	getServices(): PlatformConfig["services"] {
 		return structuredClone(this.requireConfig().services);
