@@ -15,14 +15,12 @@ export interface IDeploymentContainers {
 	 * Observes existing workloads without taking ownership of their cleanup.
 	 */
 	waitReady(request: ContainerReadinessRequest): Promise<string>;
+	/** Gracefully stop all predecessors, retaining their containers and images. Aggregate failures. */
+	stop(serviceId: string, ids: string[], timeoutSeconds: number, message: string): Promise<void>;
+	/** Remove already stopped predecessors after replacement acceptance. Aggregate failures. */
+	removeStopped(serviceId: string, ids: string[], message: string): Promise<void>;
 	/** Attempt every retirement; removal follows successful graceful stop. Aggregate failures. */
-	retire(
-		serviceId: string,
-		ids: string[],
-		timeoutSeconds: number,
-		message: string,
-		preserveImageId?: string,
-	): Promise<void>;
+	retire(serviceId: string, ids: string[], timeoutSeconds: number, message: string): Promise<void>;
 	/** Clean failed candidates and rethrow the original failure, aggregating cleanup failures. */
 	cleanupFailed(
 		serviceId: string,
@@ -102,22 +100,19 @@ export class DeploymentContainers implements IDeploymentContainers {
 		throw new Error(`${worker ? "Worker" : "Container"} readiness failed after 30 checks: ${reason}`);
 	}
 
-	async retire(
-		serviceId: string,
-		ids: string[],
-		timeoutSeconds: number,
-		message: string,
-		preserveImageId?: string,
-	): Promise<void> {
-		const results = await Promise.allSettled(
-			ids.map(async (id) => {
-				await this.docker.stopServiceContainer(serviceId, id, timeoutSeconds);
-				if (preserveImageId === undefined) await this.docker.removeServiceContainer(serviceId, id);
-				else await this.docker.removeServiceContainer(serviceId, id, preserveImageId);
-			}),
-		);
-		const failures = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
-		if (failures.length) throw new AggregateError(failures, message);
+	async retire(serviceId: string, ids: string[], timeoutSeconds: number, message: string): Promise<void> {
+		await this.completeAll(ids, message, async (id) => {
+			await this.docker.stopServiceContainer(serviceId, id, timeoutSeconds);
+			await this.docker.removeServiceContainer(serviceId, id);
+		});
+	}
+
+	async stop(serviceId: string, ids: string[], timeoutSeconds: number, message: string): Promise<void> {
+		await this.completeAll(ids, message, (id) => this.docker.stopServiceContainer(serviceId, id, timeoutSeconds));
+	}
+
+	async removeStopped(serviceId: string, ids: string[], message: string): Promise<void> {
+		await this.completeAll(ids, message, (id) => this.docker.removeServiceContainer(serviceId, id));
 	}
 
 	async cleanupFailed(
@@ -133,5 +128,11 @@ export class DeploymentContainers implements IDeploymentContainers {
 			throw new AggregateError([failure, cleanupFailure], message);
 		}
 		throw failure;
+	}
+
+	private async completeAll(ids: string[], message: string, action: (id: string) => Promise<void>): Promise<void> {
+		const results = await Promise.allSettled(ids.map(async (id) => action(id)));
+		const failures = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+		if (failures.length) throw new AggregateError(failures, message);
 	}
 }

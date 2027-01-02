@@ -110,7 +110,14 @@ export const inProcessPaas = async (
 	const generateInstanceId = () => `integration-${++instance}`;
 	const deploymentContainers = new DeploymentContainers(docker, probe, pause);
 	const deployments = new DeploymentService([
-		new RecreateDeploymentStrategy(routing, docker, networking, deploymentContainers),
+		new RecreateDeploymentStrategy(
+			routing,
+			docker,
+			networking,
+			deploymentContainers,
+			generateInstanceId,
+			new ResourceSpecification(),
+		),
 		new SurgeDeploymentStrategy(routing, docker, networking, deploymentContainers, generateInstanceId),
 		...(["recreate", "surge"] as const).map(
 			(name) =>

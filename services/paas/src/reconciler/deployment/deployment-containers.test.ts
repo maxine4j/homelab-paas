@@ -54,11 +54,13 @@ const fixture = () => {
 	return { docker, probe, sleep, containers: new DeploymentContainers(docker, probe, sleep) };
 };
 
-test("retirement preserves the resolved replacement image while removing predecessors", async () => {
+test("stopping predecessors retains the containers until explicitly removed", async () => {
 	const f = fixture();
-	await f.containers.retire("demo", ["old"], 45, "retirement failed", candidate.imageId);
+	await f.containers.stop("demo", ["old"], 45, "stop failed");
 	expect(f.docker.stopServiceContainer).toHaveBeenCalledWith("demo", "old", 45);
-	expect(f.docker.removeServiceContainer).toHaveBeenCalledWith("demo", "old", candidate.imageId);
+	expect(f.docker.removeServiceContainer).not.toHaveBeenCalled();
+	await f.containers.removeStopped("demo", ["old"], "retirement failed");
+	expect(f.docker.removeServiceContainer).toHaveBeenCalledWith("demo", "old");
 });
 
 test("starts a resolved candidate with all workload options and returns its freshly observed address", async () => {
