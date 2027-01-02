@@ -68,6 +68,6 @@ export class ContainerHealth implements IContainerHealth {
 		const millis = Date.parse(timestamp.replace(/\.\d+/, ""));
 		if (!Number.isFinite(millis)) return undefined;
 		const fraction = /\.(\d+)/.exec(timestamp)?.[1] ?? "";
-		return BigInt(millis) * 1_000_000n + BigInt(fraction.padEnd(9, "0").slice(3, 9));
+		return BigInt(millis) * 1_000_000n + BigInt(fraction.padEnd(9, "0").slice(0, 9));
 	}
 }

@@ -59,6 +59,7 @@ test("resumes a crash before publishing configuration without asking for credent
 	const auth = createAuth(paths.database, "example.test");
 	await auth.initializeFresh();
 	auth.close();
+	await files.link(paths.database, `${paths.database}.staged`);
 	await files.atomicWriteFile(paths.initialized, "example.test\n", { mode: 0o600 });
 	await expect(appliance.initialize(input)).resolves.toMatchObject({ setupStatus: "incomplete" });
 	expect(input).not.toHaveBeenCalled();

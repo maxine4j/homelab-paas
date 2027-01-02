@@ -114,7 +114,9 @@ export class ApplianceBootstrap implements IApplianceBootstrap {
 	private async isPrivateFile(path: string): Promise<boolean> {
 		try {
 			const info = await this.fs.lstat(path);
-			if (!info.isFile() || info.uid !== this.uid || info.nlink !== 1 || (info.mode & 0o7777) !== 0o600)
+			// A crash after publishing SQLite can leave its private staging hard link behind.
+			const unexpectedLinks = path !== this.layout.database && info.nlink !== 1;
+			if (!info.isFile() || info.uid !== this.uid || unexpectedLinks || (info.mode & 0o7777) !== 0o600)
 				throw new Error("Unsafe appliance installation file");
 			return true;
 		} catch (error) {

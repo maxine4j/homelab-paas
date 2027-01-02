@@ -36,6 +36,26 @@ it.each([
 	await expect(health.wait("candidate", "image")).resolves.toBe(result);
 });
 
+it.each([
+	["2026-01-01T00:00:00.100000000Z", "health-timeout"],
+	["2026-01-01T00:01:00.899900000Z", undefined],
+	["2026-01-01T00:01:00.900000000Z", "health-timeout"],
+] as const)("retains milliseconds in the Docker start and probe timestamps (%s)", async (completedAt, result) => {
+	let now = started + 60_899;
+	const healthy = { ...observation(completedAt), startedAt: "2026-01-01T00:00:00.900000000Z" };
+	const probe = vi.fn(async () => true);
+	const health = new ContainerHealth(
+		{ inspectControlPlane: async () => healthy },
+		() => now,
+		async (delay) => {
+			now += delay;
+		},
+		probe,
+	);
+	await expect(health.wait("candidate", "image")).resolves.toBe(result);
+	expect(probe).toHaveBeenCalledTimes(result === undefined ? 1 : 0);
+});
+
 it("bounds the last inspection and ends at the deadline while Docker is starting", async () => {
 	let now = started;
 	const inspect = vi.fn(async (_id: string, timeout?: number) => {
