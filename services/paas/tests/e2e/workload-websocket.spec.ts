@@ -71,18 +71,18 @@ test("workload WebSockets authenticate private handshakes, preserve public polic
 		});
 	for (const cookie of [
 		"",
-		"__Secure-paas_session=invalid",
-		`__Secure-paas_session=${env.session("Mallory")}`,
-		`__Secure-paas_session=${env.session("Alice", Date.now() - 3601_000)}`,
-		`__Secure-paas_session=${env.session()}; __Secure-paas_session=${env.session()}`,
+		"__Secure-paas_public=invalid",
+		`__Secure-paas_public=${env.managementToken}`,
+		`__Secure-paas_public=${env.internalToken}`,
+		`__Secure-paas_public=${env.publicToken}; __Secure-paas_public=${env.publicToken}`,
 	]) {
 		expect(await rejected("private", cookie)).toBe(302);
 	}
 	for (const [host, cookie] of [
-		["private", `app=keep; __Secure-paas_session=${env.session()}; __Host-paas_oauth=nonce`],
-		["app.private", `app=keep; __Secure-paas_session=${env.session()}`],
-		["public", "app=keep; __Secure-paas_session=invalid; __Host-paas_oauth=nonce"],
-		["app.public", "app=keep"],
+		["private", `app=keep; __Secure-paas_public=${env.publicToken}; __Host-paas_passkey=nonce`],
+		["app--private", `app=keep; __Secure-paas_public=${env.publicToken}`],
+		["public", "app=keep; __Secure-paas_public=invalid; __Host-paas_passkey=nonce"],
+		["app--public", "app=keep"],
 	] as const) {
 		const socket = connect(host, cookie);
 		try {
@@ -96,10 +96,10 @@ test("workload WebSockets authenticate private handshakes, preserve public polic
 			socket.terminate();
 		}
 	}
-	await env.compose(["pause", "paas"]);
+	await env.docker(["pause", env.controller]);
 	try {
 		expect(await rejected("public", "")).toBe(403);
 	} finally {
-		await env.compose(["unpause", "paas"]);
+		await env.docker(["unpause", env.controller]);
 	}
 });

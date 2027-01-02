@@ -7,8 +7,9 @@ import { atomicWriteFile, mkdir, readFile, writeFile } from "../../src/util/file
 
 const execute = promisify(execFile);
 
-/** Private test CA, plus a base-domain/wildcard leaf. No TLS verification bypass. */
-export const createTls = async (directory: string, baseDomain: string, services: string[] = []) => {
+/** The registry uses an exact leaf. Ingress uses only the two appliance wildcards. */
+export const createTls = async (directory: string, baseDomain: string, registry = false) => {
+	const names = registry ? [baseDomain] : [`*.internal.${baseDomain}`, `*.public.${baseDomain}`];
 	await mkdir(directory, { recursive: true, mode: 0o700 });
 	const path = (name: string) => join(directory, name);
 	await writeFile(
@@ -18,7 +19,7 @@ export const createTls = async (directory: string, baseDomain: string, services:
 	);
 	await writeFile(
 		path("leaf.cnf"),
-		`basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=${[baseDomain, `*.${baseDomain}`, ...services.map((id) => `*.${id}.${baseDomain}`)].map((domain) => `DNS:${domain}`).join(",")}\n`,
+		`basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=${names.map((domain) => `DNS:${domain}`).join(",")}\n`,
 		{ mode: 0o600 },
 	);
 	const openssl = async (args: string[]) => execute("openssl", args, { cwd: directory, timeout: 15_000 });

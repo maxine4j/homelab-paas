@@ -16,7 +16,7 @@ test("static bundles retain ingress policy, clean replacements and shared primar
 	await mkdir(`${env.git.work}/bundle`);
 	descriptor.resources = {
 		app: { ...app, primary: false },
-		site: { type: "static", path: "/bundle", primary: true },
+		site: { type: "static", path: "/bundle", primary: true, ingress: { network: "internet", auth: true } },
 		assets: { type: "static", path: "bundle", ingress: { network: "internet", auth: false } },
 	};
 	const first = await env.git.commit({
@@ -25,25 +25,25 @@ test("static bundles retain ingress policy, clean replacements and shared primar
 		"bundle/old.js": "old asset",
 	});
 	await waitFor("static bundle ready", async () => (await env.checkpoint("public"))?.activeRevision === first);
-	const cookie = `__Secure-paas_session=${env.session()}`;
+	const cookie = env.publicCookie;
 	const verifyIngress = async () => {
 		await waitFor(
 			"static primary alias requires a session",
 			async () => (await env.request(env.url("public"))).status === 302,
 		);
-		for (const host of ["site.public", "public"]) {
-			for (const session of ["", "__Secure-paas_session=invalid"])
+		for (const host of ["site--public", "public"]) {
+			for (const session of ["", "__Secure-paas_public=invalid"])
 				expect((await env.request(env.url(host), session)).status).toBe(302);
 			const response = await env.request(env.url(host), cookie);
 			expect(response.status).toBe(200);
 			expect(await response.text()).toBe("first static bundle");
 		}
-		const response = await env.request(env.url("assets.public"));
+		const response = await env.request(env.url("assets--public"));
 		expect(response.status).toBe(200);
 		expect(await response.text()).toBe("first static bundle");
 	};
 	await verifyIngress();
-	const paasId = (await env.compose(["ps", "-q", "paas"])).trim();
+	const paasId = (await env.docker(["inspect", "-f", "{{.Id}}", env.controller])).trim();
 	const [paas, workload] = JSON.parse(await env.docker(["inspect", paasId, ids[0]!]));
 	expect(Object.keys(paas.HostConfig.PortBindings ?? {})).toEqual([]);
 	expect(paas.Config.ExposedPorts ?? {}).not.toHaveProperty("8081/tcp");
@@ -71,21 +71,23 @@ test("static bundles retain ingress policy, clean replacements and shared primar
 		})().catch((error) => { console.error(error); process.exitCode = 1; });`,
 		address,
 	]);
-	expect((await env.compose(["exec", "-T", "paas", "stat", "-c", "%a", staticIngressSocketPath])).trim()).toBe("600");
-	await env.compose(["restart", "envoy"]);
-	await waitFor("static ingress after Envoy restart", async () => (await env.request(env.url("assets.public"))).ok);
+	expect((await env.docker(["exec", env.controller, "stat", "-c", "%a", staticIngressSocketPath])).trim()).toBe(
+		"600",
+	);
+	await env.docker(["restart", env.envoy]);
+	await waitFor("static ingress after Envoy restart", async () => (await env.request(env.url("assets--public"))).ok);
 	await verifyIngress();
-	await env.compose(["kill", "paas"]);
-	await env.compose(["start", "paas"]);
+	await env.docker(["kill", env.controller]);
+	await env.docker(["start", env.controller]);
 	await waitFor(
 		"static ingress after abrupt PaaS restart",
-		async () => (await env.request(env.url("assets.public"))).ok,
+		async () => (await env.request(env.url("assets--public"))).ok,
 	);
 	await verifyIngress();
-	expect((await env.request(env.url("assets.public", "/api/ui/cluster"))).status).toBe(404);
-	expect(await (await env.request(env.url("app.public", "/version"))).json()).toEqual({ version: "v1" });
+	expect((await env.request(env.url("assets--public", "/api/ui/cluster"))).status).toBe(404);
+	expect(await (await env.request(env.url("app--public", "/version"))).json()).toEqual({ version: "v1" });
 	expect(await env.workloadIds("public")).toEqual(ids);
-	await writeFile(`${env.directory}/var/public/static/assets/stale`, "stale");
+	await writeFile(`${env.directory}/var/services/public/static/assets/stale`, "stale");
 	await rm(`${env.git.work}/bundle/old.js`);
 	descriptor.resources["site"] = { type: "static", path: "bundle" };
 	descriptor.resources["assets"] = {
@@ -105,10 +107,10 @@ test("static bundles retain ingress policy, clean replacements and shared primar
 			&& (await (await env.request(env.url("public"))).text()) === "second static bundle",
 	);
 	expect(await (await env.request(env.url("public"))).text()).toBe("second static bundle");
-	expect((await env.request(env.url("site.public"))).status).toBe(302);
+	expect((await env.request(env.url("site--public"))).status).toBe(302);
 	for (const path of ["/old.js", "/stale"])
-		expect((await env.request(env.url("assets.public", path))).status).toBe(404);
-	await env.compose(["restart", "paas"]);
+		expect((await env.request(env.url("assets--public", path))).status).toBe(404);
+	await env.docker(["restart", env.controller]);
 	await waitFor("static bundle survives restart", async () => (await env.request(env.url("public"))).status === 200);
 	expect(await (await env.request(env.url("public"))).text()).toBe("second static bundle");
 	expect(await env.workloadIds("public")).toEqual(ids);

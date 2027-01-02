@@ -12,5 +12,5 @@ FROM fixture AS unstartable
 USER missing-fixture-user
 
 FROM fixture AS replacement
-# The Compose probe still applies, with enough grace for the updater deadline.
+# The control-plane probe still applies, with enough grace for the updater deadline.
 HEALTHCHECK --start-period=90s CMD node -e "fetch('http://127.0.0.1:8080/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"

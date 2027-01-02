@@ -18,6 +18,8 @@ const paas = process.env["PAAS_IMAGE"] ?? "homelab-paas/paas:ci";
 const workload = process.env["TEST_SERVICE_IMAGE"] ?? "homelab-paas/test-service:ci";
 const browser = process.env["PLAYWRIGHT_IMAGE"] ?? "homelab-paas/playwright:ci";
 const envoy = "envoyproxy/envoy:v1.37.0";
+const tailscale = "tailscale/tailscale:v1.94.2@sha256:95e528798bebe75f39b10e74e7051cf51188ee615934f232ba7ad06a3390ffa1";
+const headscale = "headscale/headscale:0.28.0";
 const gateway = mode === "all" || (mode === "integration" && args.some((arg) => arg.includes("tailscale-gateway")));
 const needsImages = mode !== "integration" || gateway;
 const archive = needsImages ? process.env["PAAS_TEST_IMAGE_ARCHIVE"] : undefined;
@@ -47,9 +49,9 @@ const run = (args, quiet = false) =>
 	});
 
 // Stream exact existing image layers into the private Engine. No test/publication rebuild.
-const loadImages = () =>
+const loadImages = (gatewayId) =>
 	new Promise((resolve, reject) => {
-		const save = spawn("docker", ["save", paas, workload, browser, envoy], {
+		const save = spawn("docker", ["save", paas, workload, browser, envoy, headscale, gatewayId], {
 			cwd: root,
 			stdio: ["ignore", "pipe", "inherit"],
 			signal: abort.signal,
@@ -118,12 +120,16 @@ try {
 	if (archive) {
 		await run(["exec", id, "docker", "load", "--input", mountedArchive]);
 	} else if (needsImages) {
-		try {
-			await run(["image", "inspect", envoy], true);
-		} catch {
-			await run(["pull", envoy]);
+		for (const ref of [envoy, headscale, tailscale]) {
+			try {
+				await run(["image", "inspect", ref], true);
+			} catch {
+				await run(["pull", ref]);
+			}
 		}
-		await loadImages();
+		const gatewayId = (await execute("docker", ["inspect", "-f", "{{.Id}}", tailscale])).stdout.trim();
+		await loadImages(gatewayId);
+		await run(["exec", id, "docker", "tag", gatewayId, "homelab-paas/test-gateway:ci"]);
 	}
 	if (mode !== "e2e") {
 		const flags = gateway ? ["-e", "PAAS_TEST_TAILSCALE_GATEWAY=1"] : [];

@@ -5,15 +5,15 @@ import { request as httpsRequest } from "node:https";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
+import { deriveClusterId } from "../../src/config/paas-config.ts";
 import type { PlatformConfig } from "../../src/config/types.ts";
-import { JwtClient } from "../../src/ingress/auth/jwt-client.ts";
+import { AuthStore } from "../../src/ingress/auth/auth-store.ts";
+import { ingressTlsDirectory } from "../../src/store/platform-paths.ts";
 import { mkdir, readFile, rm, writeFile } from "../../src/util/file.ts";
-import { testConfig } from "../../src/util/test/config.ts";
 import { parseYaml, stringifyYaml } from "../../src/util/yaml.ts";
-import { MockGitHub } from "../mocks/github.ts";
 import { artifactDirectory, TestGit } from "./git.ts";
 import { ImageRetention } from "./image-retention.ts";
-import { ingressPorts } from "./ports.ts";
+import { TestTailnet } from "./test-tailnet.ts";
 import { createTls, seedTls } from "./tls.ts";
 import { waitFor } from "./wait.ts";
 
@@ -31,63 +31,62 @@ interface UpdateFixture {
 	bootstrapPath: string;
 }
 
-/** One test owns one cluster, bare Git remote, state directory and OAuth server. */
+/** Each test owns a private cluster, Git remote, trusted CA and a userspace tailnet. */
 export class ContainerEnvironment {
-	readonly cluster = `e2e-${randomUUID().slice(0, 8)}`;
-	readonly github = new MockGitHub();
-	readonly image: string;
+	private readonly domain = `e2e-${randomUUID().slice(0, 8)}.paas.test`;
+	readonly cluster = deriveClusterId(this.domain);
+	readonly controller = `${this.cluster}-controller`;
+	readonly envoy = `paas-${this.cluster}-envoy`;
+	readonly image = process.env["TEST_SERVICE_IMAGE"] ?? "homelab-paas/test-service:ci";
 	readonly paasImage = process.env["PAAS_IMAGE"] ?? "homelab-paas/paas:ci";
 	directory = "";
 	git!: TestGit;
-	config!: PlatformConfig;
+	config!: Omit<PlatformConfig, "metadata">;
 	ca = "";
 	caPath = "";
-	private composeEnvironment: NodeJS.ProcessEnv = {};
+	setupCode = "";
+	managementToken = "";
+	publicToken = "";
+	internalToken = "";
 	private readonly descriptions: Record<string, string> = {};
-	private browserContainer: string | undefined;
-	private browserImage: string | undefined;
+	private browserImage = process.env["PLAYWRIGHT_IMAGE"] ?? "homelab-paas/playwright:ci";
 	private originalHosts: string | undefined;
 	private registryTrustCreated = false;
+	private registryAddress?: string;
+	private relay?: { host: string; port: number };
+	private readonly gateway = "homelab-paas/test-gateway:ci";
+	private readonly tailnet = new TestTailnet(this.cluster, (args) => this.docker(args), this.gateway);
 
-	constructor(
-		private readonly tailscaleCoordinator?: string,
-		image?: string,
-		private tailscaleImage?: string,
-		browserImage?: string,
-	) {
-		this.image = image ?? process.env["TEST_SERVICE_IMAGE"] ?? "homelab-paas/test-service:ci";
-		this.browserImage = browserImage;
+	get managementCookie() {
+		return `__Host-paas_management=${this.managementToken}`;
 	}
 
-	setTailscaleImage(image: string): void {
-		this.tailscaleImage = image;
+	get publicCookie() {
+		return `__Secure-paas_public=${this.publicToken}`;
 	}
 
 	async start(mode: "update", candidate?: "unstartable"): Promise<UpdateFixture>;
-	async start(mode?: boolean): Promise<void>;
-	async start(mode: boolean | "update" = false, candidate?: "unstartable"): Promise<UpdateFixture | void> {
+	async start(mode?: "setup" | "ready" | "approval"): Promise<void>;
+	async start(
+		mode: "setup" | "ready" | "update" | "approval" = "ready",
+		candidate?: "unstartable",
+	): Promise<UpdateFixture | void> {
 		if (
-			mode === "update"
-			&& (process.env["PAAS_PRIVATE_TEST_ENGINE"] !== "1"
-				|| process.env["DOCKER_HOST"]
-				|| process.env["DOCKER_CONTEXT"])
+			process.env["PAAS_PRIVATE_TEST_ENGINE"] !== "1"
+			|| process.env["DOCKER_HOST"]
+			|| process.env["DOCKER_CONTEXT"]
 		)
-			throw new Error("The update fixture requires the disposable local Engine");
+			throw new Error("Use pnpm test:containers for the disposable Engine and dedicated ingress ports.");
 		this.directory = await artifactDirectory(this.cluster);
 		this.git = new TestGit(this.directory);
 		await this.git.init();
-		await this.github.server.listen();
-		// Keep image bytes in use; global setup resolved IDs because prune can remove tags.
 		const images = new ImageRetention(this.cluster, (args) => this.docker(args));
-		if (!this.browserImage)
-			[this.browserImage] = await images.resolve([
-				process.env["PLAYWRIGHT_IMAGE"] ?? "homelab-paas/playwright:ci",
-			]);
-		await images.retain([this.paasImage, this.image, this.browserImage!, "envoyproxy/envoy:v1.37.0"]);
-		this.config = parseYaml((await readFile(join(fixtures, "config.yaml")))!, "test config") as PlatformConfig;
-		this.config.metadata.clusterId = this.cluster;
-		this.config.ingress.baseDomain = `${this.cluster}.paas.test`;
-		[this.config.ingress.httpPort, this.config.ingress.httpsPort] = await ingressPorts();
+		this.browserImage = (await images.resolve([this.browserImage]))[0]!;
+		const [envoy] = await images.resolve(["envoyproxy/envoy:v1.37.0"]);
+		await images.retain([this.paasImage, this.image, this.browserImage, envoy!]);
+		this.config = parseYaml((await readFile(join(fixtures, "config.yaml")))!, "test config") as typeof this.config;
+		this.config.ingress.baseDomain = this.domain;
+		if (mode === "update") this.config.releaseTrack = "stable";
 		for (const service of ["public", "private", "second"]) {
 			this.config.services[service] = {
 				remote: this.git.remote,
@@ -99,50 +98,115 @@ export class ContainerEnvironment {
 		await this.git.commit(this.descriptions);
 		await mkdir(`${this.directory}/etc`, { recursive: true, mode: 0o700 });
 		await writeFile(`${this.directory}/etc/config.yaml`, stringifyYaml(this.config), { mode: 0o600 });
-		const tls = await createTls(
-			`${this.directory}/tls`,
-			this.config.ingress.baseDomain,
-			Object.keys(this.config.services),
-		);
+		const tls = await createTls(`${this.directory}/tls`, this.domain);
 		this.ca = tls.ca;
 		this.caPath = tls.caPath;
-		await seedTls(`${this.directory}/var/_paas/envoy`, tls, "/var/homelab-paas/_paas/envoy");
-		this.composeEnvironment = {
-			...process.env,
-			PAAS_IMAGE: this.paasImage,
-			TEST_CLUSTER: this.cluster,
-			TEST_DIRECTORY: this.directory,
-			TEST_EXTERNAL_ENVOY: mode === true ? "0" : "1",
-			TEST_HTTP_PORT: String(this.config.ingress.httpPort),
-			TEST_HTTPS_PORT: String(this.config.ingress.httpsPort),
-		};
-		let update: UpdateFixture | undefined;
-		if (mode === "update") {
-			update = await this.prepareUpdate(candidate);
-		} else if (!mode) {
-			const origin = this.github.server.url.replace("127.0.0.1", "host.docker.internal");
-			await writeFile(
-				`${this.directory}/override.yaml`,
-				stringifyYaml({
-					services: {
-						paas: {
-							command: ["node", "tests/bootstrap.mjs"],
-							volumes: [
-								`${resolve(import.meta.dirname, "../bootstrap.mjs")}:/app/services/paas/tests/bootstrap.mjs:ro`,
-							],
-							environment: {
-								MOCK_GITHUB_ORIGIN: origin,
-								MOCK_GITHUB_BROWSER_ORIGIN: origin,
-								PAAS_TEST_TAILSCALE_COORDINATOR: this.tailscaleCoordinator,
-								PAAS_TEST_TAILSCALE_IMAGE: this.tailscaleImage,
-							},
-						},
-					},
-				}),
-				{ mode: 0o600 },
-			);
+		await seedTls(`${this.directory}/var/platform/tls/ingress`, tls, ingressTlsDirectory);
+		await this.prepareAuth(mode === "setup");
+		let gateway = this.gateway;
+		const pending = `${this.directory}/var/platform/tailscale/node/fixture-pending-approval`;
+		if (mode === "approval") {
+			gateway = `${this.cluster}-approval:fixture`;
+			await this.docker([
+				"build",
+				"-f",
+				join(fixtures, "tailscale-approval.Dockerfile"),
+				"--build-arg",
+				`TAILSCALE_IMAGE=${this.gateway}`,
+				"-t",
+				gateway,
+				fixtures,
+			]);
+			await mkdir(join(pending, ".."), { recursive: true, mode: 0o700 });
+			await writeFile(pending, "", { mode: 0o600 });
+			await this.docker([
+				"run",
+				"-d",
+				"--network",
+				"none",
+				"--label",
+				`homelab-paas.cluster=${this.cluster}`,
+				"--entrypoint",
+				"/bin/sleep",
+				gateway,
+				"900",
+			]);
 		}
-		await this.compose(mode === true ? ["up", "-d", "--no-deps", "paas"] : ["up", "-d"]);
+		const { coordinator, bridgeGateway, socks, key } = await this.tailnet.start(`${this.directory}/headscale`);
+		await mkdir(`${this.directory}/run`, { recursive: true, mode: 0o700 });
+		await writeFile(`${this.directory}/run/enrollment.key`, key, { mode: 0o600 });
+		const update = mode === "update" ? await this.prepareUpdate(candidate) : undefined;
+		const tests = "/app/services/paas/tests";
+		await this.docker([
+			"run",
+			"-d",
+			"--init",
+			"--name",
+			this.controller,
+			"--label",
+			`homelab-paas.cluster=${this.cluster}`,
+			"--label",
+			"homelab-paas.role=control-plane",
+			"--security-opt",
+			"label=type:spc_t",
+			"--security-opt",
+			"label=level:s0",
+			"-v",
+			`${this.directory}/etc:/etc/paas`,
+			"-v",
+			`${this.directory}/var:/var/lib/paas`,
+			"-v",
+			`${this.directory}/run:/run/paas`,
+			"-v",
+			`${this.git.remote}:${this.git.remote}:ro`,
+			"-v",
+			"/var/run/docker.sock:/var/run/docker.sock",
+			"-v",
+			`${fixtures}/test-options.mjs:${tests}/test-options.mjs:ro`,
+			"-e",
+			`TEST_DOMAIN=${this.domain}`,
+			"-e",
+			`PAAS_TEST_TAILSCALE_COORDINATOR=${coordinator}`,
+			"-e",
+			`PAAS_TEST_TAILSCALE_IMAGE=${gateway}`,
+			"-e",
+			`PAAS_TEST_ENVOY_IMAGE=${envoy}`,
+			"--health-cmd",
+			`node -e "fetch('http://127.0.0.1:8080/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"`,
+			"--health-interval",
+			"1s",
+			"--health-timeout",
+			"3s",
+			"--health-retries",
+			"30",
+			...(update
+				? [update.previousImageId]
+				: [
+						"-v",
+						`${resolve(import.meta.dirname, "../bootstrap.mjs")}:${tests}/bootstrap.mjs:ro`,
+						this.paasImage,
+						"node",
+						"tests/bootstrap.mjs",
+					]),
+		]);
+		if (mode === "approval") {
+			await waitFor("detected pending device approval", async () => {
+				const result = await this.docker([
+					"exec",
+					this.controller,
+					"node",
+					"-e",
+					"fetch('http://127.0.0.1:8080/_paas/bootstrap-status').then(r => r.text()).then(console.log)",
+				]);
+				return JSON.parse(result).gateway.state === "pending-approval";
+			});
+			await rm(pending);
+		}
+		this.relay = await this.tailnet.connect(bridgeGateway, socks);
+		await waitFor(
+			"management through Tailscale",
+			async () => (await this.request(this.url("", "/auth/status"))).ok,
+		);
 		await this.waitReady("public", "v1");
 		for (const service of ["private", "second"])
 			await waitFor(
@@ -152,12 +216,32 @@ export class ContainerEnvironment {
 		return update;
 	}
 
-	url(service: string, path = "/"): string {
-		return `https://${service ? `${service}.` : ""}${this.config.ingress.baseDomain}:${this.config.ingress.httpsPort}${path}`;
+	url(service: string, path = "/", network: "public" | "internal" = "public"): string {
+		const name = service ? `${service}.${network}` : "paas.internal";
+		return `https://${name}.${this.domain}${path}`;
 	}
 
-	session(userId = "Alice", now = Date.now()): string {
-		return new JwtClient(testConfig(this.config), () => now).issue({ userId, sessionId: randomUUID() }, "session");
+	private async prepareAuth(setup: boolean): Promise<void> {
+		const store = new AuthStore(`${this.directory}/var/platform/auth/auth.sqlite`, this.domain);
+		await store.initializeFresh();
+		try {
+			this.setupCode = store.issueSetupCode()!.code;
+			if (setup) return;
+			const checked = store.checkSetupCode(this.setupCode);
+			if (checked.state !== "authorized") throw new Error("Failed to initialize fixture account");
+			const credential = { id: "fixture", counter: 0, publicKey: Uint8Array.of(1) };
+			this.managementToken = store.completeSetup({
+				generation: checked.generation,
+				username: "Alice",
+				email: "alice@example.test",
+				userHandle: new Uint8Array(32).fill(1),
+				credential,
+			})!.token;
+			this.publicToken = store.authenticateCredential(credential.id, 0, 0, "public")!.token;
+			this.internalToken = store.authenticateCredential(credential.id, 0, 0, "internal")!.token;
+		} finally {
+			store.close();
+		}
 	}
 
 	async descriptor(serviceId: string, version: string, strategy = "recreate", ready = true): Promise<string> {
@@ -191,7 +275,7 @@ export class ContainerEnvironment {
 	async checkpoint(
 		service: string,
 	): Promise<{ phase: string; activeRevision?: string; desiredRevision?: string; failures?: number } | undefined> {
-		const value = await readFile(`${this.directory}/var/${service}/state.yaml`);
+		const value = await readFile(`${this.directory}/var/services/${service}/state.yaml`);
 		return value
 			? (parseYaml(value, "test checkpoint") as {
 					phase: string;
@@ -206,7 +290,7 @@ export class ContainerEnvironment {
 		await waitFor(`${service} serving ${version} through trusted HTTPS`, async () => {
 			const response = await this.request(
 				this.url(service, "/version"),
-				`__Secure-paas_session=${this.session()}`,
+				service === "public" ? "" : this.publicCookie,
 			);
 			return (
 				response.status === 200
@@ -221,7 +305,8 @@ export class ContainerEnvironment {
 		url: string,
 		cookie = "",
 		options: {
-			method?: "GET" | "POST";
+			method?: "GET" | "POST" | "DELETE";
+			internet?: boolean;
 			headers?: Record<string, string>;
 			body?: string;
 			ca?: string;
@@ -229,6 +314,11 @@ export class ContainerEnvironment {
 		} = {},
 	): Promise<Response> {
 		return new Promise((resolve, reject) => {
+			const target = new URL(url);
+			const relay =
+				!options.internet && target.hostname.endsWith(`.internal.${this.domain}`) ? this.relay : undefined;
+			const address =
+				relay?.host ?? (target.hostname === registryHost ? this.registryAddress : undefined) ?? "127.0.0.1";
 			const req = httpsRequest(
 				url,
 				{
@@ -237,8 +327,9 @@ export class ContainerEnvironment {
 					agent: false,
 					method: options.method ?? "GET",
 					family: 4,
-					lookup: (_host, _options, callback) => callback(null, "127.0.0.1", 4),
-					headers: { cookie, ...options.headers },
+					port: relay?.port ?? (target.port || 443),
+					lookup: (_host, _options, callback) => callback(null, address, 4),
+					headers: { host: target.host, cookie, ...options.headers },
 					timeout: options.timeoutMs ?? 5000,
 				},
 				(res) => {
@@ -277,17 +368,10 @@ export class ContainerEnvironment {
 			.filter(Boolean);
 	}
 
-	async compose(args: string[]): Promise<string> {
-		const files = ["-f", join(fixtures, "compose.yaml")];
-		if (await readFile(`${this.directory}/override.yaml`)) files.push("-f", `${this.directory}/override.yaml`);
-		return this.docker(["compose", "-p", this.cluster, ...files, ...args], this.composeEnvironment);
-	}
-
 	async envoyConfigDump(): Promise<string> {
-		return this.compose([
+		return this.docker([
 			"exec",
-			"-T",
-			"paas",
+			this.controller,
 			"node",
 			"--input-type=module",
 			"-e",
@@ -308,27 +392,21 @@ export class ContainerEnvironment {
 			.stdout;
 	}
 
-	async startBrowser(resolverOverrides = ""): Promise<string> {
-		const envoy = (await this.compose(["ps", "-q", "envoy"])).trim();
+	async startBrowser(): Promise<string> {
+		if (!this.relay) throw new Error("Missing tailnet relay");
+		const browserContainer = `${this.cluster}-browser`;
 		const address = (
-			await this.docker([
-				"inspect",
-				"--format",
-				`{{(index .NetworkSettings.Networks "${this.cluster}_default").IPAddress}}`,
-				envoy,
-			])
+			await this.docker(["network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"])
 		).trim();
-		this.browserContainer = `${this.cluster}-browser`;
+		const resolverOverrides = `MAP *.internal.${this.domain} ${this.relay.host}:${this.relay.port}`;
 		await this.docker([
 			"run",
 			"-d",
 			"--init",
 			"--name",
-			this.browserContainer,
+			browserContainer,
 			"--label",
 			`homelab-paas.cluster=${this.cluster}`,
-			"--network",
-			`${this.cluster}_default`,
 			"--add-host",
 			"host.docker.internal:host-gateway",
 			"--shm-size",
@@ -350,10 +428,10 @@ export class ContainerEnvironment {
 			resolve(import.meta.dirname, "browser-server.mjs"),
 		]);
 		const endpoint = await waitFor("trusted Chromium browser server", async () => {
-			const logs = await this.docker(["logs", this.browserContainer!]);
+			const logs = await this.docker(["logs", browserContainer!]);
 			return logs.match(/ws:\/\/[^\s]+/)?.at(0);
 		});
-		const port = (await this.docker(["port", this.browserContainer, "3000/tcp"])).trim().split(":").at(-1);
+		const port = (await this.docker(["port", browserContainer, "3000/tcp"])).trim().split(":").at(-1);
 		const url = new URL(endpoint);
 		url.hostname = "127.0.0.1";
 		url.port = port!;
@@ -361,7 +439,7 @@ export class ContainerEnvironment {
 	}
 
 	async close(): Promise<void> {
-		// Compose does not own workloads or service networks. Remove only this cluster's objects.
+		// Stop reconciliation before deleting the cluster's containers.
 		const failures: unknown[] = [];
 		const attempt = async (operation: () => Promise<unknown>) => {
 			try {
@@ -370,13 +448,14 @@ export class ContainerEnvironment {
 				failures.push(error);
 			}
 		};
-		await attempt(() => this.compose(["stop", "paas"]));
+		await attempt(() => this.tailnet.close());
+		const controller = (await this.docker(["ps", "-q", "--filter", `name=^/${this.controller}$`])).trim();
+		if (controller) await attempt(() => this.docker(["stop", controller]));
 		const containers = (await this.docker(["ps", "-aq", "--filter", `label=homelab-paas.cluster=${this.cluster}`]))
 			.trim()
 			.split("\n")
 			.filter(Boolean);
 		if (containers.length) await attempt(() => this.docker(["rm", "-f", ...containers]));
-		await attempt(() => this.compose(["down", "--remove-orphans"]));
 		const networks = (
 			await this.docker(["network", "ls", "-q", "--filter", `label=homelab-paas.cluster=${this.cluster}`])
 		)
@@ -385,7 +464,6 @@ export class ContainerEnvironment {
 			.filter(Boolean);
 		if (networks.length) await attempt(() => this.docker(["network", "rm", ...networks]));
 		// Image IDs are shared test inputs; keep their bytes available for later tests.
-		await attempt(() => this.github.server.close());
 		const hosts = this.originalHosts;
 		if (hosts !== undefined) await attempt(() => writeFile("/etc/hosts", hosts));
 		if (this.registryTrustCreated) await attempt(() => rm(registryTrust, { recursive: true }));
@@ -395,16 +473,13 @@ export class ContainerEnvironment {
 	private async prepareUpdate(candidateTarget = "replacement"): Promise<UpdateFixture> {
 		// Docker resolves the production-shaped reference entirely within this disposable runner.
 		const tlsDirectory = join(this.directory, "registry-tls");
-		const tls = await createTls(tlsDirectory, registryHost);
+		const tls = await createTls(tlsDirectory, registryHost, true);
 		await mkdir("/etc/docker/certs.d", { recursive: true });
 		await mkdir(registryTrust);
 		this.registryTrustCreated = true;
 		await writeFile(join(registryTrust, "ca.crt"), tls.ca);
 		this.originalHosts = await readFile("/etc/hosts");
 		if (this.originalHosts === undefined) throw new Error("The private Engine's hosts file is missing");
-		await writeFile("/etc/hosts", `${this.originalHosts}\n127.0.0.1 ${registryHost}\n`);
-		if (!(await lookup(registryHost, { all: true })).every(({ address }) => address === "127.0.0.1"))
-			throw new Error("The fixture registry must resolve to loopback");
 
 		const registry = `${this.cluster}-registry`;
 		await this.docker([
@@ -414,8 +489,8 @@ export class ContainerEnvironment {
 			registry,
 			"--label",
 			`homelab-paas.cluster=${this.cluster}`,
-			"-p",
-			"127.0.0.1:443:5000",
+			"-e",
+			"REGISTRY_HTTP_ADDR=0.0.0.0:443",
 			"-v",
 			`${tlsDirectory}:/tls:ro`,
 			"-e",
@@ -424,6 +499,12 @@ export class ContainerEnvironment {
 			"REGISTRY_HTTP_TLS_KEY=/tls/leaf.key",
 			"registry:2",
 		]);
+		this.registryAddress = (
+			await this.docker(["inspect", "-f", "{{.NetworkSettings.IPAddress}}", registry])
+		).trim();
+		await writeFile("/etc/hosts", `${this.originalHosts}\n${this.registryAddress} ${registryHost}\n`);
+		if (!(await lookup(registryHost, { all: true })).every(({ address }) => address === this.registryAddress))
+			throw new Error("The fixture registry must resolve to the private registry container");
 		await waitFor(
 			"fixture registry",
 			async () => (await this.request(`https://${registryHost}/v2/`, "", { ca: tls.ca })).status === 200,
@@ -465,8 +546,8 @@ export class ContainerEnvironment {
 		await this.docker(["image", "rm", replacementImageId]);
 
 		await writeFile(join(this.directory, "etc/update-candidate"), image, { mode: 0o600 });
-		this.composeEnvironment["PAAS_IMAGE"] = previousImageId;
-		const bootstrapPath = join(this.directory, "etc/image");
+		await mkdir(join(this.directory, "var/platform/update"), { recursive: true, mode: 0o700 });
+		const bootstrapPath = join(this.directory, "var/platform/update/image");
 		await writeFile(bootstrapPath, `${previousImageId}\n`, { mode: 0o600 });
 		return { image, previousImageId, replacementImageId, registry, bootstrapPath };
 	}

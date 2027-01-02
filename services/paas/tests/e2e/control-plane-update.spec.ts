@@ -23,7 +23,7 @@ interface ContainerEvent {
 }
 
 const submitUpdate = (env: ContainerEnvironment, endpoint: string, cookie: string, image: string) => {
-	const body = JSON.stringify({ image });
+	const body = JSON.stringify({ image, track: "stable" });
 	return env.request(endpoint, cookie, {
 		method: "POST",
 		headers: {
@@ -43,8 +43,8 @@ const openVersions = async (env: ContainerEnvironment, browser: Browser) => {
 	const context = await browser.newContext();
 	await context.addCookies([
 		{
-			name: "__Secure-paas_session",
-			value: env.session(),
+			name: "__Host-paas_management",
+			value: env.managementToken,
 			url: env.url(""),
 			secure: true,
 		},
@@ -104,22 +104,23 @@ test("a single updater replaces the control plane while Envoy and workloads keep
 	const env = new ContainerEnvironment();
 	const inspect = async (id: string): Promise<ContainerInspection> =>
 		JSON.parse(await env.docker(["inspect", id])).at(0);
-	const composeId = async (service: string) => (await env.compose(["ps", "-q", service])).trim();
+	const containerId = async (service: string) =>
+		(await env.docker(["inspect", "-f", "{{.Id}}", service === "paas" ? env.controller : env.envoy])).trim();
 	const workloads = async () =>
 		Promise.all(Object.keys(env.config.services).map(async (service) => (await env.workloadIds(service)).sort()));
 	try {
 		const fixture = await env.start("update");
 		const bootstrap = (await readFile(fixture.bootstrapPath))!;
-		const prior = await inspect(await composeId("paas"));
+		const prior = await inspect(await containerId("paas"));
 		expect(prior.Image).toBe(fixture.previousImageId);
 		expect(bootstrap).toBe(`${prior.Image}\n`);
 		const name = (await env.docker(["inspect", "--format", "{{.Name}}", prior.Id])).trim().slice(1);
-		const envoy = await composeId("envoy");
+		const envoy = await containerId("envoy");
 		const originalWorkloads = await workloads();
 		for (const ids of originalWorkloads) expect(ids).toHaveLength(1);
-		const cookie = `__Secure-paas_session=${env.session()}`;
-		const tokenPath = "/var/homelab-paas/_paas/metrics-discovery.token";
-		const token = await readFile(`${env.directory}/var/_paas/metrics-discovery.token`);
+		const cookie = env.managementCookie;
+		const tokenPath = "/var/lib/paas/platform/metrics-discovery.token";
+		const token = await readFile(`${env.directory}/var/platform/metrics-discovery.token`);
 		expect(token).toBeTruthy();
 		const endpoint = env.url("", "/api/ui/cluster/update");
 		const before = await env.request(endpoint, cookie);
@@ -193,11 +194,11 @@ test("a single updater replaces the control plane while Envoy and workloads keep
 				.split("\n")
 				.every((id) => id !== helper.Id && id !== prior.Id),
 		);
-		expect(await composeId("envoy")).toBe(envoy);
+		expect(await containerId("envoy")).toBe(envoy);
 		expect(await workloads()).toEqual(originalWorkloads);
 		expect(mounts(running)).toEqual(mounts(prior));
 		expect(networks(running)).toEqual(networks(prior));
-		expect((await env.request(env.url("private", "/version"), cookie)).status).toBe(200);
+		expect((await env.request(env.url("private", "/version"), env.publicCookie)).status).toBe(200);
 		expect((await env.docker(["exec", running.Id, "cat", tokenPath])) === token).toBe(true);
 	} finally {
 		try {
@@ -216,7 +217,7 @@ test("Latest control-plane update succeeds from Versions and resumes in both tab
 	let browser: Browser | undefined;
 	try {
 		const fixture = await env.start("update");
-		const store = new UpdateStore(files, `${env.directory}/var/_paas/update`);
+		const store = new UpdateStore(files, `${env.directory}/var/platform/update`);
 		const time = new Date().toISOString();
 		await store.writeLatest({
 			attemptId: "previous-attempt",
@@ -285,7 +286,8 @@ for (const { scenario, phase, failureCode } of [
 		let page: Page | undefined;
 		const inspect = async (id: string): Promise<ContainerInspection> =>
 			JSON.parse(await env.docker(["container", "inspect", id])).at(0);
-		const composeId = async (service: string) => (await env.compose(["ps", "-q", service])).trim();
+		const containerId = async (service: string) =>
+			(await env.docker(["inspect", "-f", "{{.Id}}", service === "paas" ? env.controller : env.envoy])).trim();
 		const workloads = () =>
 			Promise.all(
 				Object.keys(env.config.services).map(async (service) => (await env.workloadIds(service)).sort()),
@@ -294,14 +296,14 @@ for (const { scenario, phase, failureCode } of [
 			const cannotStart = scenario === "unstartable replacement" || scenario === "unhealthy restore";
 			const fixture = await env.start("update", cannotStart ? "unstartable" : undefined);
 			const bootstrap = await readFile(fixture.bootstrapPath);
-			const prior = await inspect(await composeId("paas"));
-			const envoy = await composeId("envoy");
+			const prior = await inspect(await containerId("paas"));
+			const envoy = await containerId("envoy");
 			const originalWorkloads = await workloads();
 			for (const ids of originalWorkloads) expect(ids).toHaveLength(1);
-			const tokenPath = "/var/homelab-paas/_paas/metrics-discovery.token";
-			const token = await readFile(`${env.directory}/var/_paas/metrics-discovery.token`);
+			const tokenPath = "/var/lib/paas/platform/metrics-discovery.token";
+			const token = await readFile(`${env.directory}/var/platform/metrics-discovery.token`);
 			expect(Boolean(token)).toBe(true);
-			const updateDirectory = `${env.directory}/var/_paas/update`;
+			const updateDirectory = `${env.directory}/var/platform/update`;
 			const store = new UpdateStore(files, updateDirectory);
 			const candidateFile = `${env.directory}/etc/update-candidate`;
 			const image =
@@ -313,7 +315,7 @@ for (const { scenario, phase, failureCode } of [
 				await writeFile(`${env.directory}/etc/block-restored-startup`, "blocked");
 
 			const endpoint = env.url("", "/api/ui/cluster/update");
-			const cookie = `__Secure-paas_session=${env.session()}`;
+			const cookie = env.managementCookie;
 			const attemptId = await (async () => {
 				if (scenario === "replacement health deadline") {
 					browser = await chromium.connect(await env.startBrowser());
@@ -376,10 +378,10 @@ for (const { scenario, phase, failureCode } of [
 			);
 			expect(await candidateIds()).toBe("");
 			expect(await readFile(fixture.bootstrapPath)).toBe(bootstrap);
-			expect(await composeId("envoy")).toBe(envoy);
+			expect(await containerId("envoy")).toBe(envoy);
 			expect(await workloads()).toEqual(originalWorkloads);
 
-			const restored = await inspect(await composeId("paas"));
+			const restored = await inspect(await containerId("paas"));
 			expect(restored).toMatchObject({
 				Id: prior.Id,
 				Image: prior.Image,

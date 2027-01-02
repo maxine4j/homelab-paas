@@ -30,7 +30,7 @@ test("manual pause blocks web and static ingress through Git refresh and restart
 	await expect(pill).toBeVisible();
 	await expect(pill).toHaveCSS("color", "rgb(196, 160, 245)");
 	await expect(page.getByRole("button", { name: "Redeploy", exact: true })).toBeDisabled();
-	for (const host of ["public", "app.public", "site.public"])
+	for (const host of ["public", "app--public", "site--public"])
 		expect((await env.request(env.url(host))).status).toBe(404);
 	descriptor.metadata.description = "New commit while paused";
 	const next = await env.git.commit({
@@ -41,17 +41,14 @@ test("manual pause blocks web and static ingress through Git refresh and restart
 	await expect(page.getByRole("status").filter({ hasText: "Git refresh complete" })).toBeVisible();
 	await expect(page.locator(".service-identity").getByLabel("Sync: OutOfSync", { exact: true })).toBeVisible();
 	expect((await env.checkpoint("public"))?.activeRevision).toBe(first);
-	await env.compose(["restart", "paas"]);
+	await env.docker(["restart", env.controller]);
 	await waitFor("paused management snapshot after restart", async () => {
-		const response = await env.request(
-			env.url("", "/api/ui/services/public"),
-			`__Secure-paas_session=${env.session()}`,
-		);
+		const response = await env.request(env.url("", "/api/ui/services/public"), env.managementCookie);
 		return response.status === 200 && (await response.json()).health === "Paused";
 	});
 	await page.reload();
 	await expect(page.getByRole("button", { name: "Resume", exact: true })).toBeEnabled();
-	for (const host of ["public", "app.public", "site.public"])
+	for (const host of ["public", "app--public", "site--public"])
 		expect((await env.request(env.url(host))).status).toBe(404);
 	const resumeResponse = page.waitForResponse((response) =>
 		response.url().endsWith("/api/ui/services/public/resume"),
@@ -64,7 +61,7 @@ test("manual pause blocks web and static ingress through Git refresh and restart
 	expect((await env.request(env.url("public", "/version"))).status).toBe(200);
 	await waitFor(
 		"static ingress resumes",
-		async () => (await (await env.request(env.url("site.public"))).text()) === "second bundle",
+		async () => (await (await env.request(env.url("site--public"))).text()) === "second bundle",
 	);
 });
 

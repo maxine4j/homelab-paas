@@ -9,7 +9,6 @@ import { PaasConfig, decodeDescriptorYaml } from "../../src/config/paas-config.t
 import { ChangeBus } from "../../src/events/change-bus.ts";
 import { createPaasUiRouter } from "../../src/frontend/paas-ui-router.ts";
 import { PaasUiService } from "../../src/frontend/paas-ui-service.ts";
-import { JwtClient } from "../../src/ingress/auth/jwt-client.ts";
 import { DesiredInputs } from "../../src/reconciler/desired-inputs.ts";
 import { EventDiagnostics } from "../../src/reconciler/event-diagnostics.ts";
 import { ResourceRoutingPolicy } from "../../src/reconciler/networking/resource-routing-policy.ts";
@@ -24,8 +23,9 @@ import { sleep } from "../../src/util/sleep.ts";
 import { testConfigValue } from "../../src/util/test/config.ts";
 import { startTestApi } from "../../src/util/test/router.ts";
 import { parseYaml, stringifyYaml } from "../../src/util/yaml.ts";
+import { administrator } from "../util/administrator.ts";
 
-test("authenticated config edits persist on disk and update existing JWT and service consumers", async () => {
+test("authenticated config edits persist on disk and preserve the administrator session and update service consumers", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "paas-config-edit-"));
 	const path = join(directory, "config.yaml");
 	await atomicWriteFile(path, stringifyYaml(testConfigValue()));
@@ -84,8 +84,6 @@ test("authenticated config edits persist on disk and update existing JWT and ser
 		changes,
 	);
 	await scheduler.start();
-	const tokens = new JwtClient(config, Date.now);
-	const token = tokens.issue({ userId: "Alice" }, "session");
 	const ui = new PaasUiService(
 		new ResourceRoutingPolicy(),
 		new ResourceStatusService(new ResourceSpecification(), {
@@ -104,16 +102,8 @@ test("authenticated config edits persist on disk and update existing JWT and ser
 		{ append: async () => {}, list: async () => [] },
 		{ getStatus: vi.fn(), refineStatus: vi.fn() },
 	);
-	const router = createPaasUiRouter(
-		ui,
-		{ refreshOne: vi.fn(), refreshAll: vi.fn() },
-		{
-			verifyManagementSession: (token) => {
-				const userId = tokens.verify(token ?? "", "session")?.userId;
-				return userId ? { userId, canEnrollPasskeys: false } : undefined;
-			},
-		},
-	);
+	const { auth, token, sessions } = await administrator(directory);
+	const router = createPaasUiRouter(ui, { refreshOne: vi.fn(), refreshAll: vi.fn() }, sessions, () => server.origin);
 	const server = await startTestApi(new Koa().use(router.routes()).use(router.allowedMethods()));
 	try {
 		const snapshot = config.getEditableConfig();
@@ -123,7 +113,7 @@ test("authenticated config edits persist on disk and update existing JWT and ser
 				origin: server.origin,
 				"content-type": "application/json",
 				"x-paas-config": "1",
-				cookie: `__Secure-paas_session=${token}`,
+				cookie: `__Host-paas_management=${token}`,
 			},
 			body: JSON.stringify({
 				revision: snapshot.revision,
@@ -134,7 +124,7 @@ test("authenticated config edits persist on disk and update existing JWT and ser
 							demo: { remote: "https://example.test/demo.git", accessToken: "repository-access-token" },
 						},
 					},
-					{ path: "auth.session.signingKey", value: "new-key-".repeat(8) },
+					{ path: "dns.digitalOcean.apiToken", value: "new-key-".repeat(8) },
 				],
 			}),
 		});
@@ -160,21 +150,23 @@ test("authenticated config edits persist on disk and update existing JWT and ser
 		expect(config.getEditableConfig().fields.find((field) => field.path === "services")?.readOnly).toBe(false);
 		expect((await stat(path)).mode & 0o777).toBe(0o600);
 		expect(parseYaml((await readFile(path))!, "saved config")).toMatchObject({
-			auth: { session: { signingKey: "new-key-".repeat(8) } },
+			dns: { digitalOcean: { apiToken: "new-key-".repeat(8) } },
 			services: { demo: { accessToken: "repository-access-token" } },
 		});
 		expect(await ui.listServices()).toEqual([{ serviceId: "demo", sync: "Unknown", health: "Unknown" }]);
-		expect(tokens.verify(token, "session")).toBeUndefined();
+		expect(auth.findSession(token, "management")?.user.username).toBe("Alice");
+		auth.revokeSession(token, "management");
 		const denied = await fetch(`${server.origin}/api/ui/cluster`, {
-			headers: { cookie: `__Secure-paas_session=${token}` },
+			headers: { cookie: `__Host-paas_management=${token}` },
 		});
 		expect(denied.status).toBe(401);
 		await denied.body?.cancel();
 		const reloaded = new PaasConfig(new FileConfigStore(() => readFile(path), vi.fn()));
 		await reloaded.load();
 		expect(reloaded.getServices()).toEqual(config.getServices());
-		expect(reloaded.getAuthConfig()).toEqual(config.getAuthConfig());
+		expect(reloaded.getDnsConfig()).toEqual(config.getDnsConfig());
 	} finally {
+		auth.close();
 		await scheduler.stop();
 		await server.close();
 		await rm(directory, { recursive: true, force: true });

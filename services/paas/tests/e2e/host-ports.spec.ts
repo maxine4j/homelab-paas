@@ -67,7 +67,7 @@ test("host ports publish TCP and UDP for web and worker, replace bindings and de
 		descriptorPath: "host-ports.sd.yaml",
 	};
 	await writeFile(`${env.directory}/etc/config.yaml`, stringifyYaml(env.config), { mode: 0o600 });
-	await env.compose(["restart", "paas"]);
+	await env.docker(["restart", env.controller]);
 	await waitFor("host bindings ready", async () => (await env.checkpoint("host-ports"))?.phase === "ready");
 	const original = await env.workloadIds("host-ports");
 	expect(original).toHaveLength(2);
