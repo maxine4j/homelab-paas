@@ -22,7 +22,7 @@ test("recreates the control plane with operator overrides and lets Docker merge 
 	};
 	const previous: DockerControlPlaneContainer = {
 		id: "old",
-		name: "bootstrap-paas-1",
+		name: "paas-control-plane",
 		imageId,
 		imageReference: "registry/paas:old",
 		running: true,

@@ -124,15 +124,20 @@ export class TestTailnet {
 		return { coordinator, bridgeGateway, socks, key: initial };
 	}
 
-	async connect(bridge: string, socks: number) {
+	async connect(bridge: string, socks: number, developmentPort?: number) {
 		const address = await waitFor("Tailscale node address", async () => {
 			const ip = (await this.docker(["exec", `${this.cluster}-tailscale`, "tailscale", "ip", "-4"])).trim();
 			return isIPv4(ip) && ip;
 		});
-		this.relay = await startTailnetBrowserRelay(bridge, socks, address);
+		this.relay = await startTailnetBrowserRelay(
+			developmentPort ? "0.0.0.0" : bridge,
+			socks,
+			address,
+			developmentPort,
+		);
 		this.relay.enable();
 		const target = new URL(`https://${this.relay.address}`);
-		return { host: target.hostname, port: Number(target.port) };
+		return { host: bridge, port: Number(target.port) };
 	}
 
 	async close(): Promise<void> {

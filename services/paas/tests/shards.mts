@@ -87,9 +87,9 @@ if (import.meta.main) {
 		throw new Error(`Expected a shard number from 1 to ${shardCount}`);
 
 	const cwd = resolve(import.meta.dirname, "..");
-	const playwright = ["exec", "playwright", "test", "--config", "tests/playwright.config.ts"];
+	const playwright = ["--filter", "@homelab-paas/paas", "test:e2e"];
 	const report: { suites: ListedSuite[] } = JSON.parse(
-		execFileSync("pnpm", [...playwright, "--list", "--reporter=json"], { cwd, encoding: "utf8" }),
+		execFileSync("pnpm", ["--silent", ...playwright, "--list", "--reporter=json"], { cwd, encoding: "utf8" }),
 	);
 	const shards = balanceTests(
 		report.suites.flatMap((suite) => suiteTests(suite)),

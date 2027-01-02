@@ -155,52 +155,29 @@ Use a disposable non-production cluster running the built control-plane image, w
 
 ## Local container environment
 
-Run `pnpm dev:deploy` from the repository root to build the control plane and start the bootstrap. It runs:
+Run `pnpm dev:deploy` from the repository root with a local Docker Engine running. The command builds the current control-plane and test-service images and starts a private Docker Engine for this checkout. The control plane manages Envoy and one Tailscale gateway inside that Engine. A local Headscale coordinator and userspace peer carry traffic through the gateway. A DNS fixture implements the provider API and a development CA issues the two wildcard certificates. The development appliance starts with no configured services.
 
-```sh
-docker compose -f local/docker-compose.yaml up --build -d
+The command prints the management HTTPS URL, public CA file and a one-time setup code while setup is incomplete. It also prints commands for a dedicated Chromium profile and a certificate-verified `curl` check.
+
+1. Import the printed development CA into the trust store for the browser you use for development.
+2. Use the printed launch command for Google Chrome on macOS or Chromium on Linux. Replace the executable name if your browser is installed under a different name.
+3. Enter the setup code and register a passkey. Subsequent access uses that passkey.
+
+The runner publishes an ephemeral loopback port and forwards encrypted traffic through the fixture tailnet. Chromium's resolver rule directs the development hostname to that port while preserving the HTTPS origin and WebAuthn relying party. This avoids requiring permission to bind a privileged host port or changing system DNS. The development CA is specific to this cluster. Remove its trust after teardown. The printed `curl` command follows the same mapping and uses the CA for that request.
+
+```bash
+curl --cacert /path/to/development-ca.pem \
+  --connect-to paas.internal.example.paas.test:443:127.0.0.1:49152 \
+  https://paas.internal.example.paas.test/auth/status
 ```
 
-Compose starts only Envoy and the control plane. The local bootstrap sets `PAAS_EXTERNAL_ENVOY=1` so Compose owns its development proxy. The control plane deploys test-service itself through Docker Engine using its committed descriptor. Only Envoy publishes ports, on loopback ports 80 and 443.
+Rerun `pnpm dev:deploy` after code changes. It rebuilds and replaces the control-plane container in the existing private Engine while preserving configuration, sessions, passkeys and gateway identity. Source files are baked into each build. An unsuccessful replacement restores the previous control-plane image. While onboarding remains incomplete, a rerun issues a replacement code.
 
-The local bootstrap targets Docker Desktop on macOS and uses its default security options. The production bootstrap configures SELinux access for the Docker socket and shared state; see [production deployment](../prod/README.md#prepare-the-host).
+Run `pnpm dev:down` to remove this checkout's private Engine and all development appliance state. The command retains Docker inventory, recent infrastructure logs and the public CA under the printed `artifacts/` directory. To inspect a running private Engine, use the runner name printed as part of that artifact path.
 
-The test-service descriptor uses `ghcr.io/maxine4j/homelab-paas/test-service:latest`, published by CI. The Docker host needs pull access to that package. Changes to content behind `latest` do not automatically redeploy an existing workload; see [image reconciliation](reconciliation-and-deployments.md#container-updates-and-images).
-
-`services/paas/Dockerfile` uses Node 24 Alpine with separate build, production dependency installation, and runtime stages. Compose runs the same runtime image and default `node dist/main.js` command used in production, with compiled JavaScript and production dependencies. Source is not mounted into the application directory. Rerun `pnpm dev:deploy` to rebuild and replace the control plane after code or dependency changes.
-
-Copy `local/.env.example` to `local/.env` and supply `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `SESSION_SIGNING_KEY` (at least 32 characters), `DIGITALOCEAN_API_TOKEN`, and `ACME_EMAIL`. Compose interpolates these values into the control-plane environment; they [override YAML credentials](configuration.md#implemented-deployment-mvp). The `.env` file is ignored by Git and excluded from Docker build contexts. Keep the signing key stable across redeployments to preserve sessions.
-
-Local ingress uses `local.maxine4j.com` with HTTPS on port 443. Register `https://auth.local.maxine4j.com/auth/callback` in the GitHub OAuth application. Point the base domain and wildcard hostnames at `127.0.0.1` using DNS or local resolver configuration. The DigitalOcean token must manage the domain's DNS zone for certificate issuance.
-
-- `etc/` maps to `/etc/homelab-paas` and holds `config.yaml`, service secrets and optional deploy keys. The control plane mounts this directory writable for [management edits](configuration.md#management-edits).
-- `var/` maps to `/var/homelab-paas` and is ignored by Git. `docker compose down` retains it.
-- The Docker socket is mounted for Engine integration.
-- The repository is mounted read-only at `/mnt/repo`. The magic `remote: local` reads `/mnt/repo/services/test-service/test-service.sd.yaml` through Git at the checkout's `HEAD`. Commit descriptor edits before reconciliation can see them.
-- Bootstrap containers carry cluster/role labels for network attachment. PaaS attaches itself and Envoy to each dedicated service network.
-- Envoy mounts `var/_paas/envoy/` read-only. The control plane generates its bootstrap there before reporting healthy. The separate `var/_paas/envoy-admin/` bind provides the [private admin socket](networking-and-auth.md#networking).
-- Static routes use a dedicated [Unix socket](networking-and-auth.md#static-ingress-transport). Recreate both local bootstrap containers when upgrading to this transport.
-- Envoy retains UID 0 via `ENVOY_UID` to read the control plane's root-owned, restricted state and certificate files.
-
-The control plane reads platform configuration at startup and [reloads it every minute](configuration.md#platform-configuration-reload), serves `/health` internally on port 8080, and runs the [deployment MVP](configuration.md#implemented-deployment-mvp). Desired-input changes and persisted retry deadlines use the serialized targeted scheduler. Health polling and management state refresh follow the [resource-health cadence](reconciliation-and-deployments.md#resource-health). Remote Git refresh uses the single `git.pollIntervalSeconds` setting, defaulting to five minutes; local Git sources discover committed refs on that same interval. The fixture descriptor already matches the MVP schema and explicitly uses `/health`. Local configuration enables GitHub auth and DigitalOcean TLS; advanced resources are omitted.
-
-Check the control plane inside its container and the public deployed service through Envoy:
-
-```sh
-docker compose -f local/docker-compose.yaml exec -T paas node -e "fetch('http://127.0.0.1:8080/health').then(async r => { console.log(await r.text()); process.exit(r.ok ? 0 : 1); })"
-curl --fail https://test-service.local.maxine4j.com/health
-# If local DNS is not configured:
-curl --fail --resolve test-service.local.maxine4j.com:443:127.0.0.1 https://test-service.local.maxine4j.com/health
+```bash
+docker exec <runner-name> docker ps
+docker exec <runner-name> docker logs <control-plane-container>
 ```
 
-Both checks return `{"status":"up"}` once the workload is ready. Envoy reads generated `cds.yaml` and `lds.yaml` from `local/var/_paas/envoy/`; deployment checkpoints and routes live under `local/var/{serviceId}/`. See the [filesystem layout](architecture.md#configuration-and-filesystem-layout) and [disk cleanup](reconciliation-and-deployments.md#docker-disk-cleanup). No database is used. Stop or remove the managed workload to exercise targeted drift recovery. Restarting the control plane preserves the workload and routing state.
-
-For an end-to-end deployment check, also request `/ping` on `test-service.local.maxine4j.com` and expect `{"message":"pong"}`. Private ingress requires a browser login first. Record the workload ID and image with `docker inspect`, remove only that test-service container, and wait for reconciliation. Verify a new container ID uses the published test-service image, has no published ports, and serves both `/health` and `/ping` through Envoy. Check `local/var/test-service/state.yaml` reports `phase: ready` and the expected committed revision. Restart the control plane and repeat the requests; the replacement workload ID should remain unchanged.
-
-### Local startup troubleshooting
-
-Control-plane code, the built management UI, shared contracts and dependencies are baked into the image; rerun `pnpm dev:deploy` after changing them. A missing shared-contract export at startup can indicate an old image. Open `https://local.maxine4j.com` for the management UI and sign in through the existing GitHub flow. See [management UI](management-ui.md) for API, redaction and access semantics.
-
-Each `local/var/{serviceId}/routes.yaml` requires explicit `network: internet|tailscale` and boolean `auth` values for every endpoint and rejects routes owned by another service. An in-progress [ingress cutover](networking-and-auth.md#internet-to-tailscale-cutover) records the withdrawn route map and its pending marker in the same file. Invalid, obsolete or unreadable snapshots fail routing restoration and authorization.
-
-`docker compose down` stops only the bootstrap containers; Docker-managed workloads and their service networks remain. Workloads have no published ports unless explicitly configured with [host ports](configuration.md#host-ports). Application [volume mounts](configuration.md#volumes-and-resource-limits) support generated resource-scoped storage, named storage and explicit absolute **Docker host** paths, as defined by the volume contract. Provision sources on the host; a path visible only inside the control-plane container is not a host source. Service [secret files](configuration.md#environment-variables-and-secrets) belong under the mounted `etc/env/` directory and refresh through accepted writes or the safety audit; see the secret configuration contract.
+The development appliance exercises the same [management authorization](management-ui.md#first-sign-in), [network isolation](networking-and-auth.md#platform-ingress) and [runtime reconciliation](reconciliation-and-deployments.md) as production. The bootstrap supplies fixture credentials and runs all appliance Docker operations through the private Engine.

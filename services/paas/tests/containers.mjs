@@ -1,21 +1,31 @@
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 
-import { writeFile } from "../src/util/file.ts";
+import { mkdir, rm, writeFile } from "../src/util/file.ts";
 import { artifactDirectory } from "./util/git.ts";
 import { waitFor } from "./util/wait.ts";
 
 const root = resolve(import.meta.dirname, "../../..");
-const id = `paas-tests-${randomUUID().slice(0, 8)}`;
-const directory = await artifactDirectory(id);
-const image = `${id}:local`;
 const args = process.argv.slice(2);
 const mode = args.shift() ?? "all";
-if (!["all", "integration", "e2e"].includes(mode)) throw new Error("Expected all, integration or e2e");
-const paas = process.env["PAAS_IMAGE"] ?? "homelab-paas/paas:ci";
-const workload = process.env["TEST_SERVICE_IMAGE"] ?? "homelab-paas/test-service:ci";
+const down = mode === "development-down";
+const development = mode === "development" || down;
+if (!development && !["all", "integration", "e2e"].includes(mode))
+	throw new Error("Expected all, integration, e2e, development or development-down");
+const unique = randomUUID().slice(0, 8);
+const id = development
+	? `paas-dev-${createHash("sha256").update(root).digest("hex").slice(0, 12)}`
+	: `paas-tests-${unique}`;
+const build = development ? `${id}-${unique}` : id;
+const directory = development ? resolve(root, "artifacts", id) : await artifactDirectory(id);
+if (development) await mkdir(directory, { recursive: true, mode: 0o700 });
+const image = `${build}:local`;
+const paas = development ? `${build}-control-plane:dev` : (process.env["PAAS_IMAGE"] ?? "homelab-paas/paas:ci");
+const workload = development
+	? `${build}-test-service:dev`
+	: (process.env["TEST_SERVICE_IMAGE"] ?? "homelab-paas/test-service:ci");
 const browser = process.env["PLAYWRIGHT_IMAGE"] ?? "homelab-paas/playwright:ci";
 const envoy = "envoyproxy/envoy:v1.37.0";
 const tailscale = "tailscale/tailscale:v1.94.2@sha256:95e528798bebe75f39b10e74e7051cf51188ee615934f232ba7ad06a3390ffa1";
@@ -23,7 +33,7 @@ const registry = "registry:2";
 const headscale = "headscale/headscale:0.28.0";
 const gateway = mode === "all" || (mode === "integration" && args.some((arg) => arg.includes("tailscale-gateway")));
 const needsImages = mode !== "integration" || gateway;
-const archive = needsImages ? process.env["PAAS_TEST_IMAGE_ARCHIVE"] : undefined;
+const archive = needsImages && !development ? process.env["PAAS_TEST_IMAGE_ARCHIVE"] : undefined;
 const mountedArchive = "/test-images.tar.zst";
 const execute = promisify(execFile);
 const abort = new AbortController();
@@ -49,14 +59,18 @@ const run = (args, quiet = false) =>
 		);
 	});
 
-// Stream exact existing image layers into the private Engine. No test/publication rebuild.
+// Stream exact image layers into the private Engine.
 const loadImages = (gatewayId) =>
 	new Promise((resolve, reject) => {
-		const save = spawn("docker", ["save", paas, workload, browser, envoy, headscale, registry, gatewayId], {
-			cwd: root,
-			stdio: ["ignore", "pipe", "inherit"],
-			signal: abort.signal,
-		});
+		const save = spawn(
+			"docker",
+			["save", paas, workload, ...(development ? [] : [browser, registry]), envoy, headscale, gatewayId],
+			{
+				cwd: root,
+				stdio: ["ignore", "pipe", "inherit"],
+				signal: abort.signal,
+			},
+		);
 		const load = spawn("docker", ["exec", "-i", id, "docker", "load"], {
 			cwd: root,
 			stdio: ["pipe", "inherit", "inherit"],
@@ -81,34 +95,75 @@ const loadImages = (gatewayId) =>
 	});
 
 let created = false;
-let built = false;
+let runnerImage;
+let existing;
+let preserve = false;
+let locked = false;
+const developmentImages = [];
 const failures = [];
-try {
-	console.log(`Container test artifacts: ${directory}`);
-	await run(["build", "-f", "services/paas/tests/fixtures/runner.Dockerfile", "-t", image, "."]);
-	built = true;
-	created = true;
-	await run([
-		"run",
-		"-d",
-		"--privileged",
-		"--name",
-		id,
-		"--label",
-		`homelab-paas.test-run=${id}`,
-		"-e",
-		"DOCKER_TLS_CERTDIR=",
-		"-e",
-		`PAAS_IMAGE=${paas}`,
-		"-e",
-		`TEST_SERVICE_IMAGE=${workload}`,
-		"-e",
-		`PLAYWRIGHT_IMAGE=${browser}`,
-		...(archive ? ["--mount", `type=bind,source=${resolve(archive)},target=${mountedArchive},readonly`] : []),
-		image,
-		"dockerd",
-		"--host=unix:///var/run/docker.sock",
-	]);
+const lock = `${directory}/operation.lock`;
+const developmentState = async () => {
+	const { stdout } = await execute("docker", ["exec", id, "cat", "/workspace/development.json"], {
+		cwd: root,
+		timeout: 5000,
+	});
+	return JSON.parse(stdout);
+};
+const inspectDevelopment = async () => {
+	try {
+		const { stdout } = await execute("docker", ["container", "inspect", id], { cwd: root, timeout: 5000 });
+		const [container] = JSON.parse(stdout);
+		if (container?.Config.Labels?.["homelab-paas.development"] !== id) {
+			throw new Error("A foreign container owns the development runner name");
+		}
+		return { running: container.State.Running, image: container.Config.Image };
+	} catch (error) {
+		if (String(error.stderr).includes("No such container")) return undefined;
+		throw error;
+	}
+};
+const developmentCommand = (...command) => run(["exec", id, "node", "services/paas/tests/development.mjs", ...command]);
+const devCa = `${directory}/development-ca.pem`;
+const deploy = async () => {
+	if (development) {
+		const revision = (await execute("git", ["rev-parse", "HEAD"], { cwd: root, timeout: 5000 })).stdout.trim();
+		for (const [dockerfile, tag, flags] of [
+			["services/paas/Dockerfile", paas, ["--build-arg", `BUILD_SHA=${revision}`]],
+			["services/test-service/Dockerfile", workload, []],
+		]) {
+			await run(["build", "-f", dockerfile, "-t", tag, ...flags, "."]);
+			developmentImages.push(tag);
+		}
+	}
+	if (existing) {
+		if (!existing.running) await run(["start", id]);
+	} else {
+		await run(["build", "-f", "services/paas/tests/fixtures/runner.Dockerfile", "-t", image, "."]);
+		runnerImage = image;
+		created = true;
+		await run([
+			"run",
+			"-d",
+			"--privileged",
+			"--name",
+			id,
+			"--label",
+			development ? `homelab-paas.development=${id}` : `homelab-paas.test-run=${id}`,
+			"-e",
+			"DOCKER_TLS_CERTDIR=",
+			"-e",
+			`PAAS_IMAGE=${paas}`,
+			"-e",
+			`TEST_SERVICE_IMAGE=${workload}`,
+			"-e",
+			`PLAYWRIGHT_IMAGE=${browser}`,
+			...(development ? ["--publish", "127.0.0.1::9443"] : []),
+			...(archive ? ["--mount", `type=bind,source=${resolve(archive)},target=${mountedArchive},readonly`] : []),
+			image,
+			"dockerd",
+			"--host=unix:///var/run/docker.sock",
+		]);
+	}
 	await waitFor(
 		"private Docker Engine",
 		async () => {
@@ -121,7 +176,7 @@ try {
 	if (archive) {
 		await run(["exec", id, "docker", "load", "--input", mountedArchive]);
 	} else if (needsImages) {
-		for (const ref of [envoy, headscale, registry, tailscale]) {
+		for (const ref of [envoy, headscale, tailscale, ...(development ? [] : [registry])]) {
 			try {
 				await run(["image", "inspect", ref], true);
 			} catch {
@@ -132,17 +187,72 @@ try {
 		await loadImages(gatewayId);
 		await run(["exec", id, "docker", "tag", gatewayId, "homelab-paas/test-gateway:ci"]);
 	}
-	if (mode !== "e2e") {
+	if (development) {
+		if (!existing || !existing.running) {
+			const action = existing ? "resume" : "start";
+			await run(["exec", "-d", id, "node", "services/paas/tests/development.mjs", action]);
+		}
+		if (existing) {
+			if (!existing.running) await developmentCommand("ready");
+			await developmentCommand("replace", paas);
+		}
+		const ready = await waitFor("development management HTTPS", developmentState, 120_000, abort.signal);
+		await waitFor(
+			"development CA",
+			async () => {
+				await run(["exec", id, "test", "-s", "/workspace/artifacts/development-ca.pem"], true);
+				return true;
+			},
+			10_000,
+			abort.signal,
+		);
+		await run(["cp", `${id}:/workspace/artifacts/development-ca.pem`, devCa]);
+		await developmentCommand("report");
+		const { stdout } = await execute("docker", ["port", id, "9443/tcp"], { cwd: root, timeout: 5000 });
+		const address = stdout.trim();
+		if (!/^127\.0\.0\.1:[0-9]+$/.test(address)) throw new Error("Unexpected development host binding");
+		const hostname = new URL(ready.url).hostname;
+		const profile = resolve(directory, "chromium-profile");
+		const shell = (argument) => "'" + argument.replaceAll("'", "'\"'\"'") + "'";
+		const chrome = process.platform === "darwin" ? 'open -na "Google Chrome" --args' : "chromium";
+		console.log(`Development CA: ${devCa}`);
+		console.log(`Trust the development CA in your test browser, then run:`);
+		console.log(
+			`${chrome} --user-data-dir=${shell(profile)} --host-resolver-rules=${shell(`MAP ${hostname} ${address}`)} ${shell(ready.url)}`,
+		);
+		console.log(
+			`curl --cacert ${shell(devCa)} --connect-to ${shell(`${hostname}:443:${address}`)} ${shell(new URL("/auth/status", ready.url).href)}`,
+		);
+		preserve = true;
+	}
+	if (mode !== "e2e" && !development) {
 		const flags = gateway ? ["-e", "PAAS_TEST_TAILSCALE_GATEWAY=1"] : [];
 		await run(["exec", ...flags, id, "pnpm", "test:integration", ...(mode === "integration" ? args : [])]);
 	}
-	if (mode !== "integration") {
+	if (mode !== "integration" && !development) {
 		const shard = args[0]?.match(/^--balanced-shard=(.*)$/)?.[1];
 		const command =
 			shard === undefined
-				? ["pnpm", "test:e2e", ...args]
+				? ["pnpm", "--filter", "@homelab-paas/paas", "test:e2e", ...args]
 				: ["node", "services/paas/tests/shards.mts", shard, ...args.slice(1)];
 		await run(["exec", id, ...command]);
+	}
+};
+try {
+	console.log(`Container artifacts: ${directory}`);
+	if (development) {
+		await mkdir(lock, { mode: 0o700 });
+		locked = true;
+		existing = await inspectDevelopment();
+	}
+	if (down) {
+		if (existing) {
+			created = true;
+			runnerImage = existing.image;
+			if (existing.running) await developmentCommand("diagnostics");
+		}
+	} else {
+		await deploy();
 	}
 } catch (error) {
 	failures.push(error);
@@ -155,14 +265,18 @@ try {
 			failures.push(error);
 		}
 	};
-	if (created) {
+	if (created && !preserve) {
 		// Keep Unix sockets on the runner's Linux filesystem and export artifacts after the tests.
 		await attempt(() => run(["cp", `${id}:/workspace/artifacts/.`, directory]));
 		await attempt(async () => {
 			for (const [name, args] of [
 				["engine.log", ["logs", id]],
-				["docker-final.txt", ["exec", id, "docker", "ps", "-a", "--no-trunc"]],
-				["networks-final.txt", ["exec", id, "docker", "network", "ls"]],
+				...(!down || existing.running
+					? [
+							["docker-final.txt", ["exec", id, "docker", "ps", "-a", "--no-trunc"]],
+							["networks-final.txt", ["exec", id, "docker", "network", "ls"]],
+						]
+					: []),
 			]) {
 				const result = await execute("docker", args, {
 					cwd: root,
@@ -174,6 +288,8 @@ try {
 		});
 		await attempt(() => run(["rm", "-fv", id]));
 	}
-	if (built) await attempt(() => run(["image", "rm", image]));
+	if (runnerImage && !preserve) await attempt(() => run(["image", "rm", runnerImage]));
+	if (developmentImages.length) await attempt(() => run(["image", "rm", ...developmentImages]));
+	if (locked) await attempt(() => rm(lock, { recursive: true, force: true }));
 }
-if (failures.length) throw new AggregateError(failures, "Container test run failed; diagnostics retained");
+if (failures.length) throw new AggregateError(failures, "Container run failed; diagnostics retained");
