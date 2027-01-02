@@ -83,15 +83,24 @@ export class MockDocker {
 						})),
 				);
 			}
-			if (method === "GET" && path.startsWith("/images/") && path.endsWith("/json"))
+			if (method === "GET" && path.startsWith("/images/") && path.endsWith("/json")) {
+				const reference = path.slice("/images/".length, -"/json".length);
+				const id =
+					this.images.get(reference)
+					?? ([...this.images.values()].includes(reference) ? reference : "sha256:test-image");
 				return Response.json({
-					Id: this.images.get(path.slice("/images/".length, -"/json".length)) ?? "sha256:test-image",
+					Id: id,
+					Config: { Labels: {} },
+					RepoTags: [...this.images].filter(([, imageId]) => imageId === id).map(([tag]) => tag),
+					RepoDigests: [],
 				});
+			}
 			if (method === "DELETE" && path.startsWith("/images/")) {
 				const id = path.slice("/images/".length);
-				if ([...this.containers.values()].some((container) => container.Image === id))
+				const references = [...this.images].filter(([, imageId]) => imageId === id);
+				if (references.length > 1 || [...this.containers.values()].some((container) => container.Image === id))
 					return new Response(null, { status: 409 });
-				for (const [reference, imageId] of this.images) if (imageId === id) this.images.delete(reference);
+				for (const [reference] of references) this.images.delete(reference);
 				return Response.json([{ Deleted: id }]);
 			}
 			if (method === "POST" && path === "/networks/create") {

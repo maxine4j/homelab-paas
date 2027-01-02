@@ -853,10 +853,10 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			task: {
 				run: async () => {
 					const results = await Promise.allSettled([
-						updateLauncher.pruneUnused().then((reclaimedBytes) => {
-							if (reclaimedBytes === undefined)
+						updateLauncher.pruneUnused().then((removedContainers) => {
+							if (removedContainers === undefined)
 								logger.info("Docker cleanup deferred for control-plane update");
-							else logger.info({ reclaimedBytes }, "Docker cleanup completed");
+							else logger.info({ removedContainers }, "Docker cleanup completed");
 						}),
 						internalCleanup.run().then(() => logger.info("Internal platform cleanup completed")),
 						dashboards

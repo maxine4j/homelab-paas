@@ -58,7 +58,7 @@ export interface IDockerService {
 	createResourceContainer(options: CreateResourceContainerOptions): Promise<string>;
 	startServiceContainer(serviceId: string, containerId: string): Promise<void>;
 	stopServiceContainer(serviceId: string, containerId: string, timeoutSeconds: number): Promise<void>;
-	/** Removes the owned container, then its image unless still used anywhere on the host.
+	/** Removes the owned container, then its verified unprotected image when it has no shared references.
 	 * Retain failed candidates' images for deployment retries.
 	 * Missing images and deletion conflicts are harmless; other cleanup failures propagate.
 	 */
@@ -93,6 +93,14 @@ export interface IClusterWorkloads {
 	listClusterWorkloads(options?: { metricsOnly: boolean }): Promise<ClusterWorkload[]>;
 }
 
+export interface IDockerVolumeHelperCleanup {
+	/** Removes stopped, unprotected helpers created at least six hours ago for this cluster. Returns the count removed. */
+	pruneVolumeHelpers(): Promise<number>;
+}
+
+const disposableContainerLabel = "homelab-paas.disposable";
+const protectedDockerLabel = "homelab-paas.protected";
+
 export class DockerServiceError extends Error {
 	override readonly name = "DockerServiceError";
 	constructor(public readonly kind: "ownership" | "invalid-identity" | "infrastructure" | "not-found") {
@@ -102,7 +110,12 @@ export class DockerServiceError extends Error {
 
 /** Platform conventions and scoped Docker helpers; rollout decisions belong to reconcilers. */
 export class DockerService
-	implements IDockerService, IDockerInfrastructure, IDockerControlPlaneReplacement, IClusterWorkloads
+	implements
+		IDockerService,
+		IDockerInfrastructure,
+		IDockerControlPlaneReplacement,
+		IClusterWorkloads,
+		IDockerVolumeHelperCleanup
 {
 	constructor(
 		private readonly client: IDockerClient,
@@ -110,7 +123,43 @@ export class DockerService
 		private readonly scraperNetworking?: { reconcile(): Promise<void> },
 		private readonly hostPaths?: IHostPathResolver,
 		private readonly metricsDiscoveryToken?: string,
+		private readonly now: () => number = Date.now,
 	) {}
+
+	async pruneVolumeHelpers(): Promise<number> {
+		const clusterId = this.config.getClusterId();
+		const cutoff = this.now() - 6 * 60 * 60 * 1000;
+		const candidates = await this.client.listContainers({
+			all: true,
+			labels: { [disposableContainerLabel]: clusterId },
+		});
+		let removed = 0;
+		for (const { id, state } of candidates) {
+			if (state !== "created" && state !== "exited" && state !== "dead") continue;
+			const helper = await this.client.inspectContainer(id);
+			if (
+				helper?.id !== id
+				|| helper.running
+				|| helper.paused
+				|| !(Date.parse(helper.createdAt ?? "") <= cutoff)
+				|| helper.labels[disposableContainerLabel] !== clusterId
+				|| helper.labels["homelab-paas.cluster"] !== clusterId
+				|| helper.labels["homelab-paas.role"] !== "volume-init"
+				|| !helper.labels["homelab-paas.owner-service"]
+				|| Object.hasOwn(helper.labels, "homelab-paas.service")
+				|| helper.labels[protectedDockerLabel] === "true"
+			)
+				continue;
+			try {
+				await this.client.removeContainer(id);
+				removed++;
+			} catch (error) {
+				if (!(error instanceof DockerClientError && (error.kind === "not-found" || error.kind === "conflict")))
+					throw error;
+			}
+		}
+		return removed;
+	}
 
 	async listClusterWorkloads({ metricsOnly = false }: { metricsOnly?: boolean } = {}): Promise<ClusterWorkload[]> {
 		const clusterId = this.config.getClusterId();
@@ -377,6 +426,7 @@ export class DockerService
 					[...paths],
 					{
 						"homelab-paas.cluster": this.config.getClusterId(),
+						[disposableContainerLabel]: this.config.getClusterId(),
 						"homelab-paas.owner-service": options.serviceId,
 						"homelab-paas.role": "volume-init",
 					},
@@ -476,9 +526,23 @@ export class DockerService
 		} catch (error) {
 			if (!(error instanceof DockerClientError && error.kind === "not-found")) throw error;
 		}
-		if (imagePolicy === "retain-image") return;
+		if (imagePolicy === "retain-image" || container.labels[protectedDockerLabel] === "true") return;
 		const remaining = await this.client.listContainers({ all: true });
 		if (remaining.some(({ imageId }) => imageId === container.imageId)) return;
+		const image = await this.client.inspectImage(container.imageId);
+		if (image?.id !== container.imageId || !image.metadata) return;
+		const { labels, tags, digests } = image.metadata;
+		const cluster = labels["homelab-paas.cluster"];
+		if (
+			labels[protectedDockerLabel] === "true"
+			|| (cluster !== undefined && cluster !== this.config.getClusterId())
+			|| tags.length > 1
+			|| digests.length > 1
+		)
+			return;
+		const tag = tags.at(0);
+		const digest = digests.at(0);
+		if (tag && digest && tag.slice(0, tag.lastIndexOf(":")) !== digest.slice(0, digest.indexOf("@"))) return;
 		try {
 			await this.client.removeImage(container.imageId);
 		} catch (error) {
