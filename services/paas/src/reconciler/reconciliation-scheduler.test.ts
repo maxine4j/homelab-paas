@@ -38,6 +38,7 @@ const fixture = () => {
 		{ pause, resume },
 	);
 	return {
+		config,
 		services: config.getServices(),
 		scheduler,
 		reconcileOne,
@@ -57,6 +58,18 @@ const fixture = () => {
 		},
 	};
 };
+
+test("targeted refresh and redeploy avoid copying the entire service configuration", async () => {
+	const f = fixture();
+	await f.scheduler.start();
+	const list = vi.spyOn(f.config, "getServices");
+	f.changes.publish({ desiredInputs: true, serviceId: "demo" });
+	await f.scheduler.redeploy("demo");
+	await f.scheduler.stop();
+	expect(f.refresh).toHaveBeenCalledWith("demo");
+	expect(f.redeploy).toHaveBeenCalledWith("demo");
+	expect(list).not.toHaveBeenCalled();
+});
 
 test("manual pause recovers shutdown retry deadlines and resume clears obsolete deployment backoff", async () => {
 	const f = fixture();
