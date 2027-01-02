@@ -145,12 +145,15 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 	const exited = once(envoy, "exit");
 	const { auth: authStore } = await administrator(join(root, "platform"));
 	const sessions = new AuthService(authStore);
+	const tailnetEndpoints = {
+		getBoundEndpoint: (hostId: string, binding: string) => network.getBoundTailnetEndpoint(hostId, binding),
+	};
 	const startAuth = async (listenerNetwork: "internet" | "tailscale" = "internet") => {
 		const server = new Koa()
 			.use(
 				createAuthorizationRouter({
 					network: listenerNetwork,
-					endpoints: endpoints(),
+					endpoints: listenerNetwork === "tailscale" ? tailnetEndpoints : endpoints(),
 					sessions,
 					workloadId: (host) => workloadHostId(host, baseDomain, listenerNetwork),
 					authOrigin: () => `https://${authHostname(baseDomain, listenerNetwork)}`,
@@ -170,7 +173,7 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 	]);
 	const tailStaticPath = join(runtime, "static-ingress/tail-static.sock");
 	const tailStatic = new Koa()
-		.use(createStaticRouter(new StaticService(config, endpoints(), bundles, "tailscale")))
+		.use(createStaticRouter(new StaticService(config, tailnetEndpoints, bundles, "tailscale")))
 		.listen(tailStaticPath);
 	await once(tailStatic, "listening");
 	const client = new Agent({ keepAlive: true });

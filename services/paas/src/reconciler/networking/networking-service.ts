@@ -3,7 +3,7 @@ import type { PlatformAdmission } from "../../ingress/platform-admission.ts";
 import type { PlatformAuthority, PlatformIngress } from "../../ingress/types.ts";
 import type { IEndpointsStore } from "./endpoints-store.ts";
 import { routeBinding } from "./route-binding.ts";
-import type { ConfirmedIngressRoutes, Endpoint, RoutingSnapshot } from "./types.ts";
+import type { BoundEndpoint, ConfirmedIngressRoutes, Endpoint, RoutingSnapshot } from "./types.ts";
 
 export interface IRouteCleanup {
 	/** Serialized removal of unconfigured service routes, followed by Envoy acceptance. */
@@ -103,17 +103,15 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 		return [...this.ingressPolicies].flatMap(([service, policy]) => (policy.resourceIds.length ? [service] : []));
 	}
 
-	async getTailnetEndpoints(): Promise<Record<string, Endpoint>> {
-		if (!this.gatewayReady) return {};
-		const routes = await this.endpoints.getAll();
-		return Object.fromEntries(
-			Object.entries(routes).flatMap(([id, endpoint]) => {
-				const confirmed = this.confirmedTailnet[id];
-				if (!this.gatewayReady || !confirmed || routeBinding(id, endpoint) !== routeBinding(id, confirmed))
-					return [];
-				return [[id, { ...endpoint, primary: Boolean(endpoint.primary && confirmed.primary) }]];
-			}),
-		);
+	async getBoundTailnetEndpoint(hostId: string, binding: string): Promise<BoundEndpoint | undefined> {
+		if (!this.gatewayReady) return undefined;
+		const entry = await this.endpoints.getBoundEndpoint(hostId, binding, "tailscale");
+		if (!entry || !this.gatewayReady) return undefined;
+		const [id, endpoint] = entry;
+		const confirmed = this.confirmedTailnet[id];
+		if (!confirmed || routeBinding(id, confirmed) !== binding || (hostId !== id && !confirmed.primary))
+			return undefined;
+		return [id, { ...endpoint, primary: endpoint.primary && confirmed.primary }];
 	}
 
 	setGatewayAddress(address: string | undefined, probe?: () => Promise<boolean>): Promise<void> {

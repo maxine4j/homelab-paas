@@ -13,6 +13,9 @@ export interface Endpoint {
 	/** The primary resource also serves the service hostname on this network. */
 	primary: boolean;
 }
+
+export type BoundEndpoint = [id: string, endpoint: Endpoint];
+
 export interface RoutingSnapshot {
 	routes: Record<string, Endpoint>;
 	generation: number;

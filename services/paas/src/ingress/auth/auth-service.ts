@@ -1,7 +1,6 @@
 import type { IngressNetwork } from "@homelab-paas/shared-contracts";
 
-import type { IEndpointsStore } from "../../reconciler/networking/endpoints-store.ts";
-import { boundEndpoint } from "../../reconciler/networking/route-binding.ts";
+import type { IBoundEndpointReader } from "../../reconciler/networking/endpoints-store.ts";
 import type { IAuthStore } from "./auth-store.ts";
 import type { AuthAudience, AuthorizationDecision, AuthSession } from "./types.ts";
 
@@ -36,14 +35,15 @@ export class AuthService implements IAuthService {
 
 /** Looks up the effective published route before checking any session. */
 export const authorizeWorkload = async (
-	endpoints: { getAll: IEndpointsStore["getAll"] },
+	endpoints: IBoundEndpointReader,
 	network: IngressNetwork,
 	hostId: string,
 	binding: string,
 	verifySession: () => AuthSession | undefined,
 ): Promise<AuthorizationDecision> => {
 	if (!binding) return "missing";
-	const endpoint = boundEndpoint(await endpoints.getAll(), hostId, binding, network)?.[1];
+	const entry = await endpoints.getBoundEndpoint(hostId, binding, network);
+	const endpoint = entry?.[1];
 	if (!endpoint) return "missing";
 	return endpoint.auth ? (verifySession()?.user ?? "login") : "allowed";
 };
