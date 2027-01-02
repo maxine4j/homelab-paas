@@ -2,7 +2,11 @@ import Koa from "koa";
 
 import { DockerClient } from "./dist/docker/docker-client.js";
 import { DockerService } from "./dist/docker/docker-service.js";
-import { DockerTelemetryCertificates } from "./dist/docker/docker-telemetry-certificates.js";
+import {
+	DockerTelemetryCertificates,
+	telemetryClientDirectory,
+	telemetryDirectory,
+} from "./dist/docker/docker-telemetry-certificates.js";
 import { createDockerTelemetryListener, dockerTelemetryPort } from "./dist/docker/docker-telemetry-listener.js";
 import { NodeDockerTransport } from "./dist/docker/docker-transport.js";
 import { OpenSslTelemetryIssuer } from "./dist/docker/openssl-telemetry-issuer.js";
@@ -13,9 +17,9 @@ import { TargetDiscovery } from "./dist/metrics/target-discovery.js";
 import { atomicWriteFile, mkdir, readFile } from "./dist/util/file.js";
 import { sleep } from "./dist/util/sleep.js";
 
-await mkdir("/telemetry/client", { recursive: true, mode: 0o700 });
+await mkdir(telemetryClientDirectory, { recursive: true, mode: 0o700 });
 const credentials = await new DockerTelemetryCertificates(
-	"/telemetry",
+	telemetryDirectory,
 	new OpenSslTelemetryIssuer(),
 	readFile,
 	atomicWriteFile,
