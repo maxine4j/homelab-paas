@@ -59,6 +59,33 @@ for (const strategy of ["recreate", "surge"])
 		for (const id of previous) expect((await env.docker(["ps", "-aq", "--filter", `id=${id}`])).trim()).toBe("");
 	});
 
+test("failed recreate keeps its stopped predecessor through startup cleanup until recovery", async ({
+	environment: env,
+}) => {
+	const [previous] = await env.workloadIds("public");
+	const active = (await env.checkpoint("public"))!.activeRevision;
+	const desired = await env.update("public", "unready", "recreate", false);
+	await waitFor("failed recreate readiness", async () => {
+		const state = await env.checkpoint("public");
+		return state?.desiredRevision === desired && (state.failures ?? 0) > 0;
+	});
+	const assertRetained = async () => {
+		expect((await env.docker(["inspect", "-f", "{{.State.Status}}", previous!])).trim()).toBe("exited");
+		expect((await env.checkpoint("public"))?.activeRevision).toBe(active);
+	};
+	await assertRetained();
+	await env.docker(["restart", env.controller]);
+	const started = (await env.docker(["inspect", "-f", "{{.State.StartedAt}}", env.controller])).trim();
+	await waitFor("Docker cleanup on the restarted control plane", async () =>
+		(await env.docker(["logs", "--since", started, env.controller])).includes("Docker cleanup completed"),
+	);
+	await assertRetained();
+	const recovered = await env.update("public", "v3");
+	await env.waitReady("public", "v3");
+	expect((await env.checkpoint("public"))?.activeRevision).toBe(recovered);
+	expect(await env.workloadIds("public")).not.toContain(previous);
+});
+
 test("failed surge readiness preserves the serving revision", async ({ environment: env }) => {
 	const previous = await env.workloadIds("public");
 	const active = (await env.checkpoint("public"))!.activeRevision;
