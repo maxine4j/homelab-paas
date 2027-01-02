@@ -78,6 +78,7 @@ export class InternalStorage implements IInternalStorage {
 				"tail-static.sock",
 				"platform.sock",
 				"tail-platform.sock",
+				...(await this.fs.readdir(staticDirectory)).filter((name) => /^web-[a-f0-9]{32}\.sock$/.test(name)),
 			]) {
 				const socket = join(staticDirectory, name);
 				const existing = await this.fs.lstat(socket).catch((error: unknown) => {

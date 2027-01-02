@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { readFile } from "../../src/util/file.ts";
+import { readFile, readdir } from "../../src/util/file.ts";
 import { parseYaml } from "../../src/util/yaml.ts";
 import { MockHttpServer } from "../util/http-server.ts";
 
@@ -23,6 +23,13 @@ export class MockEnvoy {
 			if (url.pathname !== "/config_dump") return undefined;
 			const cds = discovery.parse(parseYaml((await readFile(`${directory}/cds.yaml`))!, "mock CDS"));
 			const lds = discovery.parse(parseYaml((await readFile(`${directory}/lds.yaml`))!, "mock LDS"));
+			const routes = await Promise.all(
+				(await readdir(directory))
+					.filter((name) => name.startsWith("rds-"))
+					.map(async (name) =>
+						discovery.parse(parseYaml((await readFile(`${directory}/${name}`))!, "mock RDS")),
+					),
+			);
 			journal.push(`envoy:${cds.resources.map(({ name }) => name).join(",")}`);
 			return Response.json({
 				configs: [
@@ -39,6 +46,12 @@ export class MockEnvoy {
 							name: listener.name,
 							active_state: { listener },
 						})),
+					},
+					{
+						"@type": "type.googleapis.com/envoy.admin.v3.RoutesConfigDump",
+						dynamic_route_configs: routes.flatMap(({ version_info, resources }) =>
+							resources.map((route_config) => ({ version_info, route_config })),
+						),
 					},
 				],
 			});

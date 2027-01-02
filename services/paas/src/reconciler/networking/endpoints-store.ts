@@ -10,7 +10,7 @@ export interface IEndpointsStore {
 	getAll(): Promise<Record<string, Endpoint>>;
 	/** Withdraws moved hostnames and the former alias atomically with the pending marker. */
 	beginCutover(serviceId: string, resourceIds: readonly string[], alias: boolean): Promise<void>;
-	pendingCutovers(): Promise<string[]>;
+	pendingCutovers(): Promise<{ service: string; routeIds: string[] }[]>;
 	clearCutover(serviceId: string): Promise<void>;
 	/** Undefined withdraws one resource, or all routes when given a bare service identity. */
 	set(serviceId: string, endpoint: Endpoint | undefined): Promise<void>;
@@ -101,11 +101,13 @@ export class EndpointsStore implements IEndpointsStore {
 		this.unpersisted.delete(service);
 	}
 
-	async pendingCutovers(): Promise<string[]> {
-		const pending: string[] = [];
+	async pendingCutovers(): Promise<{ service: string; routeIds: string[] }[]> {
+		const pending: { service: string; routeIds: string[] }[] = [];
 		for (const service of await this.listServices()) {
 			if (this.unpersisted.has(service)) throw new Error("Ingress withdrawal could not be persisted");
-			if ((await this.readService(service)).cutover) pending.push(service);
+			const { cutover } = await this.readService(service);
+			if (cutover)
+				pending.push({ service, routeIds: [...cutover.resources, ...(cutover.alias ? [service] : [])] });
 		}
 		return pending;
 	}

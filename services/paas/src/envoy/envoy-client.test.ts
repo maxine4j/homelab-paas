@@ -48,6 +48,14 @@ function fixture() {
 								active_state: { listener },
 							})),
 						},
+						{
+							"@type": "type.googleapis.com/envoy.admin.v3.RoutesConfigDump",
+							dynamic_route_configs: [...files]
+								.filter(([name]) => name.startsWith("rds-"))
+								.flatMap(([, { version_info, resources }]) =>
+									resources.map((route_config) => ({ version_info, route_config })),
+								),
+						},
 					],
 				}),
 			};
@@ -58,6 +66,44 @@ function fixture() {
 	};
 	return { transport, calls, files, client: new EnvoyClient(transport, sleep, { attempts: 3, intervalMs: 1 }) };
 }
+
+test("confirms route versions independently of the unchanged listener", async () => {
+	const f = fixture();
+	const apply = (virtualHosts: string[]) =>
+		f.client.apply({
+			...configuration,
+			listeners: [
+				{
+					...configuration.listeners[0]!,
+					filter_chains: [
+						{
+							filters: [
+								{ typed_config: { route_config: { name: "https", virtual_hosts: virtualHosts } } },
+							],
+						},
+					],
+				},
+			],
+		});
+	await apply(["moved", "retained"]);
+	const lds = f.files.get("lds.yaml");
+	const active = f.files.get("rds-https.yaml")!;
+	const dump = f.transport.readConfigDump.bind(f.transport);
+	f.transport.readConfigDump = async () => {
+		const next = f.files.get("rds-https.yaml")!;
+		f.files.set("rds-https.yaml", active);
+		try {
+			return await dump();
+		} finally {
+			f.files.set("rds-https.yaml", next);
+		}
+	};
+	await expect(apply(["retained"])).rejects.toThrow(EnvoyClientError);
+	expect(f.files.get("lds.yaml")).toEqual(lds);
+	expect(f.files.get("rds-https.yaml")?.version_info).not.toBe(active.version_info);
+	f.transport.readConfigDump = dump;
+	await apply(["retained"]);
+});
 
 test("bootstrap seeds missing discovery without waiting for Envoy acceptance", async () => {
 	const f = fixture();

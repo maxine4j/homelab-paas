@@ -10,6 +10,8 @@ export interface EnvoyConfiguration {
 	listeners: EnvoyResource[];
 }
 
+export type DiscoveryFile = "cds.yaml" | "lds.yaml" | `rds-${string}.yaml`;
+
 export class EnvoyClientError extends Error {
 	constructor(options?: ErrorOptions) {
 		super("Cannot publish or confirm Envoy configuration", options);

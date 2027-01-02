@@ -366,52 +366,63 @@ test("audit restores externally changed persisted endpoints and forces discovery
 	expect(verified).toBe(true);
 });
 
-test.each(["persistence", "CDS", "LDS", "drain"] as const)("retries the cutover after %s failure", async (failure) => {
-	const values = new InMemoryKeyValueStore<unknown>();
-	const store = () => new EndpointsStore(values, async () => ["demo"]);
-	const endpoints = store();
-	const trace: string[] = [];
-	let inject = false;
-	const fail = (step: string) => {
-		trace.push(step);
-		if (inject && step === failure) throw new Error("Injected cutover failure");
-	};
-	const envoy: IEnvoyService = {
-		bootstrap: async () => {},
-		configureRoutes: async (routes) => {
-			expect(routes["old.demo"]?.primary).toBe(false);
-			expect(routes["moved.demo"]?.network).not.toBe("internet");
-			fail("CDS");
-			fail("LDS");
-		},
-		waitForDrain: async () => fail("drain"),
-	};
-	const service = new NetworkingService(endpoints, envoy);
-	await endpoints.set("old.demo", { ...old, primary: true });
-	await endpoints.set("moved.demo", old);
-	const savedSet = values.set.bind(values);
-	vi.spyOn(values, "set").mockImplementation(async (key, value) => {
-		if (inject && failure === "persistence") fail("persistence");
-		await savedSet(key, value);
-	});
-	inject = true;
-	await expect(service.prepareIngress("demo", ["moved"], true)).rejects.toThrow("Ingress cutover is pending");
-	expect(await endpoints.getAll()).toEqual({ "old.demo": { ...old, primary: false } });
-	if (failure === "persistence") {
-		expect(trace).toEqual(["persistence"]);
-	} else {
-		const restarted = store();
-		expect(await restarted.pendingCutovers()).toEqual(["demo"]);
-		await expect(restarted.set("moved.demo", { ...old, primary: true, network: "tailscale" })).rejects.toThrow();
+test.each(["persistence", "connections", "CDS", "LDS"] as const)(
+	"retries the cutover after %s failure",
+	async (failure) => {
+		const values = new InMemoryKeyValueStore<unknown>();
+		const store = () => new EndpointsStore(values, async () => ["demo"]);
+		const endpoints = store();
+		const trace: string[] = [];
+		let inject = false;
+		const fail = (step: string) => {
+			trace.push(step);
+			if (inject && step === failure) throw new Error("Injected cutover failure");
+		};
+		const envoy: IEnvoyService = {
+			bootstrap: async () => {},
+			configureRoutes: async (routes) => {
+				expect(routes["old.demo"]?.primary).toBe(false);
+				expect(routes["moved.demo"]?.network).not.toBe("internet");
+				fail("CDS");
+				fail("LDS");
+			},
+			revokeInternetRoutes: async (ids) => {
+				expect(ids).toEqual(["moved.demo", "demo"]);
+				fail("connections");
+			},
+			waitForDrain: async () => {
+				throw new Error("Workload cutovers must not drain shared listeners");
+			},
+		};
+		const service = new NetworkingService(endpoints, envoy);
+		await endpoints.set("old.demo", { ...old, primary: true });
+		await endpoints.set("moved.demo", old);
+		const savedSet = values.set.bind(values);
+		vi.spyOn(values, "set").mockImplementation(async (key, value) => {
+			if (inject && failure === "persistence") fail("persistence");
+			await savedSet(key, value);
+		});
+		inject = true;
+		await expect(service.prepareIngress("demo", ["moved"], true)).rejects.toThrow("Ingress cutover is pending");
+		expect(await endpoints.getAll()).toEqual({ "old.demo": { ...old, primary: false } });
+		if (failure === "persistence") {
+			expect(trace).toEqual(["persistence"]);
+		} else {
+			const restarted = store();
+			expect(await restarted.pendingCutovers()).toEqual([{ service: "demo", routeIds: ["moved.demo", "demo"] }]);
+			await expect(
+				restarted.set("moved.demo", { ...old, primary: true, network: "tailscale" }),
+			).rejects.toThrow();
+			inject = false;
+			await new NetworkingService(restarted, envoy).verifyRoutes({ "moved.demo": old });
+			expect(await restarted.pendingCutovers()).toEqual([]);
+			expect(await restarted.getAll()).toEqual({ "old.demo": { ...old, primary: false } });
+		}
 		inject = false;
-		await new NetworkingService(restarted, envoy).verifyRoutes({ "moved.demo": old });
-		expect(await restarted.pendingCutovers()).toEqual([]);
-		expect(await restarted.getAll()).toEqual({ "old.demo": { ...old, primary: false } });
-	}
-	inject = false;
-	trace.length = 0;
-	await service.prepareIngress("demo", ["moved"], true);
-	expect(trace).toEqual(["CDS", "LDS", "drain"]);
-	await service.routeTo("moved.demo", { ...old, network: "tailscale", primary: true });
-	expect((await endpoints.getAll())["moved.demo"]).toMatchObject({ network: "tailscale", primary: true });
-});
+		trace.length = 0;
+		await service.prepareIngress("demo", ["moved"], true);
+		expect(trace).toEqual(["connections", "CDS", "LDS"]);
+		await service.routeTo("moved.demo", { ...old, network: "tailscale", primary: true });
+		expect((await endpoints.getAll())["moved.demo"]).toMatchObject({ network: "tailscale", primary: true });
+	},
+);

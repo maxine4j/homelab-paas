@@ -21,7 +21,7 @@ export class NetworkingError extends Error {
 
 export class IngressCutoverError extends Error {
 	constructor(options?: ErrorOptions) {
-		super("Ingress cutover is pending Envoy withdrawal and drain confirmation", options);
+		super("Ingress cutover is pending route withdrawal and connection termination", options);
 	}
 }
 
@@ -322,12 +322,11 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 	}
 
 	private async finishCutovers(routes: Record<string, Endpoint>): Promise<boolean> {
-		const services = await this.endpoints.pendingCutovers();
-		if (!services.length) return false;
+		const cutovers = await this.endpoints.pendingCutovers();
+		if (!cutovers.length) return false;
+		await this.envoy.revokeInternetRoutes?.(cutovers.flatMap(({ routeIds }) => routeIds));
 		await this.apply(routes, true);
-		if (!this.envoy.waitForDrain) throw new IngressCutoverError();
-		await this.envoy.waitForDrain();
-		for (const service of services) await this.endpoints.clearCutover(service);
+		for (const { service } of cutovers) await this.endpoints.clearCutover(service);
 		return true;
 	}
 

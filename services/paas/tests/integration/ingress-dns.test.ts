@@ -93,7 +93,7 @@ const setup = async (initial: Record<number, Row>) => {
 		},
 		async () => ["demo"],
 	);
-	let drain = async () => {};
+	let revoke = async () => {};
 	const applied = vi.fn(async (routes: Record<string, Endpoint>) => {
 		journal.push(
 			`xDS ${Object.entries(routes)
@@ -103,7 +103,12 @@ const setup = async (initial: Record<number, Row>) => {
 	});
 	const network = new NetworkingService(
 		endpoints,
-		{ bootstrap: async () => {}, configureRoutes: applied, waitForDrain: () => drain() },
+		{
+			bootstrap: async () => {},
+			configureRoutes: applied,
+			waitForDrain: async () => {},
+			revokeInternetRoutes: () => revoke(),
+		},
 		undefined,
 		{ admission: new PlatformAdmission(), select: (routes) => selectPlatformIngress(config, routes) },
 	);
@@ -138,8 +143,8 @@ const setup = async (initial: Record<number, Row>) => {
 		worker,
 		paused,
 		config,
-		setDrain: (value: typeof drain) => {
-			drain = value;
+		setRevoke: (value: typeof revoke) => {
+			revoke = value;
 		},
 		setReply: (value: typeof changeReply) => {
 			changeReply = value;
@@ -178,7 +183,7 @@ const intent = (primary: "web" | "site" = "web") =>
 		["demo", primary === "web" ? "tailscale" : "internet"],
 	] as const);
 
-test("waits for withdrawal and drain, restores exact baselines, and cleans up confirmed lifecycle changes", async () => {
+test("waits for targeted withdrawal, restores exact baselines, and cleans up confirmed lifecycle changes", async () => {
 	const untouched = {
 		1: row("@", "NS", "ns1.example.test."),
 		3: row("site.demo", "A", "192.0.2.3"),
@@ -192,17 +197,17 @@ test("waits for withdrawal and drain, restores exact baselines, and cleans up co
 		4: row("web.demo", "CNAME", "edge.other.test."),
 	});
 	const dns = f.worker();
-	const drained = Promise.withResolvers<void>();
+	const terminated = Promise.withResolvers<void>();
 	const entered = Promise.withResolvers<void>();
 	try {
 		await f.network.routeTo("web.demo", web);
 		await f.network.routeTo("site.demo", { ...web, static: true, primary: false });
 		await pass(dns);
 		expect(f.journal.every((event) => event.startsWith("xDS"))).toBe(true);
-		f.setDrain(async () => {
+		f.setRevoke(async () => {
 			entered.resolve();
-			await drained.promise;
-			f.journal.push("drained");
+			await terminated.promise;
+			f.journal.push("terminated");
 		});
 		const cutover = f.network.prepareIngress("demo", ["web"], true, intent());
 		await entered.promise;
@@ -211,7 +216,7 @@ test("waits for withdrawal and drain, restores exact baselines, and cleans up co
 		await pass(early);
 		await early.stop();
 		expect(f.journal.every((event) => event.startsWith("xDS"))).toBe(true);
-		drained.resolve();
+		terminated.resolve();
 		await cutover;
 		await f.network.setGatewayAddress("172.20.0.2", async () => true);
 		await f.network.routeTo("web.demo", { ...web, network: "tailscale" });
@@ -241,7 +246,7 @@ test("waits for withdrawal and drain, restores exact baselines, and cleans up co
 			"POST example.test 20 web.demo A",
 			"PUT example.test 2 demo A",
 		]);
-		expect(f.journal.indexOf("drained")).toBeLessThan(f.journal.indexOf(writes()[0]!));
+		expect(f.journal.indexOf("terminated")).toBeLessThan(f.journal.indexOf(writes()[0]!));
 		const deployed = f.applied.mock.calls.length;
 		await pass(dns);
 		expect(writes()).toHaveLength(3);
@@ -292,7 +297,7 @@ test("waits for withdrawal and drain, restores exact baselines, and cleans up co
 		]);
 		for (const [id, record] of Object.entries(untouched)) expect(f.records.get(Number(id))).toEqual(record);
 	} finally {
-		drained.resolve();
+		terminated.resolve();
 		await f.close();
 	}
 });

@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import type { IPaasConfig } from "../config/paas-config.ts";
 import { passkeyClientAddressHeader } from "../ingress/auth/types.ts";
 import { resourceHostnames } from "../ingress/ingress-hostnames.ts";
+import type { IInternetIngressProxy } from "../ingress/internet-ingress-proxy.ts";
 import { managementProbePath, platformAuthPaths } from "../ingress/platform-http.ts";
 import { selectPlatformIngress } from "../ingress/platform-ingress.ts";
 import type { PlatformIngress } from "../ingress/types.ts";
@@ -15,6 +16,7 @@ import { EnvoyClientError } from "./types.ts";
 export interface IEnvoyService {
 	/** Seed missing discovery before accepting startup traffic. Rejects with EnvoyClientError. */
 	waitForDrain?(): Promise<void>;
+	revokeInternetRoutes?(ids: readonly string[]): Promise<void>;
 	bootstrap(): Promise<void>;
 	/** Replace service routes and confirm activation. Rejects with EnvoyClientError. */
 	configureRoutes(
@@ -31,7 +33,12 @@ export class EnvoyService implements IEnvoyService {
 	constructor(
 		private readonly client: IEnvoyClient,
 		private readonly config: IPaasConfig,
+		private readonly internetProxy?: IInternetIngressProxy,
 	) {}
+
+	async revokeInternetRoutes(ids: readonly string[]): Promise<void> {
+		await this.internetProxy?.revoke(ids);
+	}
 
 	async waitForDrain(): Promise<void> {
 		if (!this.client.waitForDrain) throw new EnvoyClientError();
@@ -73,6 +80,45 @@ export class EnvoyService implements IEnvoyService {
 			)
 				throw new EnvoyClientError();
 		}
+		const retained = new Set<string>();
+		const workloadClusters = [];
+		for (const [id, endpoint] of entries) {
+			const staticPath = endpoint.static ? staticSocket(endpoint.network) : undefined;
+			const target = staticPath ? { path: staticPath } : { host: endpoint.address, port: endpoint.port };
+			const directAddress = staticPath ? { pipe: { path: staticPath } } : socket(endpoint.address, endpoint.port);
+			const names = [id];
+			if (this.internetProxy && endpoint.network === "internet" && endpoint.primary && id.includes("."))
+				names.push(id.split(".").at(1)!);
+			for (const name of names) {
+				const path =
+					endpoint.network === "internet" ? await this.internetProxy?.prepare(name, id, target) : undefined;
+				if (path) retained.add(path);
+				workloadClusters.push({
+					"@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
+					name: workloadCluster(name, endpoint),
+					type: "STATIC",
+					connect_timeout: "2s",
+					common_lb_config: { healthy_panic_threshold: { value: 0 } },
+					load_assignment: assignment(
+						workloadCluster(name, endpoint),
+						path ? { pipe: { path } } : directAddress,
+					),
+					...(endpoint.healthcheckPath
+						? {
+								health_checks: [
+									{
+										timeout: "2s",
+										interval: "5s",
+										unhealthy_threshold: 1,
+										healthy_threshold: 1,
+										http_health_check: { path: endpoint.healthcheckPath },
+									},
+								],
+							}
+						: {}),
+				});
+			}
+		}
 		const clusters = [
 			...(["internet", "tailscale"] as const).map((network) => ({
 				"@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
@@ -88,32 +134,7 @@ export class EnvoyService implements IEnvoyService {
 				connect_timeout: "2s",
 				load_assignment: assignment(authCluster(network), { pipe: { path: authSocket(network) } }),
 			})),
-			...entries.map(([id, endpoint]) => ({
-				"@type": "type.googleapis.com/envoy.config.cluster.v3.Cluster",
-				name: workloadCluster(id, endpoint),
-				type: "STATIC",
-				connect_timeout: "2s",
-				common_lb_config: { healthy_panic_threshold: { value: 0 } },
-				load_assignment: assignment(
-					workloadCluster(id, endpoint),
-					endpoint.static
-						? { pipe: { path: staticSocket(endpoint.network) } }
-						: socket(endpoint.address, endpoint.port),
-				),
-				...(endpoint.healthcheckPath
-					? {
-							health_checks: [
-								{
-									timeout: "2s",
-									interval: "5s",
-									unhealthy_threshold: 1,
-									healthy_threshold: 1,
-									http_health_check: { path: endpoint.healthcheckPath },
-								},
-							],
-						}
-					: {}),
-			})),
+			...workloadClusters,
 		];
 		if (ingress.httpsPort) {
 			await this.client.apply(
@@ -123,6 +144,7 @@ export class EnvoyService implements IEnvoyService {
 				},
 				verify,
 			);
+			this.internetProxy?.retain(retained);
 			return;
 		}
 		await this.client.apply(
@@ -159,8 +181,8 @@ export class EnvoyService implements IEnvoyService {
 															},
 														],
 													},
-													...internet.map(([id, endpoint]) =>
-														this.resourceHost(id, endpoint),
+													...internet.flatMap(([id, endpoint]) =>
+														this.resourceHosts(id, endpoint),
 													),
 												],
 											},
@@ -185,6 +207,7 @@ export class EnvoyService implements IEnvoyService {
 			},
 			verify,
 		);
+		this.internetProxy?.retain(retained);
 	}
 
 	private ingressHeaders(https: boolean) {
@@ -242,13 +265,19 @@ export class EnvoyService implements IEnvoyService {
 		];
 	}
 
-	private resourceHost(id: string, endpoint: Endpoint) {
-		const cluster = workloadCluster(id, endpoint);
+	private resourceHosts(id: string, endpoint: Endpoint) {
 		const [hostname, alias] = resourceHostnames(id, endpoint, this.config.getIngressConfig().baseDomain);
-		const host = virtualHost(id, hostname, cluster);
-		if (alias) {
-			host.domains.push(alias, `${alias}:*`);
-		}
+		const own = this.resourceHost(id, endpoint, id, hostname);
+		if (!alias) return [own];
+		if (this.internetProxy && endpoint.network === "internet")
+			return [own, this.resourceHost(id, endpoint, id.split(".").at(1)!, alias)];
+		own.domains.push(alias, `${alias}:*`);
+		return [own];
+	}
+
+	private resourceHost(id: string, endpoint: Endpoint, route: string, hostname: string) {
+		const cluster = workloadCluster(route, endpoint);
+		const host = virtualHost(route, hostname, cluster);
 		return {
 			...host,
 			typed_per_filter_config: {
@@ -453,7 +482,7 @@ export class EnvoyService implements IEnvoyService {
 					const host = domains[0]!.split(":")[0]!;
 					return [host, `${host}:*`];
 				}),
-			...entries.flatMap(([id, endpoint]) => this.resourceHost(id, endpoint).domains),
+			...entries.flatMap(([id, endpoint]) => this.resourceHosts(id, endpoint).flatMap(({ domains }) => domains)),
 		];
 		return [
 			{
@@ -500,7 +529,7 @@ export class EnvoyService implements IEnvoyService {
 								"https",
 								[
 									...platformHosts("internet"),
-									...entries.map(([id, endpoint]) => this.resourceHost(id, endpoint)),
+									...entries.flatMap(([id, endpoint]) => this.resourceHosts(id, endpoint)),
 								],
 								[this.authorizationFilter("internet"), router],
 							),
@@ -534,7 +563,9 @@ export class EnvoyService implements IEnvoyService {
 													],
 												},
 												...(gatewayReady ? platformHosts("tailscale") : []),
-												...tailscale.map(([id, endpoint]) => this.resourceHost(id, endpoint)),
+												...tailscale.flatMap(([id, endpoint]) =>
+													this.resourceHosts(id, endpoint),
+												),
 											],
 											[this.authorizationFilter("tailscale"), router],
 										),

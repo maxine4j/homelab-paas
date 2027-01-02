@@ -15,6 +15,7 @@ import { NodeEnvoyTransport } from "../../src/envoy/envoy-transport.ts";
 import { createAuthorizationRouter } from "../../src/ingress/auth/auth-router.ts";
 import { AuthService, authorizeWorkload } from "../../src/ingress/auth/auth-service.ts";
 import { JwtClient } from "../../src/ingress/auth/jwt-client.ts";
+import { InternetIngressProxy } from "../../src/ingress/internet-ingress-proxy.ts";
 import { EndpointsStore } from "../../src/reconciler/networking/endpoints-store.ts";
 import { NetworkingService } from "../../src/reconciler/networking/networking-service.ts";
 import { createStaticRouter } from "../../src/static/static-router.ts";
@@ -30,13 +31,16 @@ import { createTls, seedTls } from "../util/tls.ts";
 
 const envoyBinary = process.env["PAAS_TEST_ENVOY_BINARY"];
 
-test.skipIf(!envoyBinary)("active LDS binds HTTP and WebSocket authorization across failures and restart", async () => {
+test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover across failures and restart", async () => {
 	const root = await files.mkdtemp(join(tmpdir(), "paas-route-auth-"));
 	const directory = join(root, "_paas/envoy");
 	const [httpPort, httpsPort] = await ingressPorts();
 	const config = testConfig({
 		ingress: { baseDomain: "example.test", httpPort, httpsPort },
-		services: { demo: { remote: "local", descriptorPath: "demo.yaml" } },
+		services: {
+			demo: { remote: "local", descriptorPath: "demo.yaml" },
+			other: { remote: "local", descriptorPath: "other.yaml" },
+		},
 	});
 	const sockets = new WebSocketServer({ noServer: true });
 	const upstream = createServer((req, res) => {
@@ -73,10 +77,11 @@ test.skipIf(!envoyBinary)("active LDS binds HTTP and WebSocket authorization acr
 		if (req.headers["x-paas-route-binding"]) headers.push("x-leaked-binding: yes");
 	});
 	await new InternalStorage(root, files).initialize();
-	const tls = await createTls(join(root, "tls"), "example.test", ["demo"]);
+	const tls = await createTls(join(root, "tls"), "example.test", ["demo", "other"]);
 	await seedTls(directory, tls);
 	const bootstrap = join(directory, "envoy.yaml");
 	const relocate = (content: string) => content.replaceAll("/var/homelab-paas", root);
+	const internetProxy = new InternetIngressProxy(join(root, "_paas/static-ingress"));
 	await files.writeFile(bootstrap, relocate((await files.readFile(bootstrap))!));
 	const transport = new NodeEnvoyTransport(
 		{
@@ -102,9 +107,9 @@ test.skipIf(!envoyBinary)("active LDS binds HTTP and WebSocket authorization acr
 						readConfigDump: () => transport.readConfigDump(),
 						readDrainStats: () => transport.readDrainStats(),
 						writeDiscoveryFile: async (name, content) => {
-							if (name === "lds.yaml" && hold) {
+							if (name === "rds-https.yaml" && hold) {
 								hold.reached();
-								if (!(await hold.resume)) throw new Error("Injected LDS publication failure");
+								if (!(await hold.resume)) throw new Error("Injected RDS publication failure");
 							}
 							await transport.writeDiscoveryFile(name, relocate(content));
 						},
@@ -113,6 +118,7 @@ test.skipIf(!envoyBinary)("active LDS binds HTTP and WebSocket authorization acr
 					{ attempts: 100, intervalMs: 50 },
 				),
 				config,
+				internetProxy,
 			),
 		);
 	let network = networking();
@@ -182,7 +188,10 @@ test.skipIf(!envoyBinary)("active LDS binds HTTP and WebSocket authorization acr
 					path,
 					headers: { host: `${host}:${tailnet ? 8443 : httpsPort}`, ...headers },
 				},
-				resolve,
+				(response) => {
+					req.setTimeout(0);
+					resolve(response);
+				},
 			);
 			req.setTimeout(3000, () => req.destroy(new Error("Ingress response timed out")));
 			req.once("error", reject).end();
@@ -239,6 +248,7 @@ test.skipIf(!envoyBinary)("active LDS binds HTTP and WebSocket authorization acr
 	try {
 		await network.routeTo("private.demo", { ...privateEndpoint, primary: true });
 		await network.routeTo("public.demo", publicEndpoint);
+		await network.routeTo("web.other", publicEndpoint);
 		for (const upgrade of [false, true])
 			expect((await check(upgrade, "public.demo;v2-internet-anonymous-web")).status).toBe(302);
 		for (const toPublic of [true, false]) {
@@ -322,6 +332,7 @@ test.skipIf(!envoyBinary)("active LDS binds HTTP and WebSocket authorization acr
 		await once(credentials, "end");
 
 		const stream = await open("public.demo.example.test", "/stream", false, {}, false);
+		expect(stream.statusCode).toBe(200);
 		const streamClosed = new Promise<void>((resolve) => stream.once("close", resolve));
 		const websocketOptions = {
 			servername: "public.demo.example.test",
@@ -331,6 +342,25 @@ test.skipIf(!envoyBinary)("active LDS binds HTTP and WebSocket authorization acr
 		const ws = new WebSocket(`wss://127.0.0.1:${httpsPort}/hold`, websocketOptions);
 		await once(ws, "open");
 		const wsClosed = once(ws, "close");
+		const token = new JwtClient(config, Date.now).issue({ userId: "Alice" }, "session");
+		const aliasWebsocketOptions = {
+			...websocketOptions,
+			servername: "demo.example.test",
+			headers: { host: `demo.example.test:${httpsPort}`, cookie: `__Secure-paas_session=${token}` },
+		};
+		const aliasWs = new WebSocket(`wss://127.0.0.1:${httpsPort}/hold`, aliasWebsocketOptions);
+		await once(aliasWs, "open");
+		const aliasClosed = once(aliasWs, "close");
+		const other = await open("web.other.example.test", "/stream", false, {}, false);
+		expect(other.statusCode).toBe(200);
+		const otherWebsocketOptions = {
+			...websocketOptions,
+			servername: "web.other.example.test",
+			headers: { host: `web.other.example.test:${httpsPort}` },
+		};
+		const otherWs = new WebSocket(`wss://127.0.0.1:${httpsPort}/hold`, otherWebsocketOptions);
+		await once(otherWs, "open");
+		const lds = await files.readFile(join(directory, "lds.yaml"));
 		const reached = Promise.withResolvers<void>();
 		const resume = Promise.withResolvers<boolean>();
 		hold = { reached: reached.resolve, resume: resume.promise };
@@ -346,7 +376,11 @@ test.skipIf(!envoyBinary)("active LDS binds HTTP and WebSocket authorization acr
 				if (host === "public.demo.example.test") expect(stale.socket).toBe(keptSocket);
 				stale.resume();
 			}
-			expect(ws.readyState).toBe(WebSocket.OPEN);
+			await Promise.all([streamClosed, wsClosed, aliasClosed]);
+			expect(other.destroyed).toBe(false);
+			const pong = once(otherWs, "pong");
+			otherWs.ping();
+			await pong;
 		} finally {
 			hold = undefined;
 			resume.resolve(false);
@@ -359,6 +393,11 @@ test.skipIf(!envoyBinary)("active LDS binds HTTP and WebSocket authorization acr
 		await Promise.all([streamClosed, wsClosed]);
 		await network.setGatewayAddress(gateway, async () => true);
 		await network.routeTo("public.demo", { ...publicEndpoint, network: "tailscale", primary: true });
+		expect(await files.readFile(join(directory, "lds.yaml"))).toBe(lds);
+		expect(other.destroyed).toBe(false);
+		expect(otherWs.readyState).toBe(WebSocket.OPEN);
+		other.destroy();
+		otherWs.terminate();
 		for (const host of ["demo.example.test", "public.demo.example.test"]) {
 			const internet = await open(host, "/");
 			const tailnet = await open(host, "/", true);
@@ -376,7 +415,6 @@ test.skipIf(!envoyBinary)("active LDS binds HTTP and WebSocket authorization acr
 			).toBe(404);
 		}
 		expect((await check(false, "", "private.demo.example.test")).status).toBe(302);
-		const token = new JwtClient(config, Date.now).issue({ userId: "Alice" }, "session");
 		const verified = await open("private.demo.example.test", "/", false, {
 			cookie: `__Secure-paas_session=${token}; app=keep`,
 			"x-webauth-user": "spoofed",
@@ -466,6 +504,7 @@ test.skipIf(!envoyBinary)("active LDS binds HTTP and WebSocket authorization acr
 		client.destroy();
 		envoy.kill();
 		await exited;
+		await internetProxy.stop();
 		await Promise.all([close(auth), close(tailAuth), close(tailStatic), close(upstream), close(publicUpstream)]);
 		sockets.close();
 		await files.rm(root, { recursive: true, force: true });

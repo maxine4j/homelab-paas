@@ -69,6 +69,7 @@ import { IngressDnsPolicy } from "./ingress/dns/ingress-dns-policy.ts";
 import { IngressDnsReconciler } from "./ingress/dns/ingress-dns-reconciler.ts";
 import { IngressDnsSnapshotReader } from "./ingress/dns/ingress-dns-snapshot-reader.ts";
 import { IngressDnsStore } from "./ingress/dns/ingress-dns-store.ts";
+import { InternetIngressProxy } from "./ingress/internet-ingress-proxy.ts";
 import { PlatformAdmission } from "./ingress/platform-admission.ts";
 import { PlatformHttp } from "./ingress/platform-http.ts";
 import { selectPlatformIngress, validIngressReturn } from "./ingress/platform-ingress.ts";
@@ -224,6 +225,8 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	const hostPaths = new DockerHostPathResolver(dockerClient, config.getClusterId());
 	const docker = new DockerService(dockerClient, config, scraperNetworking, hostPaths, discoveryToken);
 	const dockerLogs = new DockerLogService(docker, new DockerLogClient(dockerTransport), config);
+	const internetProxy = new InternetIngressProxy(dirname(staticSocket("internet")));
+	lifecycle.registerShutdownHandler(() => internetProxy.stop());
 	const envoy = new EnvoyService(
 		new EnvoyClient(
 			new NodeEnvoyTransport(
@@ -240,6 +243,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			{ attempts: 30, intervalMs: 1000, drainAttempts: 90 },
 		),
 		config,
+		internetProxy,
 	);
 	await envoy.bootstrap();
 	let gatewayStarted = false;

@@ -4,12 +4,12 @@ import { join } from "node:path";
 import type { IStorageAccess } from "../store/internal-storage.ts";
 import { atomicWriteFile, createFileIfMissing, mkdir } from "../util/file.ts";
 import type { ISleep } from "../util/sleep.ts";
-import { envoyDrainStatsPath } from "./types.ts";
+import { type DiscoveryFile, envoyDrainStatsPath } from "./types.ts";
 
 /** Wire/filesystem boundary. Failures are translated by EnvoyClient. */
 export interface IEnvoyTransport {
-	createDiscoveryFile(name: "cds.yaml" | "lds.yaml", content: string): Promise<void>;
-	writeDiscoveryFile(name: "cds.yaml" | "lds.yaml", content: string): Promise<void>;
+	createDiscoveryFile(name: DiscoveryFile, content: string): Promise<void>;
+	writeDiscoveryFile(name: DiscoveryFile, content: string): Promise<void>;
 	readDrainStats?(): Promise<{ status: number; body: string }>;
 	readConfigDump(): Promise<{ status: number; body: string }>;
 }
@@ -27,7 +27,7 @@ export class NodeEnvoyTransport implements IEnvoyTransport {
 		private readonly storage?: IStorageAccess,
 	) {}
 
-	async writeDiscoveryFile(name: "cds.yaml" | "lds.yaml", content: string): Promise<void> {
+	async writeDiscoveryFile(name: DiscoveryFile, content: string): Promise<void> {
 		const write = async () => {
 			await mkdir(this.options.directory, { recursive: true, mode: 0o700 });
 			await atomicWriteFile(join(this.options.directory, name), content, { mode: 0o600 });
@@ -36,7 +36,7 @@ export class NodeEnvoyTransport implements IEnvoyTransport {
 		else await write();
 	}
 
-	async createDiscoveryFile(name: "cds.yaml" | "lds.yaml", content: string): Promise<void> {
+	async createDiscoveryFile(name: DiscoveryFile, content: string): Promise<void> {
 		const write = async () => {
 			await mkdir(this.options.directory, { recursive: true, mode: 0o700 });
 			await createFileIfMissing(join(this.options.directory, name), content, { mode: 0o600 });

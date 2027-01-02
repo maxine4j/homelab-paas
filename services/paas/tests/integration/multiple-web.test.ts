@@ -97,23 +97,13 @@ test.each([false, true])(
 					.filter(([, endpoint]) => endpoint.primary)
 					.map(([id]) => id),
 			).toEqual(["admin.demo"]);
-			const text = (await readFile(`${directory}/state/lds.yaml`))!;
+			const text = (await readFile(`${directory}/state/rds-https.yaml`))!;
 			expect(text).toContain("admin.demo.example.test");
 			expect(text).toContain("app.demo.example.test");
-			const document = parseYaml(text, "listeners") as {
-				resources: {
-					filter_chains: {
-						filters: {
-							typed_config: { route_config: { virtual_hosts: { name: string; domains: string[] }[] } };
-						}[];
-					}[];
-				}[];
+			const document = parseYaml(text, "routes") as {
+				resources: { virtual_hosts: { name: string; domains: string[] }[] }[];
 			};
-			const hosts = document.resources.flatMap((listener) =>
-				listener.filter_chains.flatMap((chain) =>
-					chain.filters.flatMap((filter) => filter.typed_config.route_config.virtual_hosts),
-				),
-			);
+			const hosts = document.resources.flatMap(({ virtual_hosts }) => virtual_hosts);
 			expect(
 				hosts
 					.filter((host) => host.name !== "redirect" && host.domains.includes("demo.example.test"))

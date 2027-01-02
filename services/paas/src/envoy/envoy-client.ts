@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { ISleep } from "../util/sleep.ts";
 import { stringifyYaml } from "../util/yaml.ts";
 import type { IEnvoyTransport } from "./envoy-transport.ts";
-import { EnvoyClientError, type EnvoyConfiguration, type EnvoyResource } from "./types.ts";
+import { type DiscoveryFile, EnvoyClientError, type EnvoyConfiguration, type EnvoyResource } from "./types.ts";
 
 export interface IEnvoyClient {
 	/** Seed missing discovery files; preserve existing state. Rejects with EnvoyClientError. */
@@ -42,8 +42,21 @@ export class EnvoyClient implements IEnvoyClient {
 		if (!verify && this.confirmed === identity) return;
 		this.confirmed = undefined;
 		try {
+			const routes: EnvoyResource[] = [];
+			const listeners = configuration.listeners.map((listener) => this.extractRoutes(listener, routes));
 			await this.publish("cds", configuration.clusters);
-			await this.publish("lds", configuration.listeners);
+			// A new listener needs its route file to finish warming.
+			const versions = new Map<string, string>();
+			for (const route of routes) versions.set(route.name, await this.write(`rds-${route.name}.yaml`, [route]));
+			await this.publish("lds", listeners);
+			if (versions.size) {
+				await this.confirm("RoutesConfigDump", (value) => {
+					const { dynamic_route_configs: active } = routesSchema.parse(value);
+					return [...versions].every(([name, version]) =>
+						active.some((route) => route.route_config.name === name && route.version_info === version),
+					);
+				});
+			}
 			this.confirmed = identity;
 		} catch (cause) {
 			throw new EnvoyClientError({ cause });
@@ -85,9 +98,20 @@ export class EnvoyClient implements IEnvoyClient {
 	}
 
 	private async publish(kind: "cds" | "lds", resources: EnvoyResource[]): Promise<void> {
-		const version = createHash("sha256").update(JSON.stringify(resources)).digest("hex");
-		await this.transport.writeDiscoveryFile(`${kind}.yaml`, stringifyYaml({ version_info: version, resources }));
+		const version = await this.write(`${kind}.yaml`, resources);
 		const names = resources.map(({ name }) => name).sort();
+		await this.confirm(kind === "cds" ? "ClustersConfigDump" : "ListenersConfigDump", (config) =>
+			this.accepted(kind, config, version, names),
+		);
+	}
+
+	private async write(file: DiscoveryFile, resources: EnvoyResource[]): Promise<string> {
+		const version = createHash("sha256").update(JSON.stringify(resources)).digest("hex");
+		await this.transport.writeDiscoveryFile(file, stringifyYaml({ version_info: version, resources }));
+		return version;
+	}
+
+	private async confirm(type: string, accepted: (config: unknown) => boolean): Promise<void> {
 		let lastFailure: unknown;
 		for (let attempt = 0; attempt < this.polling.attempts; attempt++) {
 			// The bootstrap starts Envoy only after the control-plane health server is up.
@@ -100,15 +124,48 @@ export class EnvoyClient implements IEnvoyClient {
 				if (response.status !== 200)
 					throw new Error(`Envoy config dump failed: HTTP ${response.status}: ${response.body}`);
 				const dump = dumpSchema.parse(JSON.parse(response.body));
-				const type = kind === "cds" ? "ClustersConfigDump" : "ListenersConfigDump";
 				const config = dump.configs.find(
 					(entry) => entry["@type"] === `type.googleapis.com/envoy.admin.v3.${type}`,
 				);
-				if (config && this.accepted(kind, config, version, names)) return;
+				if (config && accepted(config)) return;
 			}
 			if (attempt + 1 < this.polling.attempts) await this.sleep(this.polling.intervalMs);
 		}
 		throw new EnvoyClientError({ cause: lastFailure });
+	}
+
+	private extractRoutes(listener: EnvoyResource, routes: EnvoyResource[]): EnvoyResource {
+		const config = listenerFiltersSchema.parse(listener);
+		if (!config.filter_chains) return listener;
+		return {
+			...listener,
+			filter_chains: config.filter_chains.map((chain) => ({
+				...chain,
+				filters: chain.filters.map((filter) => {
+					if (!filter.typed_config?.route_config) return filter;
+					const { route_config, ...typedConfig } = filter.typed_config;
+					routes.push({
+						...route_config,
+						"@type": "type.googleapis.com/envoy.config.route.v3.RouteConfiguration",
+					});
+					return {
+						...filter,
+						typed_config: {
+							...typedConfig,
+							rds: {
+								route_config_name: route_config.name,
+								config_source: {
+									resource_api_version: "V3",
+									path_config_source: {
+										path: `/var/homelab-paas/_paas/envoy/rds-${route_config.name}.yaml`,
+									},
+								},
+							},
+						},
+					};
+				}),
+			})),
+		};
 	}
 
 	private accepted(kind: "cds" | "lds", value: unknown, version: string, names: string[]): boolean {
@@ -139,6 +196,35 @@ const drainGauges = ["listener_manager.total_listeners_draining", "listener_mana
 
 const dumpSchema = z.object({ configs: z.array(z.object({ "@type": z.string() }).passthrough()) });
 const namedResource = z.object({ name: z.string() });
+const listenerFiltersSchema = z.object({
+	filter_chains: z
+		.array(
+			z.looseObject({
+				filters: z.array(
+					z.looseObject({
+						typed_config: z
+							.looseObject({
+								route_config: z
+									.looseObject({ name: z.enum(["redirect", "https", "tailscale", "services"]) })
+									.optional(),
+							})
+							.optional(),
+					}),
+				),
+			}),
+		)
+		.optional(),
+});
+const routesSchema = z.object({
+	dynamic_route_configs: z
+		.array(
+			z.object({
+				version_info: z.string(),
+				route_config: namedResource,
+			}),
+		)
+		.default([]),
+});
 const clustersSchema = z.object({
 	version_info: z.string().default(""),
 	dynamic_active_clusters: z.array(z.object({ cluster: namedResource })).default([]),

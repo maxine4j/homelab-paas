@@ -93,13 +93,14 @@ test.each(["http", "https"])(
 			await paas.refresh.refreshOne("demo");
 			const checkpoint = await paas.checkpoints.read("demo");
 			expect(checkpoint?.retryAt).toBeGreaterThan(now);
-			const oldListeners = await files.readFile(`${state}/lds.yaml`);
+			const routeFile = `${state}/rds-${secure ? "https" : "services"}.yaml`;
+			const oldRoutes = await files.readFile(routeFile);
 			envoy.reject = true;
 			const revision = await commit("tailscale");
 			await paas.refresh.refreshOne("demo");
 			expect(await paas.checkpoints.read("demo")).toMatchObject({ desiredRevision: revision, phase: "failed" });
 			expect(await paas.endpoints.getAll()).toEqual({ [retained]: routes[retained] });
-			expect(await files.readFile(`${state}/lds.yaml`)).toBe(oldListeners);
+			expect(await files.readFile(routeFile)).toBe(oldRoutes);
 			if (secure) {
 				expect(await auth.authorize("demo", undefined, binding)).toBe("missing");
 				expect(await auth.authorize(hostname, undefined, binding)).toBe("missing");
@@ -113,7 +114,7 @@ test.each(["http", "https"])(
 			now = (await paas.checkpoints.read("demo"))!.retryAt!;
 			paas.scheduler.invalidate("demo");
 			await paas.scheduler.settle();
-			const withdrawn = await files.readFile(`${state}/lds.yaml`);
+			const withdrawn = await files.readFile(routeFile);
 			expect(withdrawn).not.toContain(`${hostname}.example.test`);
 			expect(withdrawn).toContain(`${retained}.example.test`);
 			await paas.stop();
@@ -124,7 +125,7 @@ test.each(["http", "https"])(
 				[retained]: routes[retained],
 				...(secure ? { [hostname]: { ...routes[hostname], network: "tailscale" } } : {}),
 			});
-			expect(await files.readFile(`${state}/lds.yaml`)).toBe(withdrawn);
+			expect(await files.readFile(routeFile)).toBe(withdrawn);
 			await restarted.management.run();
 			const snapshot = await restarted.cache.getService("demo");
 			expect(snapshot.primaryUrl).toBeUndefined();
