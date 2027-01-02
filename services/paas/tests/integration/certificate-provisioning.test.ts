@@ -17,10 +17,9 @@ test("certificate orchestration uses real DNS HTTP contracts and retains valid P
 	const certificate = await createTls(directory, "apps.example.test");
 	const dns = new MockDigitalOcean();
 	await dns.server.listen();
-	const config = testConfig({ ingress: { baseDomain: "apps.example.test", httpPort: 80, httpsPort: 443 } });
+	const config = testConfig({ ingress: { baseDomain: "apps.example.test" } });
 	const provider = new DigitalOceanDnsAcmeChallengeProvider(config, fetch, `${dns.server.url}/v2`);
 	let requestedDomains: string[] | undefined;
-	let requestedEmail: string | undefined;
 	// Inject the ACME SDK boundary. DNS and certificate publication retain their real transports.
 	const sdk = {
 		...acme,
@@ -33,13 +32,16 @@ test("certificate orchestration uses real DNS HTTP contracts and retains valid P
 		},
 		Client: class {
 			async auto(options: acme.ClientAutoOptions) {
-				requestedEmail = options.email;
-				const authorization = { identifier: { type: "dns", value: "apps.example.test" } } as acme.Authorization;
-				const challenge = { type: "dns-01", url: "challenge" } as Parameters<
-					typeof options.challengeCreateFn
-				>[1];
-				await options.challengeCreateFn(authorization, challenge, "proof");
-				await options.challengeRemoveFn(authorization, challenge, "proof");
+				for (const network of ["internal", "public"]) {
+					const authorization = {
+						identifier: { type: "dns", value: `${network}.apps.example.test` },
+					} as acme.Authorization;
+					const challenge = { type: "dns-01", url: network } as Parameters<
+						typeof options.challengeCreateFn
+					>[1];
+					await options.challengeCreateFn(authorization, challenge, "proof");
+					await options.challengeRemoveFn(authorization, challenge, "proof");
+				}
 				return certificate.cert;
 			}
 		} as unknown as typeof acme.Client,
@@ -56,28 +58,42 @@ test("certificate orchestration uses real DNS HTTP contracts and retains valid P
 	);
 	const store = new FileCertificateStore(directory, readFile, atomicWriteFile);
 	let now = new Date();
-	const task = new TlsCertRenewalTask(new TlsCertProvisionService(config, client), store, () => now);
+	const provisioner = new TlsCertProvisionService(config, client);
+	const task = new TlsCertRenewalTask(
+		provisioner,
+		store,
+		() => now,
+		() => provisioner.requiredDomains(),
+	);
 	try {
 		await task.run();
-		expect(requestedDomains).toEqual(["apps.example.test", "*.apps.example.test"]);
-		expect(requestedEmail).toBe("admin@example.com");
+		expect(requestedDomains).toEqual(["*.internal.apps.example.test", "*.public.apps.example.test"]);
 		expect(dns.records.size).toBe(0);
-		expect(dns.server.requests.map((r) => [r.method, r.url.pathname])).toEqual([
-			["GET", "/v2/domains/apps.example.test"],
-			["GET", "/v2/domains/example.test"],
-			["POST", "/v2/domains/example.test/records"],
-			["DELETE", "/v2/domains/example.test/records/1"],
+		const requests = dns.server.requests;
+		expect(requests.filter((r) => r.method === "GET").map((r) => r.url.pathname)).toEqual([
+			"/v2/domains/internal.apps.example.test",
+			"/v2/domains/apps.example.test",
+			"/v2/domains/example.test",
+			"/v2/domains/public.apps.example.test",
+			"/v2/domains/apps.example.test",
+			"/v2/domains/example.test",
 		]);
-		expect(JSON.parse(dns.server.requests.at(2)!.body)).toEqual({
-			type: "TXT",
-			name: "_acme-challenge.apps",
-			data: "proof",
-			ttl: 300,
-		});
+		expect(requests.filter((r) => r.method === "POST").map((r) => JSON.parse(r.body))).toEqual(
+			["internal", "public"].map((network) => ({
+				type: "TXT",
+				name: `_acme-challenge.${network}.apps`,
+				data: "proof",
+				ttl: 300,
+			})),
+		);
+		expect(requests.filter((r) => r.method === "DELETE").map((r) => r.url.pathname)).toEqual([
+			"/v2/domains/example.test/records/1",
+			"/v2/domains/example.test/records/2",
+		]);
 		const pem = await readFile(`${directory}/ingress.pem`);
 		expect(pem).toContain(certificate.cert.trim());
 		await task.run();
-		expect(dns.server.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+		expect(dns.server.requests.filter((r) => r.method === "POST")).toHaveLength(2);
 		now = new Date((await store.read())!.expiresAt - 86400_000);
 		dns.failCreate = true;
 		await expect(task.run()).rejects.toThrow("current certificate retained");

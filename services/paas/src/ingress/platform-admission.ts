@@ -9,13 +9,11 @@ export class PlatformAdmission {
 	}
 
 	match(network: PlatformAuthority["network"], authority: string | undefined): PlatformAuthority | undefined {
-		return [this.active.management, this.active.auth, this.active.probe].find(
-			(host) => host?.network === network && host.authority === authority,
-		);
+		return Object.values(this.active).find((host) => host?.network === network && host.authority === authority);
 	}
 
 	retain(host: PlatformAuthority, terminate: () => void): () => void {
-		if (host !== this.active.management && host !== this.active.auth) {
+		if (!Object.values(this.active).includes(host)) {
 			terminate();
 			return () => {};
 		}
@@ -28,8 +26,8 @@ export class PlatformAdmission {
 	update(next: PlatformIngress): void {
 		const previous = this.active;
 		this.active = next;
-		for (const host of [previous.management, previous.auth]) {
-			if (!host || host === next.management || host === next.auth) continue;
+		for (const host of Object.values(previous)) {
+			if (!host || Object.values(next).includes(host)) continue;
 			const connections = this.connections.get(host);
 			this.connections.delete(host);
 			for (const terminate of connections ?? []) terminate();

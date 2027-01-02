@@ -24,7 +24,6 @@ test("renewal diagnostics retain the complete account-storage cause chain", asyn
 		new TlsCertProvisionService(
 			testConfig({
 				ingress: { ...testConfig().getIngressConfig(), baseDomain: "example.com" },
-				tls: { ...testConfig().getTlsConfig()!, acme: { email: "admin@example.com" } },
 			}),
 			new AcmeClient(
 				{ createChallenge: async () => ({ zone: "example.com", id: 1 }), removeChallenge: async () => {} },
@@ -81,15 +80,6 @@ test.each(["create", "remove"])("DNS challenge %s preserves network failures", a
 	const provider = new DigitalOceanDnsAcmeChallengeProvider(
 		testConfig({
 			ingress: { ...testConfig().getIngressConfig(), baseDomain: "example.com" },
-			tls: {
-				...testConfig().getTlsConfig()!,
-				dns: {
-					provider: "digitalocean",
-					credentials: { apiToken: "token" },
-					reconcileIngress: false,
-					reconcileTailscale: false,
-				},
-			},
 		}),
 		async () => {
 			throw cause;
@@ -97,7 +87,7 @@ test.each(["create", "remove"])("DNS challenge %s preserves network failures", a
 	);
 	await expect(
 		operation === "create"
-			? provider.createChallenge("example.com", "value")
+			? provider.createChallenge("internal.example.com", "value")
 			: provider.removeChallenge({ zone: "example.com", id: 1 }),
 	).rejects.toMatchObject({ cause });
 });
@@ -106,22 +96,13 @@ test.each([401, 403, 429, 500])("DNS diagnostics retain HTTP status %s", async (
 	const provider = new DigitalOceanDnsAcmeChallengeProvider(
 		testConfig({
 			ingress: { ...testConfig().getIngressConfig(), baseDomain: "example.com" },
-			tls: {
-				...testConfig().getTlsConfig()!,
-				dns: {
-					provider: "digitalocean",
-					credentials: { apiToken: "token" },
-					reconcileIngress: false,
-					reconcileTailscale: false,
-				},
-			},
 		}),
 		async () => new Response("provider failure details", { status }),
 	);
-	await expect(provider.createChallenge("example.com", "value")).rejects.toMatchObject({
-		cause: { message: expect.stringContaining(`HTTP ${status}: provider failure details`) },
+	await expect(provider.createChallenge("internal.example.com", "value")).rejects.toMatchObject({
+		cause: { message: expect.stringContaining(`HTTP ${status}`) },
 	});
 	await expect(provider.removeChallenge({ zone: "example.com", id: 1 })).rejects.toMatchObject({
-		cause: { message: expect.stringContaining(`HTTP ${status}: provider failure details`) },
+		cause: { message: expect.stringContaining(`HTTP ${status}`) },
 	});
 });

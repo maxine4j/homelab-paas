@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 import type { IPaasConfig } from "../../../config/paas-config.ts";
+import { recordId } from "../../dns/record-schema.ts";
+import { ingressDomain } from "../../ingress-hostnames.ts";
 import type { DnsChallengeRecord } from "./types.ts";
 export interface IDnsAcmeChallengeProvider {
 	/** Creates only the challenge TXT record; failures retain their underlying cause. */
@@ -18,10 +20,7 @@ export class DigitalOceanDnsAcmeChallengeProvider implements IDnsAcmeChallengePr
 		try {
 			const { baseDomain } = this.config.getIngressConfig();
 			const domain = identifier.replace(/^\*\./, "");
-			if (
-				domain !== baseDomain
-				&& !Object.keys(this.config.getServices()).some((id) => domain === `${id}.${baseDomain}`)
-			)
+			if (domain !== ingressDomain(baseDomain, "tailscale") && domain !== ingressDomain(baseDomain, "internet"))
 				throw new Error();
 			const labels = domain.split(".");
 			let zone: string | undefined;
@@ -32,10 +31,7 @@ export class DigitalOceanDnsAcmeChallengeProvider implements IDnsAcmeChallengePr
 					labels.shift();
 					continue;
 				}
-				if (!response.ok)
-					throw new Error(
-						`DigitalOcean zone lookup failed: HTTP ${response.status}: ${await response.text()}`,
-					);
+				if (!response.ok) throw new Error(`DigitalOcean zone lookup failed: HTTP ${response.status}`);
 				if (
 					z.object({ domain: z.object({ name: z.string() }) }).parse(await response.json()).domain.name
 					!== candidate
@@ -52,11 +48,8 @@ export class DigitalOceanDnsAcmeChallengeProvider implements IDnsAcmeChallengePr
 				data: value,
 				ttl: 300,
 			});
-			if (!response.ok)
-				throw new Error(`DigitalOcean TXT creation failed: HTTP ${response.status}: ${await response.text()}`);
-			const payload = z
-				.object({ domain_record: z.object({ id: z.number().int().positive() }) })
-				.parse(await response.json());
+			if (!response.ok) throw new Error(`DigitalOcean TXT creation failed: HTTP ${response.status}`);
+			const payload = z.object({ domain_record: z.object({ id: recordId }) }).parse(await response.json());
 			return { zone, id: payload.domain_record.id };
 		} catch (cause) {
 			throw new Error("DNS challenge failed", { cause });
@@ -66,7 +59,7 @@ export class DigitalOceanDnsAcmeChallengeProvider implements IDnsAcmeChallengePr
 		try {
 			const response = await this.send(`/domains/${record.zone}/records/${record.id}`, "DELETE");
 			if (!response.ok && response.status !== 404)
-				throw new Error(`DigitalOcean TXT removal failed: HTTP ${response.status}: ${await response.text()}`);
+				throw new Error(`DigitalOcean TXT removal failed: HTTP ${response.status}`);
 		} catch (cause) {
 			throw new Error("DNS challenge failed", { cause });
 		}
@@ -75,10 +68,11 @@ export class DigitalOceanDnsAcmeChallengeProvider implements IDnsAcmeChallengePr
 		return this.request(`${this.apiEndpoint}${path}`, {
 			method,
 			headers: {
-				Authorization: `Bearer ${this.config.getTlsConfig()!.dns.credentials.apiToken}`,
+				Authorization: `Bearer ${this.config.getDnsConfig().digitalOcean.apiToken}`,
 				"Content-Type": "application/json",
 			},
 			body: body ? JSON.stringify(body) : undefined,
+			redirect: "error",
 			signal: AbortSignal.timeout(10_000),
 		});
 	}

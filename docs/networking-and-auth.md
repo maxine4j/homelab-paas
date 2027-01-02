@@ -48,13 +48,11 @@ The control plane's private metrics and target discovery listener uses port 9090
 
 ### Tailscale ingress DNS
 
-By default, [DigitalOcean DNS automation](configuration.md#implemented-deployment-mvp) uses the TLS DNS API token to publish exact 300-second records for `baseDomain`, `auth.{baseDomain}`, published web and static workloads, and their primary aliases. Each name follows its confirmed listener from the same routing generation. Tailnet names use the verified forwarding gateway's A and AAAA addresses. Internet names use the discovered public A address. An explicit `publicIngressTarget` overrides discovery with an A, AAAA, or CNAME target. Changes within a record type can update existing records in place.
+PaaS manages exact DigitalOcean records for `paas.internal.{baseDomain}`, `auth.internal.{baseDomain}`, published web and static resource names, and their primary aliases. Internal records contain the gateway's verified Tailscale IPv4 and IPv6 addresses. They are published in public DNS and remain reachable only on the tailnet. Gateway uncertainty holds known records while the appliance verifies forwarding again.
 
-PaaS looks up its IPv4 egress address with ipify and verifies it directly over TLS using a confirmed public hostname as SNI. Lookups run during DNS reconciliation, including the 15-minute safety audit. Discovery failures leave public records in place and retry independently of tailnet DNS. A proxy on another public address or a router without NAT loopback may need the proxy's DDNS hostname as `publicIngressTarget`. A DDNS CNAME follows the proxy's address changes. [ipify](https://www.ipify.org/)
+Public records point to the configured `dns.publicIngressTarget` or the appliance's discovered public IPv4. Automatic discovery verifies TLS at the address for a confirmed hostname. Configure the target explicitly when the local network cannot reach its own public address. `auth.public.{baseDomain}` receives a managed record only while a published internet workload requires authentication.
 
-The DNS worker waits for the [ingress cutover barrier](#internet-to-tailscale-cutover) and listener and forwarding confirmation. It holds existing records during uncertain observations and retries provider failures independently of deployments. Confirmed pause, withdrawal, removal, or explicit disable restores the adopted baseline and removes records created by automation. When a name returns to internet ingress without a configured public target, the worker verifies the restored RRset or the public wildcard revealed by removal. A missing public fallback keeps the work pending. Keep credentials available until cleanup completes.
-
-DigitalOcean must host the selected zone. The worker checks the longest managed suffix, rejects unmanaged delegations and incomplete inventory, and writes only exact A, AAAA and CNAME records. Wildcards, delegation records and unrelated records remain under operator control. Existing exact owners and implicit parent names affect wildcard matching. The worker publishes exact public names before protected records and checks that private changes preserve public answers. Related public names can briefly lose inherited answers as their exact records are added. Tailnet-only mode requires a public exact record or a per-service wildcard where protected publication would suppress an inherited public answer. [DigitalOcean Domains API](https://docs.digitalocean.com/reference/api/digitalocean/#tag/Domains), [RFC 4592](https://www.rfc-editor.org/rfc/rfc4592)
+The control plane tracks creation and updates by exact record ID and tuple. On pause, removal or a change of network, it withdraws the records for the old hostname and restores any adopted baseline. An external change to a managed ID or tuple is reported as a conflict. Ordinary DNS propagation and caches can outlive withdrawal, so listener admission is enforced independently of DNS.
 
 #### Ownership and recovery
 
@@ -266,31 +264,16 @@ The management UI exposes the redacted Envoy container tail under [Cluster → I
 
 ## TLS
 
-Envoy sets exactly one `Strict-Transport-Security: max-age=31536000` header on HTTPS ingress responses, including redirects, authorization denials, and local errors. It replaces any workload-supplied HSTS values. Browsers that receive the policy over trusted HTTPS remember it for one year for that hostname. Plain HTTP responses omit HSTS, and the HTTP listener redirects to HTTPS when TLS is configured.
+The control plane provisions one Let's Encrypt certificate with exactly two wildcard names:
 
-The policy omits `includeSubDomains` and preload. Each hostname receives its own policy when visited over HTTPS. Enabling `includeSubDomains` in a future rollout requires an operator commitment to serve valid HTTPS on every descendant of the policy hostname, including names outside this platform.
+- `*.internal.{baseDomain}` covers management, internal auth and all Tailscale workloads.
+- `*.public.{baseDomain}` covers public auth and all internet workloads.
 
-The control plane provisions and renews one Let’s Encrypt certificate covering:
+Service additions and network changes reuse this certificate. The certificate is issued through DigitalOcean DNS-01 and does not require public HTTP ports or existing workload DNS. ACME selects the longest managed zone suffix for each challenge and removes only its own TXT record by ID.
 
-```text
-{baseDomain}
-*.{baseDomain}
-*.{serviceId}.{baseDomain}  (for every configured service)
-```
+The ACME account key persists at `/var/lib/paas/platform/tls/acme-account.pem`. The matching private key and certificate chain are atomically published as `/var/lib/paas/platform/tls/ingress/ingress.pem`. Envoy's filesystem SDS watches that directory and reloads the pair without restarting workloads. The TLS state uses mode `0600` files and restricted parent directories.
 
-Validation uses DNS-01. **DigitalOcean is the only supported DNS provider in v1.**
-
-The platform owns certificate paths, ACME account storage, renewal timing, and Envoy certificate updates. These are not configurable.
-
-Renewal must update Envoy without restarting workloads. Renewal failures retain the current certificate and report an error.
-
-The production ACME account key persists at `_paas/acme-account.pem`. A base-domain wildcard does not cover nested resource names, so each configured service receives its own wildcard SAN. DigitalOcean zone discovery selects the longest managed suffix of each challenged name; challenge records are tracked individually and cleanup removes only records created for that challenge. The certificate chain and matching private key are validated before atomic replacement of `_paas/envoy/ingress.pem`. `_paas/envoy/sds.yaml` references that combined PEM; filesystem SDS watches its directory and reloads Envoy's TLS context on replacement. Private material uses mode `0600` within the platform state directory. Envoy reads TLS material from this generated directory; see the [filesystem layout](architecture.md#configuration-and-filesystem-layout). ACME issuance limits still apply; provisioning errors retain full operator diagnostics and never silently omit required names.
-
-Startup checks the actual persisted certificate SANs and provisions missing coverage, including certificates issued before resource hostnames were supported, before publishing the HTTPS listener. Coverage and expiry checks then run every sixty seconds and renew with fewer than thirty days remaining or when configured service additions require new wildcard SANs. Removing a service does not force renewal. A renewal failure retains an existing usable certificate; startup fails if no usable certificate exists. Names absent from the retained certificate remain unusable over verified TLS until issuance succeeds. Production PaaS publishes the configured HTTPS port through managed Envoy. The local Compose fixture publishes loopback ports 80 and 443 for `local.maxine4j.com`.
-
-DNS records pointing the base domain, service and authentication hostnames, and nested resource hostnames (or per-service wildcard records) at the Docker host are an operator prerequisite. Certificate DNS-01 automation creates challenge TXT records only; application DNS remains operator-managed.
-
-See [configuration](configuration.md) for complete platform and service examples and [reconciliation and deployments](reconciliation-and-deployments.md) for routing changes during rollout.
+Startup requires valid certificate coverage. The control plane checks the certificate every minute and renews when fewer than 30 days remain. Renewal failure retains the current certificate and reports the failure. Port 80 serves HTTPS redirects only and managed ingress serves traffic over port 443.
 
 ## Docker telemetry broker
 

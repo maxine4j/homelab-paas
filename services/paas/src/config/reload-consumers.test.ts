@@ -1,9 +1,6 @@
 import { expect, test, vi } from "vitest";
 
 import { PaasUiService } from "../frontend/paas-ui-service.ts";
-import { AuthService } from "../ingress/auth/auth-service.ts";
-import { JwtClient } from "../ingress/auth/jwt-client.ts";
-import { GitHubOauth2Provider } from "../ingress/auth/oauth-provider/github.ts";
 import { TlsCertProvisionService } from "../ingress/tls/cert-provision-service.ts";
 import { DigitalOceanDnsAcmeChallengeProvider } from "../ingress/tls/dns-challenge/digitalocean-dns-challenge-provider.ts";
 import { DesiredInputs } from "../reconciler/desired-inputs.ts";
@@ -31,56 +28,15 @@ const fixture = async () => {
 	};
 };
 
-test("existing authentication clients use reloaded credentials, allowlist and signing settings", async () => {
-	const f = await fixture();
-	const request = vi
-		.fn<typeof fetch>()
-		.mockImplementation(async () => Response.json({ access_token: "access", token_type: "bearer" }));
-	const provider = new GitHubOauth2Provider(f.config, request);
-	const tokens = new JwtClient(f.config, () => 10_000);
-	const service = new AuthService(provider, tokens, f.config, () => "nonce", {
-		getAll: async () => ({}),
-	});
-	const old = tokens.issue({ userId: "Alice" }, "session");
-	expect(service.verifyAuthCookie(old)).toEqual({ userId: "Alice" });
-	const auth = f.config.getAuthConfig()!;
-	await f.update({
-		auth: {
-			...auth,
-			github: { ...auth.github, clientId: "new-id", clientSecret: "new-secret", allowedUsers: ["bob"] },
-		},
-	});
-	expect(service.verifyAuthCookie(old)).toBeUndefined();
-	expect(new URL(provider.getLoginUrl("state", "https://example.test/callback")).searchParams.get("client_id")).toBe(
-		"new-id",
-	);
-	await provider.fetchAccessToken("code", "https://example.test/callback");
-	const [, tokenRequest] = request.mock.calls.at(0)!;
-	expect(JSON.parse(String(tokenRequest?.body))).toMatchObject({
-		client_id: "new-id",
-		client_secret: "new-secret",
-	});
-	await f.update({ auth: { ...auth, session: { ...auth.session, signingKey: "b".repeat(32), ttlSeconds: 60 } } });
-	expect(tokens.verify(old, "session")).toBeUndefined();
-	expect(service.verifyAuthCookie(tokens.issue({ userId: "Alice" }, "session"))).toEqual({ userId: "Alice" });
-});
-
-test("existing TLS clients read reloaded ACME email and DNS credentials", async () => {
+test("existing TLS challenge clients read reloaded DNS credentials", async () => {
 	const f = await fixture();
 	const provision = vi.fn(async () => ({ key: "key", cert: "cert" }));
 	const service = new TlsCertProvisionService(f.config, { provision });
 	const request = vi.fn<typeof fetch>().mockImplementation(async () => new Response(null, { status: 204 }));
 	const dns = new DigitalOceanDnsAcmeChallengeProvider(f.config, request);
-	const tls = f.config.getTlsConfig()!;
-	await f.update({
-		tls: {
-			...tls,
-			acme: { email: "new@example.test" },
-			dns: { ...tls.dns, credentials: { apiToken: "new-token" } },
-		},
-	});
+	await f.update({ dns: { digitalOcean: { apiToken: "new-token" } } });
 	await service.provisionCert();
-	expect(provision).toHaveBeenCalledWith({ domains: ["example.test", "*.example.test"], email: "new@example.test" });
+	expect(provision).toHaveBeenCalledWith({ domains: ["*.internal.example.test", "*.public.example.test"] });
 	await dns.removeChallenge({ zone: "example.test", id: 123 });
 	const [, dnsRequest] = request.mock.calls.at(0)!;
 	expect(dnsRequest?.headers).toMatchObject({ Authorization: "Bearer new-token" });

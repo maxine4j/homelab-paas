@@ -12,7 +12,7 @@ test("reuses the persisted ACME account and isolates overlapping DNS challenge c
 	const createPrivateKey = vi.fn(async () => Buffer.from("account-key"));
 	const createCsr = vi.fn(async (): Promise<[Buffer, Buffer]> => [Buffer.from("private-key"), Buffer.from("csr")]);
 	const auto = vi.fn(async (options: acme.ClientAutoOptions) => {
-		const authz = { identifier: { value: "apps.example.com", type: "dns" } } as acme.Authorization;
+		const authz = { identifier: { value: "internal.apps.example.com", type: "dns" } } as acme.Authorization;
 		const first = { type: "dns-01", url: "first" } as Parameters<typeof options.challengeCreateFn>[1];
 		const second = { type: "dns-01", url: "second" } as Parameters<typeof options.challengeCreateFn>[1];
 		await options.challengeCreateFn(authz, first, "value1");
@@ -38,15 +38,14 @@ test("reuses the persisted ACME account and isolates overlapping DNS challenge c
 		{ readAccountKey: async () => "existing-key", writeAccountKey },
 		sdk,
 	);
-	const request = { domains: ["apps.example.com", "*.apps.example.com"], email: "admin@example.com" };
+	const request = { domains: ["*.internal.apps.example.com", "*.public.apps.example.com"] };
 	expect(await service.provision(request)).toEqual({ key: "private-key", cert: "certificate" });
 	expect(clientOptions).toEqual({ directoryUrl: acme.directory.letsencrypt.production, accountKey: "existing-key" });
 	expect(createPrivateKey).not.toHaveBeenCalled();
 	expect(writeAccountKey).not.toHaveBeenCalled();
-	expect(createCsr).toHaveBeenCalledWith({ altNames: ["apps.example.com", "*.apps.example.com"] });
+	expect(createCsr).toHaveBeenCalledWith({ altNames: ["*.internal.apps.example.com", "*.public.apps.example.com"] });
 	expect(auto).toHaveBeenCalledWith(
 		expect.objectContaining({
-			email: "admin@example.com",
 			termsOfServiceAgreed: true,
 			challengePriority: ["dns-01"],
 		}),
