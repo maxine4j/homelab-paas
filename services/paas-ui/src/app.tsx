@@ -266,11 +266,7 @@ export const AppView = ({
 					<span title={buildSha}>Build {buildSha.slice(0, 7)}</span>
 					{route.page !== "account" && (
 						<span aria-live='polite'>
-							{import.meta.env.MODE === "mock"
-								? "Mock snapshots"
-								: snapshot.connected || events.connected
-									? "Live · connected"
-									: "Live · reconnecting…"}
+							{snapshot.connected || events.connected ? "Live · connected" : "Live · reconnecting…"}
 						</span>
 					)}
 				</footer>

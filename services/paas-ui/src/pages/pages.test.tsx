@@ -835,11 +835,7 @@ test("cluster presents identity and ingress above an editor limited to Git, reco
 				revision: "r1",
 				fields: [
 					...Object.entries({
-						version: 1,
-						"metadata.clusterId": "local",
-						"ingress.httpPort": 8080,
-						"ingress.httpsPort": 8443,
-						"session.maxAgeSeconds": 3600,
+						releaseTrack: "stable",
 						"git.pollIntervalSeconds": 5,
 						"reconciliation.retryBackoffSeconds": 10,
 					}).map(([path, value]) => ({
@@ -851,18 +847,11 @@ test("cluster presents identity and ingress above an editor limited to Git, reco
 					})),
 					{ path: "services", kind: "json", value: {}, readOnly: false, managedByEnvironment: false },
 					{
-						path: "auth.github.clientSecret",
+						path: "dns.digitalOcean.apiToken",
 						kind: "secret",
 						configured: true,
 						readOnly: false,
 						managedByEnvironment: false,
-					},
-					{
-						path: "tls.acme.email",
-						kind: "text",
-						value: "managed@example.test",
-						readOnly: true,
-						managedByEnvironment: true,
 					},
 					{
 						path: "ingress.baseDomain",
@@ -876,28 +865,12 @@ test("cluster presents identity and ingress above an editor limited to Git, reco
 		/>,
 	);
 	const summary = html.slice(html.indexOf('aria-label="Cluster details"'), html.indexOf("<form"));
-	for (const value of [
-		"Cluster ID",
-		"local",
-		"Base domain",
-		"example.test",
-		"HTTP port",
-		"8080",
-		"HTTPS port",
-		"8443",
-	])
+	for (const value of ["Cluster ID", "local", "Base domain", "example.test", "Tailscale gateway"])
 		expect(summary).toContain(value);
 	expect(summary).not.toContain("<input");
-	for (const path of [
-		"version",
-		"metadata.clusterId",
-		"ingress.baseDomain",
-		"ingress.httpPort",
-		"ingress.httpsPort",
-		"auth.github.clientSecret",
-		"session.maxAgeSeconds",
-		"tls.acme.email",
-	])
+	expect(summary).not.toContain("HTTP port");
+	expect(summary).not.toContain("HTTPS port");
+	for (const path of ["releaseTrack", "ingress.baseDomain", "dns.digitalOcean.apiToken"])
 		expect(html).not.toContain(`id="config-${path}"`);
 	expect(html).toContain('id="config-git.pollIntervalSeconds"');
 	expect(html).toContain('id="config-reconciliation.retryBackoffSeconds"');

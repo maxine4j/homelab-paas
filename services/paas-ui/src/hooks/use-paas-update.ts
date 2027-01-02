@@ -44,7 +44,7 @@ interface UpdateView {
 }
 
 const initialView: UpdateView = {
-	track: "stable",
+	track: "latest",
 	loading: true,
 	reconnecting: false,
 	submitting: false,
@@ -54,7 +54,7 @@ const initialView: UpdateView = {
 const browserUpdate = {
 	readTrack: async (signal: AbortSignal): Promise<UiPaasReleaseTrack> => {
 		const config = await fetchUi<UiEditableConfig>("/cluster", signal);
-		return config.fields.find(({ path }) => path === "releaseTrack")?.value === "latest" ? "latest" : "stable";
+		return config.fields.find(({ path }) => path === "releaseTrack")?.value === "stable" ? "stable" : "latest";
 	},
 	saveTrack: async (track: UiPaasReleaseTrack, signal: AbortSignal): Promise<void> => {
 		const { revision } = await fetchUi<UiEditableConfig>("/cluster", signal);

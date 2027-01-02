@@ -26,18 +26,6 @@ export interface UiCluster extends UiEditableConfig {
 	clusterId: string;
 }
 
-export type UiPasskeyEligibility =
-	| { state: "ready" }
-	| { state: "github-required"; githubLoginUrl: string }
-	| { state: "unavailable" };
-
-export interface UiAuthSettings {
-	githubUsername?: string;
-	/** Absent when passkey storage is unavailable. */
-	passkeys?: { transports: string[] }[];
-	enrollment: UiPasskeyEligibility;
-}
-
 export interface UiServiceSummary {
 	serviceId: string;
 	description?: string;
@@ -266,35 +254,14 @@ export interface UiPaasUpdateConflict {
 	message: string;
 	attemptId?: string;
 }
-export interface UiTailscaleRecoveryRequest {
-	revision: string;
-	authKey: string;
-}
-
 export interface UiIngressDnsStatus {
 	code: "manual" | "waiting-for-route" | "provider-retry" | "ownership-conflict" | "unknown" | "verified";
 	hostname?: string;
 }
 
-export interface UiManagementCutover {
-	attemptId: string;
-	probeUrl: string;
-	targetOrigin: string;
-	network: IngressNetwork;
-	expiresAt: number;
-}
-
 export interface UiTailscaleStatus {
-	state:
-		| "disabled"
-		| "waiting-for-key"
-		| "enrolling"
-		| "pending-approval"
-		| "enrolled"
-		| "outage"
-		| "recovery-required";
+	state: "waiting-for-key" | "enrolling" | "pending-approval" | "enrolled" | "outage" | "recovery-required";
 	reason:
-		| "disabled"
 		| "bootstrap-key-required"
 		| "enrollment-unsettled"
 		| "device-approval"
@@ -312,12 +279,5 @@ export interface UiTailscaleStatus {
 	addresses: string[];
 	forwardingReady: boolean;
 	observedAt?: string;
-	revision?: string;
-	management?: {
-		requested: IngressNetwork;
-		route: "confirmed" | "pending" | "unavailable";
-		active?: { origin: string; network: IngressNetwork };
-		auth?: { origin: string; network: IngressNetwork };
-	};
 	dns?: UiIngressDnsStatus;
 }

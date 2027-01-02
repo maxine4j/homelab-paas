@@ -58,28 +58,18 @@ export const ClusterPage = ({
 							<dt>Cluster ID</dt>
 							<dd>{cluster.clusterId}</dd>
 						</div>
-						{[
-							["Base domain", "ingress.baseDomain"],
-							["HTTP port", "ingress.httpPort"],
-							["HTTPS port", "ingress.httpsPort"],
-						].map(([label, path]) => (
-							<div key={path}>
-								<dt>{label}</dt>
-								<dd>
-									{String(
-										cluster.fields.find((field) => field.path === path)?.value
-											?? (path === "ingress.httpsPort" ? "Not configured" : "Unavailable"),
-									)}
-								</dd>
-							</div>
-						))}
+						<div>
+							<dt>Base domain</dt>
+							<dd>
+								{String(
+									cluster.fields.find((field) => field.path === "ingress.baseDomain")?.value
+										?? "Unavailable",
+								)}
+							</dd>
+						</div>
 					</dl>
 				</section>
-				<TailscaleSettings
-					baseDomain={String(
-						cluster.fields.find((field) => field.path === "ingress.baseDomain")?.value ?? "",
-					)}
-				/>
+				<TailscaleSettings />
 				<ConfigEditor snapshot={cluster} />
 			</>
 		) : (
