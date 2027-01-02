@@ -8,7 +8,13 @@ import { DockerHostPathResolver } from "./docker-host-path-resolver.ts";
 import type { IHostPathResolver } from "./docker-host-path-resolver.ts";
 import { DockerService, DockerServiceError } from "./docker-service.ts";
 import { telemetryClientDirectory } from "./docker-telemetry-certificates.ts";
-import type { DockerContainer, DockerContainerDetails, DockerControlPlaneContainer, DockerNetwork } from "./types.ts";
+import type {
+	DockerContainer,
+	DockerContainerDetails,
+	DockerControlPlaneContainer,
+	DockerImage,
+	DockerNetwork,
+} from "./types.ts";
 
 test("recreates the control plane with operator overrides and lets Docker merge the selected image defaults", async () => {
 	const f = fixture();
@@ -298,13 +304,23 @@ test("prepares only writable opted-in mounts using the uniquely identified contr
 	expect(f.calls.find(({ operation }) => operation === "prepareVolumeOwnership")?.args).toEqual([
 		"controller-image",
 		["/srv/data"],
-		{ "homelab-paas.cluster": "local", "homelab-paas.owner-service": "demo", "homelab-paas.role": "volume-init" },
+		{
+			"homelab-paas.cluster": "local",
+			"homelab-paas.disposable": "local",
+			"homelab-paas.owner-service": "demo",
+			"homelab-paas.role": "volume-init",
+		},
 		"1000:1000",
 	]);
 	expect(f.calls.filter(({ operation }) => operation === "prepareVolumeOwnership").at(1)?.args).toEqual([
 		"controller-image",
 		["/srv/grafana", "/srv/plugins"],
-		{ "homelab-paas.cluster": "local", "homelab-paas.owner-service": "demo", "homelab-paas.role": "volume-init" },
+		{
+			"homelab-paas.cluster": "local",
+			"homelab-paas.disposable": "local",
+			"homelab-paas.owner-service": "demo",
+			"homelab-paas.role": "volume-init",
+		},
 		"472:0",
 	]);
 });
@@ -345,6 +361,7 @@ test.each(["metrics", "other-service"])("resolves %s volumes before ownership an
 		[`/host/state/services/${serviceId}/volumes/_grafana`],
 		{
 			"homelab-paas.cluster": "local",
+			"homelab-paas.disposable": "local",
 			"homelab-paas.owner-service": serviceId,
 			"homelab-paas.role": "volume-init",
 		},
@@ -520,6 +537,7 @@ function fixture(
 	overrides: Partial<IDockerClient> = {},
 	scraperNetworking?: { reconcile(): Promise<void> },
 	hostPaths?: IHostPathResolver,
+	now?: () => number,
 ) {
 	const calls: { operation: string; args: unknown[] }[] = [];
 	function record(operation: string, ...args: unknown[]) {
@@ -595,7 +613,7 @@ function fixture(
 		},
 		async inspectImage(reference) {
 			record("inspectImage", reference);
-			return { id: "sha256:a" };
+			return { id: "sha256:a", metadata: { labels: {}, tags: ["image:latest"], digests: ["image@sha256:a"] } };
 		},
 		async pullImage(reference) {
 			record("pullImage", reference);
@@ -609,6 +627,7 @@ function fixture(
 			scraperNetworking,
 			hostPaths,
 			"fixture-token",
+			now,
 		),
 		calls,
 	};
@@ -881,8 +900,65 @@ test("removing the last container immediately removes its image after a fresh ho
 	expect(f.calls).toEqual([
 		{ operation: "inspectContainer", args: ["c"] },
 		{ operation: "removeContainer", args: ["c"] },
+		{ operation: "inspectImage", args: ["sha256:a"] },
 		{ operation: "removeImage", args: ["sha256:a"] },
 	]);
+});
+
+test("removes only old stopped volume helpers after a fresh identity, state and protection check", async () => {
+	const labels = {
+		"homelab-paas.cluster": "local",
+		"homelab-paas.disposable": "local",
+		"homelab-paas.owner-service": "demo",
+		"homelab-paas.role": "volume-init",
+	};
+	const old = { ...details, labels, createdAt: "2026-01-01T00:00:00Z", running: false };
+	const candidates: Record<string, DockerContainerDetails> = {
+		eligible: old,
+		young: { ...old, createdAt: "2026-01-01T03:00:00Z" },
+		protected: { ...old, labels: { ...labels, "homelab-paas.protected": "true" } },
+		foreign: { ...old, labels: { ...labels, "homelab-paas.cluster": "foreign" } },
+		workload: { ...old, labels: { ...labels, "homelab-paas.service": "demo" } },
+		infrastructure: { ...old, labels: { ...labels, "homelab-paas.role": "envoy" } },
+		paused: { ...old, running: true, paused: true },
+		started: { ...old, running: true },
+		concurrentStart: old,
+	};
+	const removed: string[] = [];
+	const f = fixture(
+		{
+			async listContainers(options) {
+				expect(options).toEqual({ all: true, labels: { "homelab-paas.disposable": "local" } });
+				return Object.keys(candidates).map((id) => ({ ...container, id, labels, state: "exited" }));
+			},
+			async inspectContainer(id) {
+				const candidate = candidates[id];
+				return candidate ? { ...candidate, id } : null;
+			},
+			async removeContainer(id) {
+				if (id === "concurrentStart") throw new DockerClientError("conflict");
+				removed.push(id);
+			},
+		},
+		undefined,
+		undefined,
+		() => Date.parse("2026-01-01T07:00:00Z"),
+	);
+	expect(await f.service.pruneVolumeHelpers()).toBe(1);
+	expect(removed).toEqual(["eligible"]);
+});
+
+test("reports volume-helper cleanup failure and permits a subsequent retry", async () => {
+	let fail = true;
+	const f = fixture({
+		async listContainers() {
+			if (fail) throw new DockerClientError("unavailable");
+			return [];
+		},
+	});
+	await expect(f.service.pruneVolumeHelpers()).rejects.toMatchObject({ kind: "unavailable" });
+	fail = false;
+	expect(await f.service.pruneVolumeHelpers()).toBe(0);
 });
 
 test.each(["running", "exited", "created"])(
@@ -900,6 +976,40 @@ test.each(["running", "exited", "created"])(
 		expect(f.calls.some(({ operation }) => operation === "removeImage")).toBe(false);
 	},
 );
+
+test("preserves the image referenced by a protected retired container", async () => {
+	const f = fixture({
+		async inspectContainer() {
+			return { ...details, labels: { ...details.labels, "homelab-paas.protected": "true" } };
+		},
+		async listContainers() {
+			return [];
+		},
+	});
+	await f.service.removeServiceContainer("demo", "c");
+	expect(f.calls.map(({ operation }) => operation)).toEqual(["removeContainer"]);
+});
+
+test.each<DockerImage>([
+	{ id: "sha256:a", metadata: { labels: { "homelab-paas.protected": "true" }, tags: [], digests: [] } },
+	{ id: "sha256:a", metadata: { labels: { "homelab-paas.cluster": "foreign" }, tags: [], digests: [] } },
+	{ id: "sha256:a", metadata: { labels: {}, tags: ["local:main", "unowned:backup"], digests: [] } },
+	{ id: "sha256:a", metadata: { labels: {}, tags: ["local:main"], digests: ["unowned@sha256:a"] } },
+	{ id: "sha256:a", metadata: { labels: {}, tags: ["local:main"], digests: ["local@sha256:a", "local@sha256:b"] } },
+	{ id: "sha256:a" },
+	{ id: "sha256:foreign", metadata: { labels: {}, tags: [], digests: [] } },
+])("preserves protected, shared, unverified, and foreign images: %j", async (image) => {
+	const f = fixture({
+		async listContainers() {
+			return [];
+		},
+		async inspectImage() {
+			return image;
+		},
+	});
+	await f.service.removeServiceContainer("demo", "c");
+	expect(f.calls.map(({ operation }) => operation)).toEqual(["inspectContainer", "removeContainer"]);
+});
 
 test("retains a resolved image needed by a replacement even before that container exists", async () => {
 	const f = fixture({

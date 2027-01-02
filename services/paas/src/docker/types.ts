@@ -5,6 +5,12 @@ export type DockerVolume = Omit<ResourceVolume, "hostPath" | "name"> & { hostPat
 
 export type Labels = Record<string, string>;
 
+export interface DockerImage {
+	id: string;
+	/** Present when Docker reports the configuration and both kinds of repository reference. */
+	metadata?: { labels: Labels; tags: string[]; digests: string[] };
+}
+
 /** Raw Docker nanosecond durations. Omitted fields inherit the selected image's settings. */
 export interface DockerHealthcheck {
 	test?: string[];
@@ -121,6 +127,7 @@ export interface DockerContainer {
 }
 
 export interface DockerContainerDetails {
+	createdAt?: string;
 	startedAt?: string;
 	healthStatus?: "none" | "starting" | "healthy" | "unhealthy";
 	/** Fresh live mutable Engine settings, independent of specification labels. */
