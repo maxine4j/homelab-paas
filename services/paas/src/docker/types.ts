@@ -122,10 +122,15 @@ export interface DockerContainer {
 
 export interface DockerContainerDetails {
 	startedAt?: string;
+	healthStatus?: "none" | "starting" | "healthy" | "unhealthy";
 	/** Fresh live mutable Engine settings, independent of specification labels. */
 	limits?: { nanoCpus: number; memoryBytes: number };
 	/** Internal mount metadata; never return wholesale in UI snapshots. */
-	mounts?: { type: string; source: string; destination: string }[];
+	mounts?: { type: string; source: string; destination: string; readOnly?: boolean }[];
+	/** Configured host port publications, keyed by container port and protocol. */
+	portBindings?: Record<string, { address: string; port: string }[]>;
+	paused?: boolean;
+	restartPolicy?: string;
 	/** Internal only; never serialize environment in status responses. */
 	env?: Record<string, string>;
 	id: string;

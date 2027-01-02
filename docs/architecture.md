@@ -20,6 +20,10 @@ The Docker client exposes low-level network, container, and image operations thr
 
 [Production installation](../prod/README.md) starts a standalone control-plane container. It manages one Envoy, one Tailscale gateway and the application workloads through Docker Engine. [Development](development.md#local-container-environment) and container tests use the same infrastructure lifecycle.
 
+The control plane reconciles its pinned Envoy and gateway images at startup, after Docker events or a subscription reconnect, and on periodic health checks. It repairs missing, stopped, unhealthy and drifted containers, pulling a replacement image before stopping the current container. Docker allows five seconds for graceful termination before forcing the process to stop. Envoy's infrastructure drain is bounded to ten seconds. Workloads follow their own [termination policy](reconciliation-and-deployments.md#removal).
+
+Envoy starts with host publications closed. Published internet routing intent controls both public port bindings. A change recreates Envoy and confirms discovery against the replacement. The control plane recreates runtime sockets and reattaches the gateway after replacement.
+
 Independent health and management inspection share an injected backend [runtime observation component](reconciliation-and-deployments.md#shared-runtime-observations). Deployment and ownership operations keep fresh Docker observations. The [reconciliation scheduler and desired-input cache](reconciliation-and-deployments.md#targeted-scheduling-and-desired-inputs) serialize affected services and recover persisted retry deadlines without periodic healthy-service deployment passes. Management/observational change notifications remain separate from desired-input scheduling, so updating a snapshot cannot request a deployment.
 
 One [Docker event watcher and serialized safety audit](reconciliation-and-deployments.md#docker-events-and-safety-audit) feed the scheduler through invalidation hints. The stream connects before initial inventory; reconnect and periodic audits recover missed events without blocking consumption. Live mutable settings remain independently observed through platform-owned Docker types.
@@ -73,5 +77,7 @@ The [six-hour cleanup](reconciliation-and-deployments.md#docker-disk-cleanup) re
 ### Tailscale gateway state
 
 The enrollment record at `/var/lib/paas/platform/tailscale/enrollment.json` is bound to the cluster and retained together with the corresponding `node/` daemon state. The gateway mounts only `node/` and the generated `forward/` directory. Preserve their ownership and permissions with the rest of the platform state.
+
+During setup the installer stages an owner-only enrollment key at `/run/paas/enrollment.key`. The gateway worker removes this file before submitting the key and records the submission before sending it. It observes the daemon to distinguish approval, success and an unsettled attempt. Pending approval retains the original identity. Established or lost identities cannot accept an initial enrollment key.
 
 See [configuration](configuration.md) for input formats, [networking and authentication](networking-and-auth.md) for traffic and identity, [reconciliation and deployments](reconciliation-and-deployments.md) for lifecycle behaviour, and [managed resources](managed-resources.md) for database and broker presets.

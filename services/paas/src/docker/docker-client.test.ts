@@ -447,10 +447,10 @@ test("maps Docker mount metadata for host secret file discovery", async () => {
 		HostConfig: { NanoCpus: 0, Memory: 0 },
 		Config: { Labels: {} },
 		NetworkSettings: { Networks: {} },
-		Mounts: [{ Type: "bind", Source: "/srv/config", Destination: "/etc/homelab-paas", RW: true }],
+		Mounts: [{ Type: "bind", Source: "/srv/config", Destination: "/etc/paas", RW: true }],
 	});
 	expect((await f.client.inspectContainer("controller"))?.mounts).toEqual([
-		{ type: "bind", source: "/srv/config", destination: "/etc/homelab-paas" },
+		{ type: "bind", source: "/srv/config", destination: "/etc/paas", readOnly: false },
 	]);
 });
 

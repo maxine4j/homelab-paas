@@ -7,11 +7,9 @@ import { TailscaleReconciler } from "./tailscale-reconciler.ts";
 const setup = () => {
 	let now = 0;
 	const config = {
-		getTailscaleClaim: vi.fn<() => { revision: string } | undefined>(() => ({ revision: "one" })),
 		getReconciliationConfig: () => ({ retryBackoffSeconds: 2, maxRetryBackoffSeconds: 3 }),
 	};
-	const remove = vi.fn(async () => {});
-	const docker = { forwardingReady: vi.fn(), remove } as unknown as ITailscaleDocker;
+	const docker = { forwardingReady: vi.fn() } as unknown as ITailscaleDocker;
 	const observe = vi.fn<ITailscaleEnrollment["observe"]>().mockResolvedValue({
 		state: "recovery-required",
 		reason: "identity-lost",
@@ -21,8 +19,6 @@ const setup = () => {
 	const network = { setGatewayAddress: vi.fn(async () => {}) };
 	const reconciler = new TailscaleReconciler(config, docker, { observe }, network, sleep, () => now);
 	return {
-		config,
-		remove,
 		network,
 		observe,
 		reconciler,
@@ -33,19 +29,17 @@ const setup = () => {
 	};
 };
 
-test("disabling removes the gateway even if Envoy publication fails", async () => {
-	const { config, network, reconciler, remove, sleep } = setup();
-	config.getTailscaleClaim.mockReturnValue(undefined);
+test("retries mandatory gateway routing if Envoy publication fails", async () => {
+	const { network, reconciler, sleep } = setup();
 	network.setGatewayAddress.mockRejectedValueOnce(new Error("Envoy unavailable"));
 	reconciler.trigger();
 	await vi.waitFor(() => expect(sleep).toHaveBeenLastCalledWith(2000, expect.any(AbortSignal)));
-	expect(remove).toHaveBeenCalledOnce();
+	expect(network.setGatewayAddress).toHaveBeenLastCalledWith(undefined);
 	expect(reconciler.getStatus().state).toBe("outage");
-	expect(reconciler.requestRecovery("unused")).toBe(false);
 	await reconciler.stop();
 });
 
-test("coalesces overlapping hints and admits only one fresh recovery request", async () => {
+test("coalesces overlapping hints while observing the gateway", async () => {
 	const { observe, reconciler, sleep } = setup();
 	const first = Promise.withResolvers<Awaited<ReturnType<ITailscaleEnrollment["observe"]>>>();
 	observe.mockReturnValueOnce(first.promise);
@@ -53,13 +47,8 @@ test("coalesces overlapping hints and admits only one fresh recovery request", a
 	await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(1));
 	for (let index = 0; index < 10; index++) reconciler.trigger();
 	first.resolve({ state: "recovery-required", reason: "identity-lost", addresses: [] });
-	await vi.waitFor(() => expect(sleep).toHaveBeenCalledWith(30_000, expect.any(AbortSignal)));
+	await vi.waitFor(() => expect(sleep).toHaveBeenCalledWith(15_000, expect.any(AbortSignal)));
 	expect(observe).toHaveBeenCalledTimes(2);
-	expect(reconciler.requestRecovery("test-sentinel")).toBe(true);
-	expect(reconciler.requestRecovery("second")).toBe(false);
-	await vi.waitFor(() => expect(observe).toHaveBeenCalledTimes(3));
-	expect(observe).toHaveBeenLastCalledWith({ revision: "one" }, "test-sentinel");
-	expect(JSON.stringify(reconciler.getStatus())).not.toContain("test-sentinel");
 	await reconciler.stop();
 });
 
@@ -77,7 +66,7 @@ test("preserves bounded retry across bursts and returns to regular polling on co
 	await vi.waitFor(() => expect(sleep).toHaveBeenLastCalledWith(3000, expect.any(AbortSignal)));
 	advance(3000);
 	reconciler.trigger();
-	await vi.waitFor(() => expect(sleep).toHaveBeenLastCalledWith(30_000, expect.any(AbortSignal)));
+	await vi.waitFor(() => expect(sleep).toHaveBeenLastCalledWith(15_000, expect.any(AbortSignal)));
 	expect(observe).toHaveBeenCalledTimes(3);
 	await reconciler.stop();
 });

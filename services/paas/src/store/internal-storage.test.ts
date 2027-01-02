@@ -61,6 +61,7 @@ test("generates a private Envoy bootstrap without changing existing TLS or stati
 	expect(bootstrap).toHaveProperty("admin", {
 		address: { pipe: { path: "/run/paas/envoy-admin/admin.sock", mode: 0o600 } },
 		allow_paths: [
+			{ exact: "/ready" },
 			{ exact: "/config_dump" },
 			{
 				exact: "/stats?filter=%5Elistener_manager%5C.(total_listeners_draining%7Ctotal_filter_chains_draining)%24&format=json",

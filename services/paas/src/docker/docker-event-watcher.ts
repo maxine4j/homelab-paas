@@ -44,7 +44,7 @@ export class DockerEventWatcher implements IDockerEventWatcher {
 		private readonly sleep: ISleep,
 		private readonly generateTaskId: () => string,
 		private readonly scraperNetworking?: { reconcile(): Promise<void> },
-		private readonly gatewayHint?: () => void,
+		private readonly infrastructureHint?: () => void,
 	) {}
 
 	start(): Promise<void> {
@@ -82,7 +82,10 @@ export class DockerEventWatcher implements IDockerEventWatcher {
 					const events = await this.client.subscribe(this.abort.signal);
 					if (this.abort.signal.aborted) return;
 					ready();
-					if (connected) this.requestAudit();
+					if (connected) {
+						this.requestAudit();
+						this.infrastructureHint?.();
+					}
 					connected = true;
 					for await (const event of events) {
 						if (this.abort.signal.aborted) break;
@@ -98,7 +101,7 @@ export class DockerEventWatcher implements IDockerEventWatcher {
 							|| name === gatewayName
 							|| name?.startsWith(`${gatewayName}-`)
 						)
-							this.gatewayHint?.();
+							this.infrastructureHint?.();
 						if (role?.startsWith("tailscale")) continue;
 						if (event.type === "container" && cluster) this.labels(event.attributes, event.action);
 						else this.enqueue(event);

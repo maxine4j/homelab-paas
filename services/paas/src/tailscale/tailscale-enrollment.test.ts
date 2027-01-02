@@ -20,11 +20,12 @@ const active: DaemonStatus = {
 	hasAuthUrl: false,
 	online: true,
 };
-const claim = { revision: "revision", authKey: "test-secret-sentinel" };
+const authKey = "test-secret-sentinel";
 
 const setup = () => {
 	let record: EnrollmentRecord | undefined;
 	let time = 0;
+	let key: string | undefined = authKey;
 	const docker = {
 		ensure: vi.fn(async () => ({ id: "gateway", envoyAddress: "172.22.1.9" })),
 		remove: vi.fn(async () => {}),
@@ -40,101 +41,108 @@ const setup = () => {
 		}),
 		hasState: vi.fn(async () => true),
 		prepare: vi.fn(async () => {}),
-		archiveState: vi.fn(async () => {}),
+		hasEnrollmentKey: vi.fn(async () => key !== undefined),
+		takeEnrollmentKey: vi.fn(async () => {
+			const original = key;
+			key = undefined;
+			return original;
+		}),
 	} satisfies ITailscaleStorage;
-	const consume = vi.fn(async () => true);
-	const enrollment = new TailscaleEnrollment(
-		docker,
-		storage,
-		consume,
-		"test",
-		() => time,
-		() => "archive",
-		async () => {},
-	);
+	const mayEnroll = vi.fn(() => true);
+	const enrollment = new TailscaleEnrollment(docker, storage, "test", () => time, mayEnroll);
 	return {
 		docker,
 		storage,
-		consume,
+		mayEnroll,
 		enrollment,
+		stage: (next: string) => {
+			key = next;
+		},
 		advance: (ms: number) => {
 			time += ms;
 		},
 	};
 };
 
-test("records intent before claiming the key and aborts submission on revision conflict", async () => {
-	const { docker, storage, consume, enrollment } = setup();
-	consume.mockResolvedValueOnce(false);
-	await expect(enrollment.observe(claim)).rejects.toThrow("configuration changed");
+test("claims the key only after reaching the coordinator and records submission before sending it", async () => {
+	const { docker, storage, enrollment } = setup();
+	docker.coordinatorAvailable.mockResolvedValueOnce(false);
+	await expect(enrollment.observe()).resolves.toMatchObject({ state: "outage" });
 	expect(docker.submit).not.toHaveBeenCalled();
-	expect(storage.writeRecord).toHaveBeenCalledWith(expect.objectContaining({ phase: "claiming" }));
-	expect(storage.writeRecord.mock.invocationCallOrder[0]).toBeLessThan(consume.mock.invocationCallOrder[0]!);
+	expect(storage.takeEnrollmentKey).not.toHaveBeenCalled();
+	await enrollment.observe();
+	expect(storage.writeRecord).toHaveBeenCalledWith(expect.objectContaining({ phase: "submitted" }));
+	expect(storage.takeEnrollmentKey.mock.invocationCallOrder.at(0)).toBeLessThan(
+		storage.writeRecord.mock.invocationCallOrder.at(0)!,
+	);
+	expect(storage.writeRecord.mock.invocationCallOrder.at(0)).toBeLessThan(
+		docker.submit.mock.invocationCallOrder.at(0)!,
+	);
 });
 
 test("recovers a submitted key by observation after the exec connection is lost", async () => {
 	const { docker, storage, enrollment } = setup();
-	docker.submit.mockRejectedValueOnce(new Error(claim.authKey));
-	expect(await enrollment.observe(claim)).toMatchObject({ state: "enrolling" });
+	docker.submit.mockRejectedValueOnce(new Error(authKey));
+	expect(await enrollment.observe()).toMatchObject({ state: "enrolling" });
 	docker.observe.mockResolvedValueOnce(active);
-	expect(await enrollment.observe({ revision: "consumed" })).toMatchObject({
+	expect(await enrollment.observe()).toMatchObject({
 		state: "enrolled",
 		addresses: active.addresses,
 	});
 	expect(docker.submit).toHaveBeenCalledTimes(1);
-	expect(JSON.stringify(storage.writeRecord.mock.calls)).not.toContain(claim.authKey);
+	expect(JSON.stringify(storage.writeRecord.mock.calls)).not.toContain(authKey);
 });
 
 test("persists approval evidence and ignores additional keys while pending", async () => {
-	const { docker, storage, enrollment } = setup();
+	const { docker, storage, enrollment, stage } = setup();
 	docker.observe
 		.mockResolvedValueOnce(initial)
 		.mockResolvedValue({ ...initial, state: "NeedsMachineAuth", hasNodeKey: true });
-	expect(await enrollment.observe(claim)).toMatchObject({ state: "pending-approval" });
+	expect(await enrollment.observe()).toMatchObject({ state: "pending-approval" });
 	expect(await storage.readRecord()).toMatchObject({ phase: "approval" });
-	expect(await enrollment.observe(claim, "another-key")).toMatchObject({ state: "pending-approval" });
+	stage("another-key");
+	expect(await enrollment.observe()).toMatchObject({ state: "pending-approval" });
 	docker.observe.mockResolvedValueOnce(active);
-	expect(await enrollment.observe({ revision: "consumed" })).toMatchObject({ state: "enrolled" });
+	expect(await enrollment.observe()).toMatchObject({ state: "enrolled" });
 	expect(await storage.readRecord()).toMatchObject({ phase: "registered", nodeId: active.nodeId });
 	expect(docker.submit).toHaveBeenCalledTimes(1);
 });
 
-test("waits for the coordinator before making interrupted bootstrap eligible for recovery", async () => {
-	const { docker, enrollment, advance } = setup();
-	await enrollment.observe(claim);
+test("accepts a replacement initial key only after the previous submission has settled", async () => {
+	const { docker, enrollment, advance, stage } = setup();
+	await enrollment.observe();
+	stage("new-key");
+	expect(await enrollment.observe()).toMatchObject({ state: "enrolling" });
 	advance(61_000);
 	docker.coordinatorAvailable.mockResolvedValueOnce(false);
-	expect(await enrollment.observe({ revision: "consumed" })).toMatchObject({ state: "outage" });
-	expect(await enrollment.observe({ revision: "consumed" })).toMatchObject({ reason: "enrollment-failed" });
+	expect(await enrollment.observe()).toMatchObject({ state: "outage" });
+	expect(await enrollment.observe()).toMatchObject({ state: "waiting-for-key", reason: "enrollment-failed" });
 	expect(docker.submit).toHaveBeenCalledTimes(1);
+	await enrollment.observe();
+	expect(docker.submit).toHaveBeenLastCalledWith("gateway", "new-key");
 });
 
 test("distinguishes unavailable coordination, rejection and missing state", async () => {
 	const { docker, storage, enrollment } = setup();
 	docker.observe.mockResolvedValueOnce(active);
-	await enrollment.observe(claim);
+	await enrollment.observe();
 	docker.observe.mockResolvedValueOnce({ ...initial, hasNodeKey: true });
-	expect(await enrollment.observe(claim, "stale-request")).toMatchObject({ state: "outage" });
+	expect(await enrollment.observe()).toMatchObject({ state: "outage" });
 	docker.observe.mockResolvedValueOnce({ ...initial, hasNodeKey: true, hasAuthUrl: true });
-	expect(await enrollment.observe(claim)).toMatchObject({ reason: "identity-rejected" });
+	expect(await enrollment.observe()).toMatchObject({ reason: "identity-rejected" });
 	expect(docker.submit).not.toHaveBeenCalled();
 	storage.hasState.mockResolvedValue(false);
-	expect(await enrollment.observe(claim)).toMatchObject({ reason: "identity-lost" });
+	expect(await enrollment.observe()).toMatchObject({ reason: "identity-lost" });
 	docker.observe.mockResolvedValueOnce(initial).mockResolvedValueOnce(active);
-	expect(await enrollment.observe(claim, "new-key")).toMatchObject({ state: "enrolled" });
-	expect(storage.archiveState).toHaveBeenCalledWith("archive");
-	expect(docker.submit).toHaveBeenCalledWith("gateway", "new-key", false);
+	expect(await enrollment.observe()).toMatchObject({ reason: "identity-lost" });
+	expect(storage.takeEnrollmentKey).not.toHaveBeenCalled();
+	expect(docker.remove).toHaveBeenCalled();
 });
 
-test("reauthenticates a confirmed rejected identity in place", async () => {
-	const { docker, storage, enrollment } = setup();
-	docker.observe.mockResolvedValueOnce(active);
-	await enrollment.observe({ revision: "keyless" });
-	docker.observe
-		.mockResolvedValueOnce({ ...initial, hasNodeKey: true, hasAuthUrl: true })
-		.mockResolvedValueOnce(active);
-	expect(await enrollment.observe({ revision: "keyless" }, "fresh-key")).toMatchObject({ state: "enrolled" });
-	expect(docker.submit).toHaveBeenCalledWith("gateway", "fresh-key", true);
-	expect(storage.archiveState).not.toHaveBeenCalled();
-	expect(docker.remove).not.toHaveBeenCalled();
+test("an appliance with completed onboarding cannot enroll after losing all gateway storage", async () => {
+	const { docker, storage, enrollment, mayEnroll } = setup();
+	mayEnroll.mockReturnValue(false);
+	expect(await enrollment.observe()).toMatchObject({ reason: "identity-lost" });
+	expect(storage.takeEnrollmentKey).not.toHaveBeenCalled();
+	expect(docker.submit).not.toHaveBeenCalled();
 });

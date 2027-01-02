@@ -1,7 +1,7 @@
 export interface EnrollmentRecord {
 	version: 1;
 	clusterId: string;
-	phase: "claiming" | "submitted" | "approval" | "registered" | "lost" | "failed";
+	phase: "submitted" | "approval" | "registered" | "lost" | "failed";
 	settleAfter?: number;
 	nodeId?: string;
 }

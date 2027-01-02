@@ -49,6 +49,11 @@ export class NodeEnvoyTransport implements IEnvoyTransport {
 		return this.read("/config_dump");
 	}
 
+	async isReady(): Promise<boolean> {
+		const result = await this.read("/ready").catch(() => undefined);
+		return result?.status === 200;
+	}
+
 	readDrainStats(): Promise<{ status: number; body: string }> {
 		return this.read(envoyDrainStatsPath);
 	}
