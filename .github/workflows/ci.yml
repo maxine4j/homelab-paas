@@ -54,7 +54,7 @@ jobs:
         needs: validate
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-            - run: bash -n prod/install.sh && bash -n prod/upgrade-paas.sh && python3 -m unittest discover -s prod -p 'test_*.py'
+            - run: bash -n prod/install.sh && python3 -m unittest discover -s prod -p 'test_*.py'
     docker-build:
         name: Docker Build (${{ matrix.image }})
         runs-on: ubuntu-24.04

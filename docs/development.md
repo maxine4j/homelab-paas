@@ -34,7 +34,6 @@ Run from the repository root:
 | Command                          | Purpose                                                                          |
 | -------------------------------- | -------------------------------------------------------------------------------- |
 | `pnpm install --frozen-lockfile` | Install pinned dependencies                                                      |
-| `pnpm dev`                       | Build shared contracts and start the control plane and UI development processes  |
 | `pnpm format:check`              | Check formatting                                                                 |
 | `pnpm format`                    | Apply formatting                                                                 |
 | `pnpm lint`                      | Run Oxc lint checks with warnings treated as errors                              |
@@ -50,13 +49,11 @@ Run from the repository root:
 
 Run checks appropriate to the change. For code changes, use `pnpm check`, relevant tests, and `pnpm build` when build output or packaging is affected. For documentation-only changes, check formatting and relative links; application tests are unnecessary.
 
-For the production installer and [upgrade helper](../prod/upgrade.md), run `bash -n prod/install.sh && bash -n prod/control-plane.sh && bash -n prod/upgrade-paas.sh` and `python3 -m unittest discover -s prod -p 'test_*.py'`. These standard-library tests use isolated temporary host paths, stub Git and Docker, and a pseudo-terminal to verify piped installation and hidden credential input; they require no network or root privileges. CI runs them alongside the workspace checks.
+Check the [installer](../prod/README.md) with `bash -n prod/install.sh` and `python3 -m unittest discover -s prod -p 'test_*.py'`. The standard-library tests use isolated paths, simulated GitHub and Docker responses, and a pseudo-terminal for piped input and credential prompts. CI runs both commands.
 
-On macOS, `./scripts/bootstrap.sh` installs the tools in `Brewfile` and the pinned workspace dependencies. Add Homebrew's `node@24/bin` directory to your shell `PATH` and start Docker Desktop before running container commands. Kubernetes and appliance packaging scripts are no longer used.
+On macOS, `./scripts/bootstrap.sh` installs the tools in `Brewfile` and the pinned workspace dependencies. Add Homebrew's `node@24/bin` directory to your shell `PATH` and start Docker Desktop before running container commands.
 
-For UI design with mock data, run `pnpm --filter @homelab-paas/ui dev --mode mock` and open the Vite URL. This opts into static read-only HTTP snapshots in the development server with Paperless resource, container, event and log fixtures. Normal development proxies HTTP and WebSocket upgrades to the control plane; production uses the [live management protocol](management-ui.md#live-subscriptions). Production builds do not serve mock API routes.
-
-Proxying does not bypass management authentication or origin checks: live connections and mutations require the browser origin to match the configured management origin. Use mock mode for isolated UI design, or the configured management hostname through Envoy for authenticated end-to-end development.
+Open the management hostname through Envoy to develop and test the UI. The control plane serves the built application on the authenticated Tailscale listener. Its TCP health endpoint does not serve the UI or proxy API requests.
 
 ## Build metadata
 
