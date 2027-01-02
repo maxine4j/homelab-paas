@@ -27,19 +27,20 @@ export class DockerHostPathResolver implements IHostPathResolver {
 				|| !this.matches(controller.labels, labels)
 			)
 				return undefined;
-			const mount = controller.mounts
+			const mounts = controller.mounts
 				?.filter(
 					(entry) =>
 						this.validPath(entry.destination)
 						&& (containerPath === entry.destination
 							|| containerPath.startsWith(entry.destination === "/" ? "/" : `${entry.destination}/`)),
 				)
-				.sort((a, b) => b.destination.length - a.destination.length)
-				.at(0);
+				.sort((a, b) => b.destination.length - a.destination.length);
+			const mount = mounts?.at(0);
 			if (!mount || mount.type !== "bind" || !this.validPath(mount.source)) return undefined;
+			if (mounts?.at(1)?.destination === mount.destination) return undefined;
 			return path.join(mount.source, path.relative(mount.destination, containerPath));
 		} catch (cause) {
-			throw new Error("Cannot resolve host secret file path; check Docker control-plane mounts", { cause });
+			throw new Error("Cannot resolve host bind mount; check Docker control-plane mounts", { cause });
 		}
 	}
 

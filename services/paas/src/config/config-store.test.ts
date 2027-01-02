@@ -14,7 +14,7 @@ test("configuration storage parses YAML and writes restricted documents with sta
 	expect(await store.read()).toEqual(initial);
 	const saved = await store.write({ version: 2 });
 	expect(parseYaml(disk, "saved config")).toEqual({ version: 2 });
-	expect(write).toHaveBeenCalledWith("/etc/homelab-paas/config.yaml", disk, { mode: 0o600 });
+	expect(write).toHaveBeenCalledWith("/etc/paas/config.yaml", disk, { mode: 0o600 });
 	expect(saved).toEqual(await store.read());
 	expect(saved.revision).not.toBe(initial.revision);
 });
@@ -32,7 +32,7 @@ test("configuration storage sanitizes missing, malformed and failed reads and wr
 	await expect(new FileConfigStore(fail, fail).read()).rejects.toMatchObject({
 		cause: failure,
 		message:
-			"Cannot load platform configuration; check /etc/homelab-paas/config.yaml against the platform configuration contract",
+			"Cannot load platform configuration; check /etc/paas/config.yaml against the platform configuration contract",
 	});
 	await expect(new FileConfigStore(fail, fail).write({})).rejects.toMatchObject({
 		cause: failure,

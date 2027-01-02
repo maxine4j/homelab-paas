@@ -9,6 +9,7 @@ import {
 import { z } from "zod";
 
 import { buildRevisionPattern, stableVersionPattern } from "../releases/types.ts";
+import { updateDirectory } from "../store/platform-paths.ts";
 import type * as files from "../util/file.ts";
 import { parseYaml, stringifyYaml } from "../util/yaml.ts";
 import { type UpdateRecovery, updateAttemptIdPattern, updateImagePattern } from "./types.ts";
@@ -78,7 +79,7 @@ export interface IUpdateStore {
 export class UpdateStore implements IUpdateStore {
 	constructor(
 		private readonly fs: typeof files,
-		private readonly directory = "/var/homelab-paas/_paas/update",
+		private readonly directory = updateDirectory,
 	) {}
 
 	async readLatest(): Promise<UiPaasUpdateAttempt | undefined> {

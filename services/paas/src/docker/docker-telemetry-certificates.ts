@@ -1,10 +1,11 @@
 import { createPrivateKey, X509Certificate } from "node:crypto";
 import { join } from "node:path";
 
+import { platformDirectory } from "../store/platform-paths.ts";
 import type { FileReader, FileWriter } from "../util/file.ts";
 import type { DockerTelemetryCredentials, TelemetryCertificatePair } from "./types.ts";
 
-export const telemetryDirectory = "/var/homelab-paas/_paas/telemetry";
+export const telemetryDirectory = join(platformDirectory, "telemetry");
 export const telemetryClientDirectory = `${telemetryDirectory}/client`;
 export const telemetryServerName = "control-plane.paas.internal";
 export const telemetryServiceId = "metrics";

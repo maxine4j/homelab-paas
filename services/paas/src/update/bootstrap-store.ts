@@ -1,3 +1,6 @@
+import { join } from "node:path";
+
+import { updateDirectory } from "../store/platform-paths.ts";
 import type * as files from "../util/file.ts";
 import { type BootstrapSnapshot, updateImagePattern } from "./types.ts";
 
@@ -26,7 +29,7 @@ export interface IBootstrapStore {
 export class BootstrapStore implements IBootstrapStore {
 	constructor(
 		private readonly fs: typeof files,
-		private readonly path = "/etc/homelab-paas/image",
+		private readonly path = join(updateDirectory, "image"),
 	) {}
 
 	async snapshot(): Promise<BootstrapSnapshot> {
