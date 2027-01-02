@@ -13,16 +13,18 @@ test("one-time setup, passkey restart, separate workload sign-in and management 
 }) => {
 	const webAuthn = await context.newCDPSession(page);
 	await webAuthn.send("WebAuthn.enable");
-	const { authenticatorId } = await webAuthn.send("WebAuthn.addVirtualAuthenticator", {
-		options: {
-			protocol: "ctap2",
-			transport: "internal",
-			hasResidentKey: true,
-			hasUserVerification: true,
-			isUserVerified: true,
-			automaticPresenceSimulation: true,
-		},
-	});
+	const addAuthenticator = () =>
+		webAuthn.send("WebAuthn.addVirtualAuthenticator", {
+			options: {
+				protocol: "ctap2",
+				transport: "internal",
+				hasResidentKey: true,
+				hasUserVerification: true,
+				isUserVerified: true,
+				automaticPresenceSimulation: true,
+			},
+		});
+	let { authenticatorId } = await addAuthenticator();
 	try {
 		const base = env.url("");
 		await page.goto(base);
@@ -107,6 +109,9 @@ test("one-time setup, passkey restart, separate workload sign-in and management 
 		]);
 		await page.goto(base);
 		await page.getByRole("link", { name: "Account", exact: true }).click();
+		await expect(page.getByRole("button", { name: "Remove passkey" })).toBeDisabled();
+		await webAuthn.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId });
+		({ authenticatorId } = await addAuthenticator());
 		await page.getByRole("button", { name: "Add passkey" }).click();
 		await expect.poll(async () => (await account()).passkeys.length).toBe(2);
 		await page.getByRole("button", { name: "Sign out" }).click();
