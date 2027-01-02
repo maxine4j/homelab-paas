@@ -297,21 +297,19 @@ volumes:
 
 `mountPath` is an absolute normalized path inside the workload container, other than `/`. Mount destinations must be unique within each resource. Storage selection uses exactly one of these modes:
 
-| Selector                      | Docker host source                                                                         |
-| ----------------------------- | ------------------------------------------------------------------------------------------ |
-| Neither `hostPath` nor `name` | `/var/homelab-paas/{serviceId}/volumes/{resourceId}/{mountPath without its leading slash}` |
-| `name: shared-cache`          | `/var/homelab-paas/{serviceId}/volumes/_shared-cache`                                      |
-| `hostPath: /srv/media`        | `/srv/media`, unchanged                                                                    |
+| Selector                      | Docker host source                                                                              |
+| ----------------------------- | ----------------------------------------------------------------------------------------------- |
+| Neither `hostPath` nor `name` | `/var/lib/paas/services/{serviceId}/volumes/{resourceId}/{mountPath without its leading slash}` |
+| `name: shared-cache`          | `/var/lib/paas/services/{serviceId}/volumes/_shared-cache`                                      |
+| `hostPath: /srv/media`        | `/srv/media`, unchanged                                                                         |
 
-For service `metrics`, resource `grafana`, unnamed `mountPath: /var/lib/grafana` binds `/var/homelab-paas/metrics/volumes/grafana/var/lib/grafana`. The directory hierarchy is preserved without flattening or escaping. Unnamed mounts are isolated by service and resource; changing the mount destination selects different storage. Unnamed mount paths must not overlap within a resource: `/data` and `/data/cache` are rejected together. Use separate names or explicit absolute host paths when mounting nested destinations with independent storage.
+For service `metrics`, resource `grafana`, unnamed `mountPath: /var/lib/grafana` binds `/var/lib/paas/services/metrics/volumes/grafana/var/lib/grafana`. The directory hierarchy is preserved without flattening or escaping. Unnamed mounts are isolated by service and resource; changing the mount destination selects different storage. Unnamed mount paths must not overlap within a resource: `/data` and `/data/cache` are rejected together. Use separate names or explicit absolute host paths when mounting nested destinations with independent storage.
 
-`name` identifies a service-scoped storage root independently of the mount destination. It follows resource-ID syntax: lowercase letters, digits and single separating hyphens, starting with a letter, at most 63 characters; underscores are rejected. Resources in the same service using the same name share storage even at different mount destinations. Different names select separate storage. The `_` prefix separates named storage from resource directories. Named mounts retain their storage when their mount destinations change. `hostPath` and `name` are mutually exclusive.
+`name` identifies a service-scoped storage root independently of the mount destination. Use lowercase letters, digits and single separating hyphens, starting with a letter, at most 63 characters. Underscores are rejected. Resources in the same service using the same name share storage even at different mount destinations. Different names select separate storage. The `_` prefix separates named storage from resource directories. Named mounts retain their storage when their mount destinations change. `hostPath` and `name` are mutually exclusive.
 
-`hostPath` must be an absolute normalized path on the **Docker host**; relative host paths are rejected. Both host and mount paths reject empty, `.` and `..` segments, repeated or trailing slashes, NUL bytes and colons (Docker's bind-string separator). `/` is accepted only as a host source. Absolute host sources may be outside `/var/homelab-paas/`; workloads and descriptor authors are trusted to choose host files or directories, including deliberate sharing. `readOnly` defaults to `false`. The old `source` and `target` fields are rejected.
+`hostPath` must be an absolute normalized path on the **Docker host**; relative host paths are rejected. Both host and mount paths reject empty, `.` and `..` segments, repeated or trailing slashes, NUL bytes and colons (Docker's bind-string separator). `/` is accepted only as a host source. Absolute host sources may be outside `/var/lib/paas/services/`; workloads and descriptor authors are trusted to choose host files or directories, including deliberate sharing. `readOnly` defaults to `false`. The old `source` and `target` fields are rejected.
 
-One `hostPath` is reserved: `/etc/homelab-paas/grafana`, the control plane's writable directory where it publishes Grafana dashboard files. As a descriptor source it names that control-plane directory rather than an author-chosen Docker host path, and the bind must set `readOnly: true`. The platform resolves the running control-plane container's Engine-reported bind mapping to mount the same backing host directory at `mountPath`, so the workload and control plane share the published files. A writable request or an unresolved mapping fails deployment through normal retry handling. No other control-plane path is reserved; every other `hostPath` is used on the Docker host unchanged.
-
-There is no migration or fallback for previous relative host paths. Existing host data is retained; operators must move it to the selected storage location or use an explicit absolute `hostPath` to continue mounting it.
+Grafana mounts `/var/lib/paas/platform/grafana/dashboards` read-only for [file provisioning](reconciliation-and-deployments.md#dashboard-publication). Its database and other writable files belong in a service volume. The telemetry collector uses a separate read-only [client credential directory](networking-and-auth.md#docker-telemetry-broker). For both reserved sources and generated volumes, the control plane resolves the actual host directory from its Docker bind mounts. An ambiguous or missing mapping fails deployment. Other explicit sources refer directly to the Docker host.
 
 Docker bind mounts use the resolved absolute host paths through the Engine API's `HostConfig.Binds`, with explicit `ro` or `rw` access and the shared SELinux `z` option. Docker relabels the source for access by multiple confined containers, including overlapping surge revisions. This changes host SELinux labels recursively, even for read-only mounts; choose dedicated application paths rather than system directories or paths requiring a different host policy. Unix ownership and permissions still apply.
 
@@ -363,59 +361,23 @@ Omitting `privileged` or setting it to `false` uses Docker's unprivileged defaul
 
 ## Example platform configuration
 
+The [minimal configuration](#platform-configuration) is sufficient for installation. The following example adds two Git sources and selects stable releases.
+
 ```yaml
-version: 1
-
-metadata:
-    clusterId: prod
-
 ingress:
     baseDomain: apps.example.com
-    httpPort: 80
-    httpsPort: 443
-
-auth:
-    github:
-        clientId: replace-me
-        clientSecret: replace-me
-        allowedUsers:
-            - your-github-username
-
-    session:
-        issuer: homelab-paas
-        audience: homelab-paas
-        signingKey: replace-with-a-long-random-secret
-        ttlSeconds: 43200
-
-git:
-    pollIntervalSeconds: 300
-    operationTimeoutSeconds: 60
-
-reconciliation:
-    retryBackoffSeconds: 10
-    maxRetryBackoffSeconds: 300
-
-tls:
-    acme:
-        email: admin@example.com
-    dns:
-        provider: digitalocean
-        credentials:
-            apiToken: replace-me
-
+dns:
+    digitalOcean:
+        apiToken: replace-with-digitalocean-api-token
+releaseTrack: stable
 services:
     example:
         remote: git@github.com:example/example.git
+        privateKeyPath: /etc/paas/keys/example
         branch: main
         descriptorPath: example.sd.yaml
-        credentials:
-            sshPrivateKeyPath: /etc/homelab-paas/git/id_ed25519
-            knownHostsPath: /etc/homelab-paas/git/known_hosts
-
     another-service:
         remote: https://github.com/example/another-service.git
-        # branch defaults to main
-        # descriptorPath defaults to another-service.sd.yaml
 ```
 
 ## Example service descriptor
@@ -505,7 +467,7 @@ resources:
 The corresponding user-managed secret file contains only application secrets:
 
 ```dotenv
-# /etc/homelab-paas/env/example.env
+# /etc/paas/env/example.env
 EXTERNAL_API_TOKEN=replace-me
 ```
 

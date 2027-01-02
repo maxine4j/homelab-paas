@@ -5,7 +5,6 @@ import type { ContainerEnvironment } from "./container-environment.ts";
 export const captureDiagnostics = async (environment: ContainerEnvironment): Promise<void> => {
 	if (!environment.directory) return;
 	const commands: [string, () => Promise<string>][] = [
-		["compose.log", () => environment.compose(["logs", "--no-color", "--timestamps"])],
 		[
 			"docker.txt",
 			() =>
@@ -30,7 +29,6 @@ export const captureDiagnostics = async (environment: ContainerEnvironment): Pro
 				]),
 		],
 		["xds.json", () => environment.envoyConfigDump()],
-		["mock-github.json", async () => JSON.stringify(environment.github.server.requests, undefined, 2)],
 		[
 			"containers.json",
 			async () => {
@@ -80,7 +78,7 @@ export const captureDiagnostics = async (environment: ContainerEnvironment): Pro
 	// Checkpoints and discovery bytes already live in this retained artifact directory.
 	const routes = await Promise.all(
 		Object.keys(environment.config?.services ?? {}).map(async (service) => {
-			const content = await readFile(`${environment.directory}/var/${service}/routes.yaml`);
+			const content = await readFile(`${environment.directory}/var/services/${service}/routes.yaml`);
 			return `${service}: ${content ?? "No routes published"}`;
 		}),
 	);

@@ -26,7 +26,7 @@ test("workers stay private through rollout, failed health checks, recovery and r
 	await env.git.commit({ "workers.sd.yaml": descriptor(worker("v1")) });
 	env.config.services["workers"] = { remote: env.git.remote, branch: "main", descriptorPath: "workers.sd.yaml" };
 	await writeFile(`${env.directory}/etc/config.yaml`, stringifyYaml(env.config), { mode: 0o600 });
-	await env.compose(["restart", "paas"]);
+	await env.docker(["restart", env.controller]);
 	await waitFor("worker-only service ready", async () => (await env.checkpoint("workers"))?.phase === "ready");
 	const original = await env.workloadIds("workers");
 	expect(original).toHaveLength(2);
@@ -35,11 +35,9 @@ test("workers stay private through rollout, failed health checks, recovery and r
 		expect(Object.keys(container.HostConfig.PortBindings ?? {})).toEqual([]);
 		expect(container.Config.Labels["homelab-paas.resource"]).toBe("jobs");
 	}
-	const routes = () => readFile(`${env.directory}/var/workers/routes.yaml`);
+	const routes = () => readFile(`${env.directory}/var/services/workers/routes.yaml`);
 	expect(await routes()).toBeUndefined();
-	expect(
-		(await env.request(env.url("workers", "/health"), `__Secure-paas_session=${env.session()}`)).status,
-	).not.toBe(200);
+	expect((await env.request(env.url("workers", "/health"), env.publicCookie)).status).not.toBe(200);
 	const webIds = await env.workloadIds("public");
 	const mixed = parseYaml(await env.descriptor("public", "v1"), "mixed descriptor") as ServiceDescriptor;
 	mixed.resources["jobs"] = worker("v1");
@@ -80,7 +78,7 @@ test("workers stay private through rollout, failed health checks, recovery and r
 	});
 	expect(await env.workloadIds("workers")).toContain(recovered.at(1));
 	const beforeRestart = await env.workloadIds("workers");
-	await env.compose(["restart", "paas"]);
+	await env.docker(["restart", env.controller]);
 	await env.waitReady("public", "v1");
 	expect(await env.workloadIds("workers")).toEqual(beforeRestart);
 	expect(await routes()).toBeUndefined();

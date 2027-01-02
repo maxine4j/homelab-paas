@@ -1,28 +1,9 @@
-version: 1
-metadata:
-    clusterId: fixture
 ingress:
     baseDomain: paas.test
-    httpPort: 18080
-    httpsPort: 18443
-auth:
-    github:
-        clientId: test-client
-        clientSecret: test-secret
-        allowedUsers: [Alice]
-    session:
-        issuer: paas-test
-        audience: paas-test
-        signingKey: test-signing-key-with-at-least-32-characters
-        ttlSeconds: 3600
-tls:
-    acme:
-        email: ci@example.test
-    dns:
-        provider: digitalocean
-        reconcileIngress: false
-        credentials:
-            apiToken: unused-test-token
+dns:
+    digitalOcean:
+        apiToken: fixture-token
+    publicIngressTarget: 203.0.113.12
 git:
     pollIntervalSeconds: 1
     operationTimeoutSeconds: 5

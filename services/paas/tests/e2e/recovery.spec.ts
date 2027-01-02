@@ -27,10 +27,10 @@ test("recovers disconnected workload networking and live memory-limit drift from
 	await env.waitReady("public", "v1");
 });
 
-test("control-plane restart restores routes, workload identity and signed sessions", async ({ environment: env }) => {
+test("control-plane restart restores routes, workload identity and opaque sessions", async ({ environment: env }) => {
 	const ids = await env.workloadIds("private");
-	const cookie = `__Secure-paas_session=${env.session()}`;
-	await env.compose(["restart", "paas"]);
+	const cookie = env.publicCookie;
+	await env.docker(["restart", env.controller]);
 	await waitFor(
 		"restored authenticated routing",
 		async () => (await env.request(env.url("private", "/version"), cookie)).status === 200,
@@ -54,15 +54,13 @@ test("invalid descriptors and Git failure preserve workloads while another servi
 	// Join startup refresh with a long interval so the failure request cannot join a fetch begun before removal.
 	env.config.git.pollIntervalSeconds = 3600;
 	await writeFile(`${env.directory}/etc/config.yaml`, stringifyYaml(env.config), { mode: 0o600 });
-	await env.compose(["restart", "paas"]);
+	await env.docker(["restart", env.controller]);
 	await waitFor(
 		"restored private routing before Git failure",
-		async () =>
-			(await env.request(env.url("private", "/version"), `__Secure-paas_session=${env.session()}`)).status
-			=== 200,
+		async () => (await env.request(env.url("private", "/version"), env.publicCookie)).status === 200,
 	);
 	const refreshAll = () =>
-		env.request(env.url("", "/api/ui/services/refresh"), `__Secure-paas_session=${env.session()}`, {
+		env.request(env.url("", "/api/ui/services/refresh"), env.managementCookie, {
 			method: "POST",
 			headers: { origin: new URL(env.url("")).origin, "x-paas-refresh": "1" },
 		});
@@ -83,7 +81,5 @@ test("invalid descriptors and Git failure preserve workloads while another servi
 	expect(privateCheckpoint?.phase).toBe("ready");
 	expect(await env.workloadIds("private")).toEqual(privateIds);
 	expect(await env.workloadIds("public")).toEqual(ids);
-	expect((await env.request(env.url("private", "/version"), `__Secure-paas_session=${env.session()}`)).status).toBe(
-		200,
-	);
+	expect((await env.request(env.url("private", "/version"), env.publicCookie)).status).toBe(200);
 });

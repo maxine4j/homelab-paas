@@ -39,8 +39,7 @@ test("real stream, audit and scheduler repair lifecycle/mutable drift and conver
 			testConfig(
 				{
 					metadata: { clusterId: "events" },
-					auth: undefined,
-					tls: undefined,
+
 					services: { demo: { remote: git.remote, descriptorPath: "demo.yaml", branch: "main" } },
 				},
 				process.env,

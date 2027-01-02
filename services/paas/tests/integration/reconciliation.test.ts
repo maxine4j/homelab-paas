@@ -31,8 +31,7 @@ test.each(["recreate", "surge"] as const)(
 		try {
 			const config = testConfig({
 				metadata: { clusterId: "integration" },
-				auth: undefined,
-				tls: undefined,
+
 				services: { demo: { remote: git.remote, branch: "main", descriptorPath: "demo.sd.yaml" } },
 			});
 			const descriptor = (version: string, setting: string) =>
@@ -108,8 +107,7 @@ test("pause stops mixed workloads and static ingress across Git refresh, drift a
 	try {
 		const config = testConfig({
 			metadata: { clusterId: "integration" },
-			auth: undefined,
-			tls: undefined,
+
 			services: { demo: { remote: git.remote, branch: "main", descriptorPath: "demo.sd.yaml" } },
 		});
 		const descriptor = (version: string) =>
@@ -154,7 +152,7 @@ test("pause stops mixed workloads and static ingress across Git refresh, drift a
 			new StaticService(config, paas.endpoints, new StaticStore(`${directory}/state`, files));
 		const resolveStatic = () =>
 			staticService().resolve(
-				`demo.${config.getIngressConfig().baseDomain}`,
+				`demo.public.${config.getIngressConfig().baseDomain}`,
 				"/",
 				"site.demo;v2-internet-anonymous-static",
 			);
@@ -238,9 +236,8 @@ test("real Git, Docker socket and xDS transports preserve serving state through 
 		const config = testConfig(
 			{
 				metadata: { clusterId: "integration" },
-				auth: undefined,
-				tls: undefined,
-				ingress: { baseDomain: "example.test", httpPort: 80 },
+
+				ingress: { baseDomain: "example.test" },
 				services: {
 					demo: { remote: git.remote, branch: "main", descriptorPath: "demo.sd.yaml" },
 					other: { remote: git.remote, branch: "main", descriptorPath: "other.sd.yaml" },
@@ -402,8 +399,7 @@ test("dashboard-only lifecycle publishes generated UIDs, retains identity across
 	try {
 		const config = testConfig({
 			metadata: { clusterId: "integration" },
-			auth: undefined,
-			tls: undefined,
+
 			services: { demo: { remote: git.remote, branch: "main", descriptorPath: "demo.sd.yaml" } },
 		});
 		const descriptor = (resources: Record<string, unknown>) =>
@@ -540,8 +536,7 @@ test("removed-service cleanup is isolated to the removed service and preserves n
 	try {
 		const config = testConfig({
 			metadata: { clusterId: "integration" },
-			auth: undefined,
-			tls: undefined,
+
 			services: {
 				demo: { remote: git.remote, branch: "main", descriptorPath: "demo.sd.yaml" },
 				other: { remote: git.remote, branch: "main", descriptorPath: "other.sd.yaml" },

@@ -42,8 +42,7 @@ test("worker-only reconciliation probes replicas without publishing routes and r
 		await git.commit({ "jobs.sd.yaml": descriptor("v1") });
 		const config = testConfig({
 			metadata: { clusterId: "integration" },
-			auth: undefined,
-			tls: undefined,
+
 			services: { jobs: { remote: git.remote, branch: "main", descriptorPath: "jobs.sd.yaml" } },
 		});
 		const paas = await inProcessPaas(

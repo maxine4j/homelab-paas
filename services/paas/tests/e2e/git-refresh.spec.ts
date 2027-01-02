@@ -12,7 +12,7 @@ test("manual refresh fetches one service independently and all services on deman
 		.fill("3600");
 	await page.getByRole("button", { name: "Save configuration" }).click();
 	await expect(page.getByRole("status")).toHaveText("Configuration saved");
-	await env.compose(["restart", "paas"]);
+	await env.docker(["restart", env.controller]);
 	await env.waitReady("public", "v1");
 	await page.goto(env.url("", "/#/services"));
 	// Join any startup refresh before publishing the revision used to prove isolation.

@@ -10,7 +10,6 @@ import { ServiceSecrets } from "../../src/config/service-secrets.ts";
 import { ChangeBus } from "../../src/events/change-bus.ts";
 import { createPaasUiRouter } from "../../src/frontend/paas-ui-router.ts";
 import { PaasUiService } from "../../src/frontend/paas-ui-service.ts";
-import { JwtClient } from "../../src/ingress/auth/jwt-client.ts";
 import { DesiredInputs } from "../../src/reconciler/desired-inputs.ts";
 import { EnvironmentResolver } from "../../src/reconciler/environment-resolver.ts";
 import { EventDiagnostics } from "../../src/reconciler/event-diagnostics.ts";
@@ -26,6 +25,7 @@ import { atomicWriteFile, chmod, mkdir, mkdtemp, readFile, rm, stat, type FileWr
 import { sleep } from "../../src/util/sleep.ts";
 import { testConfig } from "../../src/util/test/config.ts";
 import { startTestApi } from "../../src/util/test/router.ts";
+import { administrator } from "../util/administrator.ts";
 
 test("authenticated secret editing persists private files, retains values, resolves runtime env and rejects stale writes", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "paas-secrets-"));
@@ -118,18 +118,12 @@ test("authenticated secret editing persists private files, retains values, resol
 		{ append: vi.fn(), list: async () => [] },
 		{ getStatus: vi.fn(), refineStatus: vi.fn() },
 	);
-	const tokens = new JwtClient(config, Date.now);
-	const token = tokens.issue({ userId: "Alice" }, "session");
+	const { auth, token, sessions } = await administrator(directory);
 	const router = createPaasUiRouter(
 		ui,
 		{ refreshOne: vi.fn(), refreshAll: vi.fn() },
-		{
-			verifyManagementSession: (value) => {
-				const userId = tokens.verify(value ?? "", "session")?.userId;
-				return userId ? { userId, canEnrollPasskeys: false } : undefined;
-			},
-		},
-		undefined,
+		sessions,
+		() => server.origin,
 		undefined,
 		secrets,
 	);
@@ -139,7 +133,7 @@ test("authenticated secret editing persists private files, retains values, resol
 		origin: server.origin,
 		"content-type": "application/json",
 		"x-paas-secrets": "1",
-		cookie: `__Secure-paas_session=${token}`,
+		cookie: `__Host-paas_management=${token}`,
 	};
 	try {
 		expect((await fetch(url)).status).toBe(401);
@@ -235,6 +229,7 @@ test("authenticated secret editing persists private files, retains values, resol
 			details: { missingVariables: ["A", "B"] },
 		});
 	} finally {
+		auth.close();
 		await scheduler.stop();
 		await server.close();
 		await rm(directory, { recursive: true, force: true });

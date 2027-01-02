@@ -10,10 +10,8 @@ test("browser edits configuration on the host and consumers immediately see save
 	await page.goto(env.url("", "/#/cluster"));
 	await expect(page.getByRole("button", { name: "Save configuration" })).toBeVisible();
 	const summary = page.getByRole("region", { name: "Cluster details", exact: true });
-	await expect(summary).toContainText(env.config.metadata.clusterId);
+	await expect(summary).toContainText(env.cluster);
 	await expect(summary).toContainText(env.config.ingress.baseDomain);
-	await expect(summary).toContainText(String(env.config.ingress.httpPort));
-	await expect(summary).toContainText(String(env.config.ingress.httpsPort));
 	await expect(summary.locator("input")).toHaveCount(0);
 	await expect(page.getByRole("region", { name: "auth.github", exact: true })).toHaveCount(0);
 	await expect(page.getByRole("region", { name: "auth.session", exact: true })).toHaveCount(0);
@@ -31,7 +29,7 @@ test("browser edits configuration on the host and consumers immediately see save
 			if (message.type === "snapshot" && message.target?.kind === "cluster") snapshots++;
 		});
 	});
-	await env.compose(["restart", "paas"]);
+	await env.docker(["restart", env.controller]);
 	await env.waitReady("public", "v1");
 	await expect.poll(() => snapshots).toBeGreaterThan(0);
 	await expect(poll).toHaveValue("7");
@@ -42,14 +40,13 @@ test("browser edits configuration on the host and consumers immediately see save
 		"saved config",
 	) as PlatformConfig;
 	expect(persisted.git.pollIntervalSeconds).toBe(7);
-	expect(persisted.auth?.github.clientSecret).toBe(env.config.auth?.github.clientSecret);
-	expect(persisted.auth?.session.signingKey).toBe(env.config.auth?.session.signingKey);
-	const response = await env.request(env.url("", "/api/ui/cluster"), `__Secure-paas_session=${env.session()}`);
+	expect(persisted.dns.digitalOcean.apiToken).toBe(env.config.dns.digitalOcean.apiToken);
+	const response = await env.request(env.url("", "/api/ui/cluster"), env.managementCookie);
 	const snapshot = await response.json();
 	expect(snapshot.config.git.pollIntervalSeconds).toBe(7);
-	expect(JSON.stringify(snapshot)).not.toContain(env.config.auth!.github.clientSecret);
+	expect(JSON.stringify(snapshot)).not.toContain(env.config.dns.digitalOcean.apiToken);
 	// Reload from the saved host file, including across process recreation.
-	await env.compose(["restart", "paas"]);
+	await env.docker(["restart", env.controller]);
 	await env.waitReady("public", "v1");
 	await page.reload();
 	await expect(poll).toHaveValue("7");
@@ -104,5 +101,5 @@ test("the editor preserves failed drafts and requires a reload after another edi
 		"unchanged config",
 	) as PlatformConfig;
 	expect(persisted.reconciliation.retryBackoffSeconds).toBe(1);
-	expect(persisted.auth?.github.clientSecret).toBe(env.config.auth?.github.clientSecret);
+	expect(persisted.dns.digitalOcean.apiToken).toBe(env.config.dns.digitalOcean.apiToken);
 });

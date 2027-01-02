@@ -1,7 +1,9 @@
 import { test, expect } from "../util/browser-fixtures.ts";
 import { waitFor } from "../util/wait.ts";
 
-test("passkey survives a restart and shares the workload session with management", async ({
+test.use({ onboarding: true });
+
+test("one-time setup, passkey restart, separate workload sign-in and management logout", async ({
 	environment: env,
 	context,
 	page,
@@ -19,126 +21,67 @@ test("passkey survives a restart and shares the workload session with management
 		},
 	});
 	try {
-		const authSettings = env.url("", "/#/cluster/auth");
-		await page.goto(authSettings);
-		const settingsPath = "**/api/ui/auth/passkeys";
-		const release = Promise.withResolvers<void>();
-		await page.route(
-			settingsPath,
-			async (route) => {
-				await release.promise;
-				await route.fulfill({ status: 503 });
-			},
-			{ times: 1 },
-		);
-		await page.getByRole("link", { name: "Continue with GitHub" }).click();
-		await expect(page).toHaveTitle("Homelab PaaS");
-		await expect(page).toHaveURL(authSettings);
-		try {
-			await expect(page.getByRole("status")).toHaveText("Loading account and passkey settings…");
-			await expect(page.getByRole("link", { name: "Sign in with GitHub" })).toHaveCount(0);
-		} finally {
-			release.resolve();
-		}
-		await expect(page.getByRole("alert")).toHaveText("Could not load account and passkey settings.");
-		const [settingsResponse] = await Promise.all([
-			page.waitForResponse((response) => response.url().endsWith("/api/ui/auth/passkeys") && response.ok()),
-			page.getByRole("button", { name: "Retry" }).click(),
-		]);
-		await settingsResponse.finished();
-		console.log("Cluster Auth settings request duration (ms):", settingsResponse.request().timing().responseEnd);
-		await expect(page.getByRole("region", { name: "GitHub account" }).getByText("@Alice")).toBeVisible();
-		await expect(page.getByText("No passkeys registered.")).toBeVisible();
+		const base = env.url("");
+		await page.goto(base);
+		await page.getByLabel("Setup code").fill(env.setupCode);
+		await page.getByLabel("Username").fill("Alice");
+		await page.getByLabel("Email").fill("alice@example.test");
 		await page.getByRole("button", { name: "Create passkey" }).click();
-		await expect(page.getByText("Passkey created.", { exact: true })).toBeVisible();
-		await expect(page.getByRole("listitem").filter({ hasText: "Passkey 1" })).toBeVisible();
-		await expect(page.getByText("No passkeys registered.")).toHaveCount(0);
+		await expect(page.getByRole("heading", { name: /^Services\b/, level: 1 })).toBeVisible();
+		expect(page.url()).not.toContain(env.setupCode);
 		const { credentials } = await webAuthn.send("WebAuthn.getCredentials", { authenticatorId });
 		expect(credentials).toMatchObject([{ isResidentCredential: true, rpId: env.config.ingress.baseDomain }]);
-		const githubRequests = env.github.server.requests.length;
-		expect(githubRequests).toBeGreaterThan(0);
-
-		await env.compose(["restart", "paas"]);
-		await env.waitReady("private", "v1");
-		await context.clearCookies();
+		const [management] = (await context.cookies()).filter((cookie) => cookie.name === "__Host-paas_management");
+		expect(management).toMatchObject({ domain: new URL(base).hostname, secure: true, httpOnly: true, path: "/" });
+		const account = await page.request.get(env.url("", "/api/ui/account"));
+		expect(await account.json()).toMatchObject({
+			user: { username: "Alice", email: "alice@example.test", role: "admin" },
+			passkeys: [{ id: expect.any(String) }],
+		});
+		const retry = await page.request.post(env.url("", "/auth/setup/options"), {
+			headers: { origin: new URL(base).origin },
+			data: { code: env.setupCode, username: "Other", email: "other@example.test" },
+		});
+		expect(retry.ok()).toBe(false);
+		await env.docker(["restart", env.controller]);
+		await waitFor(
+			"session survives restart",
+			async () =>
+				(await env.request(env.url("", "/api/ui/account"), `__Host-paas_management=${management!.value}`)).ok,
+		);
 		const target = env.url("private", "/identity?original=one%20two");
-		const chooserUrl = env.url("auth", `/auth/login?redirect_uri=${encodeURIComponent(target)}`);
-		await waitFor("auth chooser after control-plane restart", async () => (await env.request(chooserUrl)).ok);
-		expect((await page.goto(target))?.status()).toBe(200);
-		const chooser = new URL(page.url());
-		expect(chooser.origin).toBe(new URL(env.url("auth")).origin);
-		expect(chooser.pathname).toBe("/auth/login");
-		expect(chooser.searchParams.get("redirect_uri")).toBe(target);
-		const wrongPort = new URL(target);
-		wrongPort.port = "8443";
-		expect(
-			(await env.request(env.url("auth", `/auth/login?redirect_uri=${encodeURIComponent(wrongPort.href)}`)))
-				.status,
-		).toBe(400);
-		expect(
-			(
-				await env.request(env.url("auth", "/auth/passkey/options"), "", {
-					method: "POST",
-					headers: { origin: new URL(authSettings).origin, "content-type": "application/json" },
-					body: JSON.stringify({ redirectUri: target }),
-				})
-			).status,
-		).toBe(403);
+		await page.goto(target);
+		const login = new URL(page.url());
+		expect(login.origin).toBe(new URL(env.url("auth")).origin);
+		expect(login.searchParams.get("redirect_uri")).toBe(target);
 		const [identity] = await Promise.all([
 			page.waitForResponse((response) => response.url() === target && response.ok()),
 			page.getByRole("button", { name: "Sign in with a passkey" }).click(),
 		]);
 		await expect(page).toHaveURL(target);
-		expect(await identity.json()).toEqual({ user: "Alice", email: "", name: "" });
-
-		expect((await page.goto(authSettings))?.status()).toBe(200);
-		await expect(page.getByRole("heading", { name: "Passkeys" })).toBeVisible();
-		const github = page.getByRole("link", { name: "Sign in with GitHub" });
-		await expect(github).toBeVisible();
-		await expect(page.getByRole("region", { name: "GitHub account" }).getByText("@Alice")).toBeVisible();
-		await expect(page.getByRole("listitem").filter({ hasText: "Passkey 1" })).toBeVisible();
-		await expect(
-			page.getByText("You’re already signed in. GitHub authorization is required to add a passkey."),
-		).toBeVisible();
-		await expect(page.getByRole("button", { name: "Create passkey" })).toHaveCount(0);
-		const cookies = await context.cookies();
-		const session = cookies.find((cookie) => cookie.name === "__Secure-paas_session");
-		expect(session).toBeDefined();
-		expect(cookies.find((cookie) => cookie.name === "__Host-paas_passkey")).toMatchObject({
-			domain: new URL(chooserUrl).hostname,
-			httpOnly: true,
-			secure: true,
-			path: "/",
-		});
-		expect((await context.cookies(target)).some((cookie) => cookie.name === "__Host-paas_passkey")).toBe(false);
-		const inspection = await env.request(
-			env.url("private", "/inspect"),
-			`app=yes; __Secure-paas_session=${session!.value}; __Host-paas_oauth=nonce; __Host-paas_passkey=attempt`,
-		);
-		expect(inspection.status).toBe(200);
-		expect(await inspection.json()).toEqual({ version: "v1", cookie: "app=yes" });
-		expect(env.github.server.requests).toHaveLength(githubRequests);
-
-		await context.clearCookies();
-		await page.goto("about:blank");
-		await page.goto(authSettings);
-		await page.getByRole("button", { name: "Sign in with a passkey" }).click();
-		await expect(page).toHaveURL(authSettings);
-		await expect(github).toBeVisible();
-		expect(env.github.server.requests).toHaveLength(githubRequests);
-
-		await github.click();
-		await expect(page).toHaveURL(authSettings);
-		await expect(page.getByRole("button", { name: "Create passkey" })).toBeEnabled();
-		expect(env.github.server.requests.slice(githubRequests).map((request) => request.url.pathname)).toEqual([
-			"/authorize",
-			"/token",
-			"/user",
-			"/user/emails",
+		expect(await identity.json()).toMatchObject({ user: "Alice", email: "alice@example.test" });
+		expect((await context.cookies(target)).filter((cookie) => cookie.name.startsWith("__"))).toMatchObject([
+			{
+				name: "__Secure-paas_public",
+				domain: `.public.${env.config.ingress.baseDomain}`,
+				httpOnly: true,
+				secure: true,
+			},
 		]);
-		const [authorize, exchange] = env.github.server.requests.slice(githubRequests);
-		expect(authorize?.url.searchParams.get("redirect_uri")).toBe(env.url("auth", "/auth/callback"));
-		expect(JSON.parse(exchange!.body)).toMatchObject({ redirect_uri: env.url("auth", "/auth/callback") });
+		await page.goto(base);
+		await page.getByRole("link", { name: "Account", exact: true }).click();
+		await page.getByRole("button", { name: "Add passkey" }).click();
+		await expect
+			.poll(async () => (await (await page.request.get(env.url("", "/api/ui/account"))).json()).passkeys.length)
+			.toBe(2);
+		await page.getByRole("button", { name: "Sign out" }).click();
+		await expect(page.getByRole("button", { name: "Sign in with a passkey" })).toBeVisible();
+		expect(
+			(await env.request(env.url("", "/api/ui/account"), `__Host-paas_management=${management!.value}`)).ok,
+		).toBe(false);
+		expect((await page.request.get(target, { maxRedirects: 0 })).ok()).toBe(true);
+		await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+		await expect(page.getByRole("heading", { name: /^Services\b/, level: 1 })).toBeVisible();
 	} finally {
 		await webAuthn.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId });
 		await webAuthn.detach();

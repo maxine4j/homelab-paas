@@ -33,7 +33,7 @@ test("simple devices support web and worker access, supplementary groups and rep
 	await env.git.commit({ "devices.sd.yaml": stringifyYaml(descriptor("/dev/test-null", 12345)) });
 	env.config.services["devices"] = { remote: env.git.remote, branch: "main", descriptorPath: "devices.sd.yaml" };
 	await writeFile(`${env.directory}/etc/config.yaml`, stringifyYaml(env.config), { mode: 0o600 });
-	await env.compose(["restart", "paas"]);
+	await env.docker(["restart", env.controller]);
 	await waitFor("device workloads ready", async () => (await env.checkpoint("devices"))?.phase === "ready");
 	const verify = async (mountPath: string, group: number) => {
 		const ids = await env.workloadIds("devices");
