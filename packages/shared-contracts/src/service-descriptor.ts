@@ -1,9 +1,13 @@
 import { z } from "zod";
 
+export const maxServiceResourceIdLength = 30;
+
 const id = z
 	.string()
 	.regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/)
 	.max(63);
+const resourceId = id.max(maxServiceResourceIdLength);
+export const serviceIdSchema = resourceId.refine((id) => id !== "paas" && id !== "auth");
 const positive = z.number().int().positive();
 const name = z
 	.string()
@@ -152,9 +156,10 @@ const workload = {
 };
 export const ingressNetworkSchema = z.enum(["internet", "tailscale"]);
 export type IngressNetwork = z.infer<typeof ingressNetworkSchema>;
+export const defaultIngressNetwork: IngressNetwork = "tailscale";
 
 const ingressPolicy = {
-	network: ingressNetworkSchema.default("internet"),
+	network: ingressNetworkSchema.default(defaultIngressNetwork),
 	auth: z.boolean().default(true),
 };
 const web = z.strictObject({
@@ -204,11 +209,11 @@ export const serviceDescriptorSchema = z
 	.strictObject({
 		version: z.literal(1),
 		metadata: z.strictObject({
-			serviceId: id,
+			serviceId: serviceIdSchema,
 			description: z.string().optional(),
 			labels: z.record(z.string(), z.string()).optional(),
 		}),
-		resources: z.record(id, resource).refine((resources) => {
+		resources: z.record(resourceId, resource).refine((resources) => {
 			const webs = Object.values(resources).filter(
 				(resource) => resource.type === "web" || resource.type === "static",
 			);
@@ -273,37 +278,19 @@ export type ResourceDevice = z.input<typeof device>;
 export type ResourceLimits = z.input<typeof limits>;
 export type ResourceHostPort = z.input<typeof hostPort>;
 
+export const primaryIngressResourceId = (resources: ServiceDescriptor["resources"]): string | undefined => {
+	const routable = Object.entries(resources).flatMap(([id, resource]) =>
+		resource.type === "web" || resource.type === "static" ? [{ id, primary: resource.primary }] : [],
+	);
+	return (routable.length === 1 ? routable.at(0) : routable.find((resource) => resource.primary === true))?.id;
+};
+
 /** Validates the full descriptor contract; schema failures retain their cause for diagnostics. */
 export function parseDescriptor(value: unknown, serviceId: string): ParsedServiceDescriptor {
-	const result = serviceDescriptorSchema.safeParse(normalizeLegacyIngress(value));
+	const result = serviceDescriptorSchema.safeParse(value);
 	if (!result.success || result.data.metadata.serviceId !== serviceId)
 		throw new Error("Invalid service descriptor: check service identity and resource configuration", {
 			cause: result.success ? undefined : result.error,
 		});
 	return result.data;
-}
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-	typeof value === "object" && value !== null && !Array.isArray(value);
-
-function normalizeLegacyIngress(value: unknown): unknown {
-	if (!isRecord(value) || !isRecord(value["resources"])) return value;
-	const resources = Object.fromEntries(
-		Object.entries(value["resources"]).map(([id, resource]) => {
-			if (!isRecord(resource) || (resource["type"] !== "web" && resource["type"] !== "static"))
-				return [id, resource];
-			const ingress = resource["ingress"];
-			if (
-				!isRecord(ingress)
-				|| !Object.hasOwn(ingress, "public")
-				|| typeof ingress["public"] !== "boolean"
-				|| Object.hasOwn(ingress, "network")
-				|| Object.hasOwn(ingress, "auth")
-			)
-				return [id, resource];
-			const { public: legacyPublic, ...rest } = ingress;
-			return [id, { ...resource, ingress: { ...rest, network: "internet", auth: !legacyPublic } }];
-		}),
-	);
-	return { ...value, resources };
 }

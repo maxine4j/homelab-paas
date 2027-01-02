@@ -12,11 +12,13 @@ The stack consists of:
 - Envoy for external ingress, inter-service routing, and load balancing.
 - A single TypeScript/Node.js control-plane container.
 
-The control plane manages Git reconciliation, Docker resources, Envoy configuration, GitHub authentication, JWT sessions, managed resource credentials, and TLS certificates. It also serves the [management UI and API](management-ui.md), whose dedicated Koa router delegates aggregation to an injected frontend service. Platform configuration edits and secret-redaction rules belong to the configuration service.
+The control plane manages Git reconciliation, Docker resources, Envoy configuration, Tailscale enrollment, DigitalOcean DNS, TLS certificates and managed resource credentials. It serves the [management UI and API](management-ui.md) on the tailnet. The Koa router delegates aggregation to an injected frontend service. Platform configuration edits and secret redaction belong to the configuration service.
+
+Only the [installer](../prod/README.md) initializes authentication storage. SQLite holds setup state, users, passkeys and revocable sessions. Startup requires an existing database bound to the configured base domain. [First sign-in](management-ui.md#first-sign-in) creates the administrator. Deployment state stays in YAML.
 
 The Docker client exposes low-level network, container, and image operations through platform-owned types. It validates Engine responses and translates failures into sanitized typed errors. Inspection returns absence explicitly; callers decide whether missing resources are acceptable. The Docker service owns platform labels, naming, image resolution, and service-scoped container and network helpers. Container queries include stopped containers and validate deployment identity labels. Lifecycle operations verify ownership; stopping or removing an absent container succeeds. Service-network preparation validates the cluster's control-plane and Envoy identities before creating or attaching resources. Reconcilers use these helpers to observe actual state and compare it with the descriptor's desired state. `ReconcilerService` fetches committed descriptors through the Git service, validates them, and delegates to resource reconcilers. `start.ts` composes these layers with deployment strategies and networking. Reconciliation and management inspection share the [three-tier Git cache](reconciliation-and-deployments.md#shared-git-cache); remote refresh and health/retry reconciliation run on independent schedules.
 
-[Production installation](../prod/README.md) starts a standalone control-plane container. The platform manages Envoy, the optional Tailscale gateway, and application workloads through Docker Engine. Docker Compose bootstraps the [local development](development.md#local-container-environment) and test environments.
+[Production installation](../prod/README.md) starts a standalone control-plane container. It manages one Envoy, one Tailscale gateway and the application workloads through Docker Engine. [Development](development.md#local-container-environment) and container tests use the same infrastructure lifecycle.
 
 Independent health and management inspection share an injected backend [runtime observation component](reconciliation-and-deployments.md#shared-runtime-observations). Deployment and ownership operations keep fresh Docker observations. The [reconciliation scheduler and desired-input cache](reconciliation-and-deployments.md#targeted-scheduling-and-desired-inputs) serialize affected services and recover persisted retry deadlines without periodic healthy-service deployment passes. Management/observational change notifications remain separate from desired-input scheduling, so updating a snapshot cannot request a deployment.
 
@@ -28,7 +30,7 @@ The platform supports:
 
 - Git-managed service descriptors.
 - Web, static, worker, PostgreSQL, RabbitMQ, and dashboard resources.
-- Authenticated or public HTTP ingress.
+- HTTPS ingress with independent network and authentication choices per web or static resource.
 - Inter-service HTTP communication through Envoy.
 - Recreate and surge deployments.
 - Multiple web or worker replicas.

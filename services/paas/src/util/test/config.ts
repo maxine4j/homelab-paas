@@ -28,59 +28,27 @@ export class TestPaasConfig extends PaasConfig {
 	}
 }
 
-type TestConfigValue = Omit<PlatformConfig, "releaseTrack"> & Partial<Pick<PlatformConfig, "releaseTrack">>;
-type TestConfigOverrides = Partial<Omit<PlatformConfig, "ingress">> & {
-	ingress?: Omit<PlatformConfig["ingress"], "management"> & Partial<Pick<PlatformConfig["ingress"], "management">>;
-};
+type TestConfigValue = Omit<PlatformConfig, "metadata" | "releaseTrack">
+	& Partial<Pick<PlatformConfig, "releaseTrack">>;
 
 /** Mutable configuration source for testing consumers across reloads. */
-export const testConfigValue = ({ ingress, ...overrides }: TestConfigOverrides = {}): TestConfigValue => {
-	const value: TestConfigValue = {
-		version: 1,
-		metadata: { clusterId: "local" },
-		ingress: {
-			baseDomain: "example.test",
-			httpPort: 80,
-			management: { network: "internet" },
-			...(ingress ?? { httpsPort: 443 }),
-		},
-		auth: {
-			github: { clientId: "id", clientSecret: "secret", allowedUsers: ["Alice"] },
-			session: { issuer: "paas", audience: "paas", signingKey: "a".repeat(32), ttlSeconds: 3600 },
-		},
-		tls: {
-			acme: { email: "admin@example.com" },
-			dns: {
-				provider: "digitalocean",
-				credentials: { apiToken: "token" },
-				reconcileIngress: false,
-				reconcileTailscale: false,
-			},
-		},
-		git: { pollIntervalSeconds: 5, operationTimeoutSeconds: 60 },
-		reconciliation: { retryBackoffSeconds: 1, maxRetryBackoffSeconds: 4 },
-		services: {},
-		...overrides,
-	};
-	return value;
-};
+export const testConfigValue = (overrides: Partial<TestConfigValue> = {}): TestConfigValue => ({
+	ingress: { baseDomain: "example.test" },
+	dns: { digitalOcean: { apiToken: "token" } },
+	git: { pollIntervalSeconds: 5, operationTimeoutSeconds: 60 },
+	reconciliation: { retryBackoffSeconds: 1, maxRetryBackoffSeconds: 4 },
+	services: {},
+	...overrides,
+});
 
 /** Mutable consumer fixture; configuration policy is tested against PaasConfig itself. */
 export const testConfig = (
-	overrides: TestConfigOverrides = {},
+	{ metadata, ...overrides }: Partial<PlatformConfig> = {},
 	environment: Readonly<Record<string, string | undefined>> = {},
 ): IPaasConfig => {
 	const value = testConfigValue(overrides);
 	const redact = (text: string, additional: string[] = []): string => {
-		return redactSecrets(
-			text,
-			[
-				value.auth?.github.clientSecret,
-				value.auth?.session.signingKey,
-				value.tls?.dns.credentials.apiToken,
-				...additional,
-			].filter((entry): entry is string => Boolean(entry)),
-		);
+		return redactSecrets(text, [value.dns.digitalOcean.apiToken, ...additional]);
 	};
 	const sanitize = (entry: unknown, secrets: string[] = [], key = ""): JsonValue => {
 		if (/secret|password|token|signingkey|command|credentials/i.test(key)) return "[redacted]";
@@ -97,10 +65,9 @@ export const testConfig = (
 	};
 	const source: IPaasConfig = {
 		createLogRedactor: () => new LogRedactor(),
-		getClusterId: () => value.metadata.clusterId,
+		getClusterId: () => metadata?.clusterId ?? "local",
 		getIngressConfig: () => value.ingress,
-		getAuthConfig: () => value.auth,
-		getTlsConfig: () => value.tls,
+		getDnsConfig: () => value.dns,
 		getRevision: () => "fixture",
 		getGitConfig: () => value.git,
 		getGitEnvironment: () => environment,

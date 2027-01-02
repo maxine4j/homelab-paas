@@ -30,7 +30,7 @@ export const readFileBytes = (path: string): Promise<Buffer> => fs.readFile(path
 export const mkdir = async (path: string, options?: { recursive?: boolean; mode?: number }): Promise<void> => {
 	await fs.mkdir(path, options);
 };
-export const { stat, lstat, realpath, rename, rm, mkdtemp, readdir, chmod, symlink } = fs;
+export const { stat, lstat, realpath, rename, link, rm, mkdtemp, readdir, chmod, symlink } = fs;
 
 /** Replaces a file atomically using an exclusively created, restricted sibling. Parent must exist. */
 export const atomicWriteFile: FileWriter = async (path, data, options) => {
