@@ -1,6 +1,4 @@
 import type {
-	IngressNetwork,
-	UiManagementCutover,
 	UiTailscaleStatus,
 	UiConfigUpdate,
 	UiEditableConfig,
@@ -14,7 +12,6 @@ import type {
 
 const updatePath = "/api/ui/cluster/update";
 const gatewayPath = "/api/ui/cluster/tailscale";
-const cutoverPath = "/api/ui/cluster/management-cutover";
 
 export async function readGatewayStatus(signal: AbortSignal): Promise<UiTailscaleStatus> {
 	const response = await fetch(gatewayPath, {
@@ -26,56 +23,6 @@ export async function readGatewayStatus(signal: AbortSignal): Promise<UiTailscal
 	if (!response.ok)
 		throw new Error("Gateway status is unavailable. Check management access and sign in again if needed.");
 	return response.json();
-}
-
-async function postGatewayJson(path: string, body: object, request: typeof fetch = fetch): Promise<Response> {
-	return request(path, {
-		method: "POST",
-		cache: "no-store",
-		redirect: "error",
-		credentials: "same-origin",
-		headers: { "content-type": "application/json", "x-paas-config": "1" },
-		body: JSON.stringify(body),
-		signal: AbortSignal.timeout(15_000),
-	});
-}
-
-export async function submitGatewayAction(
-	action: "enable" | "enroll" | "re-enroll",
-	revision: string,
-	authKey?: string,
-): Promise<void> {
-	const response = await postGatewayJson(`${gatewayPath}/${action}`, { revision, authKey });
-	if (response.status !== 202) throw new Error("Gateway request declined. Refresh status before trying again.");
-}
-
-export async function prepareManagementCutover(
-	revision: string,
-	network: IngressNetwork,
-): Promise<UiManagementCutover> {
-	const response = await postGatewayJson(`${cutoverPath}/prepare`, { revision, network });
-	if (!response.ok) throw new Error("Cutover is unavailable. Refresh gateway status and check the target listener.");
-	return response.json();
-}
-
-export async function probeManagementCutover(attempt: UiManagementCutover): Promise<void> {
-	const response = await fetch(attempt.probeUrl, {
-		method: "POST",
-		cache: "no-store",
-		redirect: "error",
-		credentials: "include",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify({ attemptId: attempt.attemptId }),
-		signal: AbortSignal.timeout(8_000),
-	});
-	if (response.status !== 204) throw new Error("Probe rejected");
-}
-
-export async function applyManagementCutover(attemptId: string, request: typeof fetch = fetch): Promise<boolean> {
-	const { status } = await postGatewayJson(`${cutoverPath}/apply`, { attemptId }, request);
-	if (status === 202) return true;
-	if ([400, 401, 403, 409, 413, 415].includes(status)) return false;
-	throw new Error("Management cutover outcome is unknown.");
 }
 
 export const readPaasUpdateHistory = async (signal: AbortSignal): Promise<UiPaasUpdateHistory | undefined> => {

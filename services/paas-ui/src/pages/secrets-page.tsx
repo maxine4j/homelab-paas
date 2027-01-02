@@ -44,7 +44,6 @@ export const SecretsPage = ({
 	service?: UiService;
 	actions?: ReactNode;
 }) => {
-	const preview = import.meta.env.MODE === "mock";
 	const [snapshot, setSnapshot] = useState<UiSecrets>();
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
@@ -64,7 +63,7 @@ export const SecretsPage = ({
 		return () => controller.current?.abort();
 	}, [serviceId]);
 	const save = async (name: string, value: string): Promise<void> => {
-		if (!snapshot || preview || pending.current) throw new Error("Unable to set secret. Try again.");
+		if (!snapshot || pending.current) throw new Error("Unable to set secret. Try again.");
 		const abort = new AbortController();
 		controller.current?.abort();
 		controller.current = abort;
@@ -83,7 +82,7 @@ export const SecretsPage = ({
 			<section className='card secrets-editor'>
 				{error && <p role='alert'>{error}</p>}
 				{snapshot ? (
-					<SecretsForm snapshot={snapshot} disabled={busy || preview} onSet={save} />
+					<SecretsForm snapshot={snapshot} disabled={busy} onSet={save} />
 				) : (
 					!error && <p role='status'>Loading secrets…</p>
 				)}

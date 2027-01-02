@@ -38,9 +38,9 @@ test("Cluster Versions loads independently of the configuration snapshot", () =>
 	);
 	expect(html).toContain('href="#/cluster/versions" aria-current="page"');
 	expect(html).toContain("Release track");
-	expect(html).toContain('<option value="stable" selected="">Stable</option>');
-	expect(html).toContain('<option value="latest">Latest</option>');
-	expect(html).toContain("Checking for releases");
+	expect(html).toContain('<option value="stable">Stable</option>');
+	expect(html).toContain('<option value="latest" selected="">Latest</option>');
+	expect(html).toContain("Checking main builds");
 	expect(html).not.toContain("Config unavailable");
 });
 

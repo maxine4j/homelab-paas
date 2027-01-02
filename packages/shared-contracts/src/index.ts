@@ -41,13 +41,9 @@ export type {
 	ResourceHostPort,
 } from "./service-descriptor.ts";
 export type {
-	UiTailscaleRecoveryRequest,
 	UiTailscaleStatus,
 	UiIngressHost,
 	UiIngressDnsStatus,
-	UiManagementCutover,
-	UiAuthSettings,
-	UiPasskeyEligibility,
 	UiSecrets,
 	UiSecretsUpdate,
 	JsonValue,
