@@ -160,7 +160,7 @@ main() (
             --label "homelab-paas.cluster=$cluster" --label homelab-paas.role=control-plane \
             --volume "$config_dir:/etc/paas:z" --volume "$state_dir:/var/lib/paas:z" \
             --volume "$runtime_dir:/run/paas:z" --volume /var/run/docker.sock:/var/run/docker.sock \
-            --health-cmd 'node -e "fetch(\"http://127.0.0.1:8080/health\").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"' \
+            --health-cmd 'wget -q -Y off -O /dev/null http://127.0.0.1:8080/health' \
             --health-interval 5s --health-timeout 3s --health-retries 10 "$image") || fail 'Could not create the control-plane container.'
         running=false
     fi

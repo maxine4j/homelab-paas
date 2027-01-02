@@ -178,7 +178,7 @@ export class ContainerEnvironment {
 			"-e",
 			`PAAS_TEST_ENVOY_IMAGE=${envoy}`,
 			"--health-cmd",
-			`node -e "fetch('http://127.0.0.1:8080/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"`,
+			"wget -q -Y off -O /dev/null http://127.0.0.1:8080/health",
 			"--health-interval",
 			"1s",
 			"--health-timeout",

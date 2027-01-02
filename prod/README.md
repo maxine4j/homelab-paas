@@ -18,6 +18,8 @@ If your tailnet requires approval, approve the device in the Tailscale admin con
 
 Rerun the same command after an interruption or to issue a replacement code while onboarding is incomplete. The installer resumes from the saved configuration and pinned image. A gateway awaiting approval retains its enrollment. Completed onboarding uses the existing administrator passkey.
 
+For new containers, the installer configures Docker to check the control plane's loopback `/health` endpoint with the image's BusyBox `wget` every five seconds, with a three-second timeout and ten retries. Resuming installation reuses the existing container, and upgrades retain its configured health check.
+
 ## Manage the appliance
 
 Register service sources and manage secrets in the dashboard. See [platform configuration](../docs/configuration.md) and the [filesystem layout](../docs/architecture.md#configuration-and-filesystem-layout). Preserve `/etc/paas`, `/var/lib/paas` and all application mounts across outages and upgrades.
