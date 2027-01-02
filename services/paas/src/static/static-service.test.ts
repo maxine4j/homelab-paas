@@ -4,12 +4,12 @@ import { testConfig } from "../util/test/config.ts";
 import { StaticService } from "./static-service.ts";
 
 test.each([
-	["internet", 80],
-	["tailscale", 443],
-] as const)("serves only published %s static hostnames and the selected primary alias", async (network, port) => {
+	["internet", "public"],
+	["tailscale", "internal"],
+] as const)("serves only published %s static hostnames and the selected primary alias", async (network, zone) => {
 	const read = vi.fn(async () => new Uint8Array([1, 2]));
 	const service = new StaticService(
-		testConfig({ ingress: { baseDomain: "example.com", httpPort: 80 } }),
+		testConfig({ ingress: { baseDomain: "example.com" } }),
 		{
 			getAll: async () => ({
 				"site.demo": {
@@ -20,25 +20,33 @@ test.each([
 					primary: true,
 					static: true,
 				},
-				"web.demo": { address: "10.0.0.1", port: 80, network: "internet" as const, auth: false },
+				"web.demo": { address: "10.0.0.1", port: 80, network, auth: false, primary: false },
 			}),
 		},
 		{ read },
 		network,
 	);
+	const canonical = `site--demo.${zone}.example.com`;
+	const alias = `demo.${zone}.example.com`;
 	const binding = `site.demo;v2-${network}-anonymous-static`;
-	for (const host of ["site.demo.example.com", "demo.example.com", `site.demo.example.com:${port}`])
+	for (const host of [canonical, alias, `${canonical}:443`])
 		expect(await service.resolve(host, "/", binding)).toMatchObject({ kind: "file", path: "index.html" });
-	expect(await service.resolve("demo.example.com:8443", "/", binding)).toEqual({ kind: "missing" });
+	expect(await service.resolve(`${alias}:8443`, "/", binding)).toEqual({ kind: "missing" });
 	for (const stale of ["", "site.demo;v2-internet-session-static", "web.demo;v2-internet-anonymous-web"])
-		expect(await service.resolve("demo.example.com", "/", stale)).toEqual({ kind: "missing" });
+		expect(await service.resolve(alias, "/", stale)).toEqual({ kind: "missing" });
 	expect(read).toHaveBeenLastCalledWith("demo", "site", "index.html");
-	for (const host of ["example.com", "web.demo.example.com", "other.demo.example.com", "demo.example.com.attacker"])
+	for (const host of [
+		"example.com",
+		`web--demo.${zone}.example.com`,
+		`other--demo.${zone}.example.com`,
+		`${alias}.attacker`,
+		"site.demo.example.com",
+	])
 		expect(await service.resolve(host, "/api/ui/cluster", binding)).toEqual({ kind: "missing" });
 	for (const path of ["/../index.html", "/a/../../file", "/a\\b", "/a\0b", "//index.html"])
-		expect(await service.resolve("site.demo.example.com", path, binding)).toEqual({ kind: "missing" });
+		expect(await service.resolve(canonical, path, binding)).toEqual({ kind: "missing" });
 	read.mockClear();
-	expect(await service.resolve("site.demo.example.com", "/docs/", binding)).toMatchObject({
+	expect(await service.resolve(canonical, "/docs/", binding)).toMatchObject({
 		kind: "file",
 		path: "docs/index.html",
 	});

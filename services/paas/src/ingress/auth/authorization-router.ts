@@ -5,6 +5,7 @@ import type { IEndpointsStore } from "../../reconciler/networking/endpoints-stor
 import { routeBindingHeader } from "../../reconciler/networking/route-binding.ts";
 import { logger } from "../../util/logger.ts";
 import type { AuthorizationLogFields } from "../../util/types.ts";
+import { INGRESS_HTTPS_PORT } from "../ingress-hostnames.ts";
 import { authorizeWorkload, type IAuthService } from "./auth-service.ts";
 import { readSessionCookie, stripPlatformCookies } from "./session-cookie.ts";
 
@@ -52,9 +53,11 @@ export const createAuthorizationRouter = (deps: AuthorizationRouterDependencies)
 				fields.authReason = "login-required";
 				const origin = deps.authOrigin();
 				const path = ctx.originalUrl.slice(prefix.length);
+				const portSuffix = `:${INGRESS_HTTPS_PORT}`;
+				const hostname = host.endsWith(portSuffix) ? host.slice(0, -portSuffix.length) : host;
 				const destination =
 					path.startsWith("/") && !path.startsWith("//") && !path.includes("\\")
-						? deps.validReturn(`https://${host}${path}`)
+						? deps.validReturn(`https://${hostname}${path}`)
 						: undefined;
 				if (!origin || !destination) {
 					fields.authReason = "invalid-path";

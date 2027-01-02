@@ -22,7 +22,7 @@ const bootstrap = (directory: string): Promise<void> =>
 			async () => {},
 			{ attempts: 1, intervalMs: 0 },
 		),
-		testConfig({ ingress: { baseDomain: "example.test", httpPort: 80 } }),
+		testConfig({ ingress: { baseDomain: "example.test" } }),
 	).bootstrap();
 
 test("first startup creates restricted state storage and empty Envoy discovery files", async () => {

@@ -12,20 +12,24 @@ import { WebSocket, WebSocketServer } from "ws";
 import { EnvoyClient } from "../../src/envoy/envoy-client.ts";
 import { EnvoyService } from "../../src/envoy/envoy-service.ts";
 import { NodeEnvoyTransport } from "../../src/envoy/envoy-transport.ts";
-import { createAuthorizationRouter } from "../../src/ingress/auth/auth-router.ts";
-import { AuthService, authorizeWorkload } from "../../src/ingress/auth/auth-service.ts";
-import { JwtClient } from "../../src/ingress/auth/jwt-client.ts";
+import { AuthService } from "../../src/ingress/auth/auth-service.ts";
+import { createAuthorizationRouter } from "../../src/ingress/auth/authorization-router.ts";
+import { authHostname } from "../../src/ingress/ingress-hostnames.ts";
 import { InternetIngressProxy } from "../../src/ingress/internet-ingress-proxy.ts";
+import { validIngressReturn } from "../../src/ingress/platform-ingress.ts";
 import { EndpointsStore } from "../../src/reconciler/networking/endpoints-store.ts";
 import { NetworkingService } from "../../src/reconciler/networking/networking-service.ts";
+import { workloadHostId } from "../../src/reconciler/networking/route-binding.ts";
 import { createStaticRouter } from "../../src/static/static-router.ts";
 import { StaticService } from "../../src/static/static-service.ts";
 import { StaticStore } from "../../src/static/static-store.ts";
 import { InternalStorage } from "../../src/store/internal-storage.ts";
+import { dataDirectory, runtimeDirectory } from "../../src/store/platform-paths.ts";
 import { ServiceStorage } from "../../src/store/service-storage.ts";
 import * as files from "../../src/util/file.ts";
 import { sleep } from "../../src/util/sleep.ts";
 import { testConfig } from "../../src/util/test/config.ts";
+import { administrator } from "../util/administrator.ts";
 import { ingressPorts } from "../util/ports.ts";
 import { createTls, seedTls } from "../util/tls.ts";
 
@@ -33,10 +37,12 @@ const envoyBinary = process.env["PAAS_TEST_ENVOY_BINARY"];
 
 test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover across failures and restart", async () => {
 	const root = await files.mkdtemp(join(tmpdir(), "paas-route-auth-"));
-	const directory = join(root, "_paas/envoy");
+	const directory = join(root, "platform/envoy");
+	const runtime = join(root, "run");
+	const baseDomain = "example.test";
 	const [httpPort, httpsPort] = await ingressPorts();
 	const config = testConfig({
-		ingress: { baseDomain: "example.test", httpPort, httpsPort },
+		ingress: { baseDomain },
 		services: {
 			demo: { remote: "local", descriptorPath: "demo.yaml" },
 			other: { remote: "local", descriptorPath: "other.yaml" },
@@ -76,24 +82,31 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 		headers.push(`x-backend: ${req.socket.localPort === privatePort ? "private" : "public"}`);
 		if (req.headers["x-paas-route-binding"]) headers.push("x-leaked-binding: yes");
 	});
-	await new InternalStorage(root, files).initialize();
-	const tls = await createTls(join(root, "tls"), "example.test", ["demo", "other"]);
-	await seedTls(directory, tls);
+	await new InternalStorage(files, root, runtime, join(root, "etc")).initialize();
+	const tls = await createTls(join(root, "fixture-tls"), baseDomain);
+	await seedTls(join(root, "platform/tls/ingress"), tls);
 	const bootstrap = join(directory, "envoy.yaml");
-	const relocate = (content: string) => content.replaceAll("/var/homelab-paas", root);
-	const internetProxy = new InternetIngressProxy(join(root, "_paas/static-ingress"));
+	const relocate = (content: string) =>
+		content
+			.replaceAll(dataDirectory, root)
+			.replaceAll(runtimeDirectory, runtime)
+			.replace(
+				/port_value: (80|443)\b/g,
+				(_match, port: string) => `port_value: ${port === "80" ? httpPort : httpsPort}`,
+			);
+	const internetProxy = new InternetIngressProxy(join(runtime, "static-ingress"));
 	await files.writeFile(bootstrap, relocate((await files.readFile(bootstrap))!));
 	const transport = new NodeEnvoyTransport(
 		{
 			directory,
-			adminSocketPath: join(root, "_paas/envoy-admin/admin.sock"),
+			adminSocketPath: join(runtime, "envoy-admin/admin.sock"),
 			timeoutMs: 1000,
 			maxResponseBytes: 1024 * 1024,
 		},
 		sleep,
 	);
 	const endpoints = () => {
-		const store = new ServiceStorage(root, files);
+		const store = new ServiceStorage(join(root, "services"), files);
 		return new EndpointsStore(store, () => store.listServices());
 	};
 	let hold: { reached: () => void; resume: Promise<boolean> } | undefined;
@@ -131,45 +144,32 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 		},
 	);
 	const exited = once(envoy, "exit");
-	const startAuth = async (network: "internet" | "tailscale" = "internet") => {
-		const auth = new AuthService(
-			{
-				getLoginUrl: () => {
-					throw new Error("Unexpected OAuth call");
-				},
-				fetchAccessToken: async () => {
-					throw new Error("Unexpected OAuth call");
-				},
-				fetchUserDetails: async () => {
-					throw new Error("Unexpected OAuth call");
-				},
-			},
-			new JwtClient(config, Date.now),
-			config,
-			() => "nonce",
-			endpoints(),
-		);
+	const { auth: authStore } = await administrator(join(root, "platform"));
+	const sessions = new AuthService(authStore);
+	const startAuth = async (listenerNetwork: "internet" | "tailscale" = "internet") => {
 		const server = new Koa()
 			.use(
-				createAuthorizationRouter(
-					config,
-					(id, token, binding) =>
-						authorizeWorkload(endpoints(), network, id, binding, () => auth.verifyAuthCookie(token)),
-					network,
-					auth,
-				).routes(),
+				createAuthorizationRouter({
+					network: listenerNetwork,
+					endpoints: endpoints(),
+					sessions,
+					workloadId: (host) => workloadHostId(host, baseDomain, listenerNetwork),
+					authOrigin: () => `https://${authHostname(baseDomain, listenerNetwork)}`,
+					validReturn: (value) =>
+						validIngressReturn(value, config, listenerNetwork, network.getLoginRoutes()),
+				}).routes(),
 			)
-			.listen(join(root, "_paas/static-ingress", network === "internet" ? "auth.sock" : "tail-auth.sock"));
+			.listen(join(runtime, "static-ingress", listenerNetwork === "internet" ? "auth.sock" : "tail-auth.sock"));
 		await once(server, "listening");
 		return server;
 	};
 	let auth = await startAuth();
 	const tailAuth = await startAuth("tailscale");
-	const bundles = new StaticStore(root, files);
+	const bundles = new StaticStore(join(root, "services"), files);
 	await bundles.publish({ serviceId: "demo", resourceId: "site", path: "dist", revision: "fixture" }, [
 		{ path: "index.html", content: Buffer.from("tailnet static bundle") },
 	]);
-	const tailStaticPath = join(root, "_paas/static-ingress/tail-static.sock");
+	const tailStaticPath = join(runtime, "static-ingress/tail-static.sock");
 	const tailStatic = new Koa()
 		.use(createStaticRouter(new StaticService(config, endpoints(), bundles, "tailscale")))
 		.listen(tailStaticPath);
@@ -195,7 +195,7 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 					ca: tls.ca,
 					agent: reuse ? client : false,
 					path,
-					headers: { host: tailnet ? host : `${host}:${httpsPort}`, ...headers },
+					headers: { host, ...headers },
 				},
 				(response) => {
 					req.setTimeout(0);
@@ -205,7 +205,7 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 			req.setTimeout(3000, () => req.destroy(new Error("Ingress response timed out")));
 			req.once("error", reject).end();
 		});
-	const check = (upgrade: boolean, forged = "", host = "demo.example.test") =>
+	const check = (upgrade: boolean, forged = "", host = "demo.public.example.test") =>
 		new Promise<{
 			status: number | undefined;
 			backend: string | string[] | undefined;
@@ -218,7 +218,7 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 					servername: host,
 					ca: tls.ca,
 					headers: {
-						host: `${host}:${httpsPort}`,
+						host,
 						"x-paas-route-binding": forged,
 						...(upgrade
 							? {
@@ -243,12 +243,19 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 			req.setTimeout(3000, () => req.destroy(new Error("Ingress request timed out")));
 			req.on("error", reject).end();
 		});
-	const privateEndpoint = { address: "127.0.0.1", port: privatePort, network: "internet" as const, auth: true };
+	const privateEndpoint = {
+		address: "127.0.0.1",
+		port: privatePort,
+		network: "internet" as const,
+		auth: true,
+		primary: false,
+	};
 	const publicEndpoint = {
 		address: "127.0.0.1",
 		port: portOf(publicUpstream),
 		network: "internet" as const,
 		auth: false,
+		primary: false,
 	};
 	const close = (server: typeof upstream) => {
 		server.closeAllConnections();
@@ -278,7 +285,11 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 						backend: undefined,
 					});
 					expect(
-						await check(upgrade, "private.demo;v2-internet-session-web", "public.demo.example.test"),
+						await check(
+							upgrade,
+							"private.demo;v2-internet-session-web",
+							"public--demo.public.example.test",
+						),
 					).toEqual({
 						status: upgrade ? 101 : 200,
 						backend: "public",
@@ -326,9 +337,9 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 			return (await probe("/_paas/tailscale-ready")) === 204;
 		});
 		expect(network.isGatewayReady()).toBe(true);
-		const credentials = await open("public.demo.example.test", "/", false, {
+		const credentials = await open("public--demo.public.example.test", "/", false, {
 			authorization: "Bearer application-token",
-			cookie: "app=keep; __Secure-paas_session=ignored; __Host-paas_oauth=ignored; __Host-paas_passkey=ignored",
+			cookie: "app=keep; __Secure-paas_public=ignored; __Host-paas_management=ignored; __Host-paas_passkey=ignored",
 			"x-webauth-user": "spoofed",
 		});
 		expect(credentials.headers).toMatchObject({
@@ -340,32 +351,33 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 		credentials.resume();
 		await once(credentials, "end");
 
-		const stream = await open("public.demo.example.test", "/stream", false, {}, false);
+		const stream = await open("public--demo.public.example.test", "/stream", false, {}, false);
 		expect(stream.statusCode).toBe(200);
 		const streamClosed = new Promise<void>((resolve) => stream.once("close", resolve));
 		const websocketOptions = {
-			servername: "public.demo.example.test",
+			servername: "public--demo.public.example.test",
 			ca: tls.ca,
-			headers: { host: `public.demo.example.test:${httpsPort}` },
+			headers: { host: "public--demo.public.example.test" },
 		};
 		const ws = new WebSocket(`wss://127.0.0.1:${httpsPort}/hold`, websocketOptions);
 		await once(ws, "open");
 		const wsClosed = once(ws, "close");
-		const token = new JwtClient(config, Date.now).issue({ userId: "Alice" }, "session");
+		const token = authStore.authenticateCredential("credential", 0, 1, "public")!.token;
+		const internal = authStore.authenticateCredential("credential", 1, 2, "internal")!.token;
 		const aliasWebsocketOptions = {
 			...websocketOptions,
-			servername: "demo.example.test",
-			headers: { host: `demo.example.test:${httpsPort}`, cookie: `__Secure-paas_session=${token}` },
+			servername: "demo.public.example.test",
+			headers: { host: "demo.public.example.test", cookie: `__Secure-paas_public=${token}` },
 		};
 		const aliasWs = new WebSocket(`wss://127.0.0.1:${httpsPort}/hold`, aliasWebsocketOptions);
 		await once(aliasWs, "open");
 		const aliasClosed = once(aliasWs, "close");
-		const other = await open("web.other.example.test", "/stream", false, {}, false);
+		const other = await open("web--other.public.example.test", "/stream", false, {}, false);
 		expect(other.statusCode).toBe(200);
 		const otherWebsocketOptions = {
 			...websocketOptions,
-			servername: "web.other.example.test",
-			headers: { host: `web.other.example.test:${httpsPort}` },
+			servername: "web--other.public.example.test",
+			headers: { host: "web--other.public.example.test" },
 		};
 		const otherWs = new WebSocket(`wss://127.0.0.1:${httpsPort}/hold`, otherWebsocketOptions);
 		await once(otherWs, "open");
@@ -377,12 +389,12 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 		const failed = expect(cutover).rejects.toThrow("Ingress cutover is pending");
 		try {
 			await reached.promise;
-			for (const host of ["public.demo.example.test", "demo.example.test"]) {
+			for (const host of ["public--demo.public.example.test", "demo.public.example.test"]) {
 				const stale = await open(host, "/", false, {
 					"x-paas-route-binding": "public.demo;v2-tailscale-anonymous-web",
 				});
 				expect(stale.statusCode).toBe(403);
-				if (host === "public.demo.example.test") expect(stale.socket).toBe(keptSocket);
+				if (host === "public--demo.public.example.test") expect(stale.socket).toBe(keptSocket);
 				stale.resume();
 			}
 			await Promise.all([streamClosed, wsClosed, aliasClosed]);
@@ -407,52 +419,56 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 		expect(otherWs.readyState).toBe(WebSocket.OPEN);
 		other.destroy();
 		otherWs.terminate();
-		for (const host of ["demo.example.test", "public.demo.example.test"]) {
+		for (const host of ["demo.public.example.test", "public--demo.public.example.test"]) {
 			const internet = await open(host, "/");
-			const tailnet = await open(host, "/", true);
+			const tailnet = await open(host.replace(".public.", ".internal."), "/", true);
 			expect([internet.statusCode, tailnet.statusCode]).toEqual([404, 200]);
 			internet.resume();
 			tailnet.resume();
 			expect((await check(true, "", host)).status).toBe(404);
 			expect(await checkRedirect("127.0.0.1", httpPort, host)).toEqual({ status: 404, location: undefined });
-			expect(await checkRedirect(gateway, 18080, `${host}:80`)).toEqual({
+			expect(await checkRedirect(gateway, 18080, `${host.replace(".public.", ".internal.")}:80`)).toEqual({
 				status: 301,
-				location: `https://${host}/path?q=1`,
+				location: `https://${host.replace(".public.", ".internal.")}/path?q=1`,
 			});
 		}
-		expect(await checkRedirect("127.0.0.1", httpPort, "private.demo.example.test")).toEqual({
+		expect(await checkRedirect("127.0.0.1", httpPort, "private--demo.public.example.test")).toEqual({
 			status: 301,
-			location: `https://private.demo.example.test:${httpsPort}/path?q=1`,
+			location: `https://private--demo.public.example.test/path?q=1`,
 		});
-		expect((await check(false, "", "private.demo.example.test")).status).toBe(302);
-		const verified = await open("private.demo.example.test", "/", false, {
-			cookie: `__Secure-paas_session=${token}; app=keep`,
+		expect((await check(false, "", "private--demo.public.example.test")).status).toBe(302);
+		const verified = await open("private--demo.public.example.test", "/", false, {
+			cookie: `__Secure-paas_public=${token}; app=keep`,
 			"x-webauth-user": "spoofed",
 		});
 		expect(verified.statusCode).toBe(200);
-		expect(verified.headers).toMatchObject({ "x-app-cookie": "app=keep", "x-app-user": "Alice" });
+		expect(verified.headers).toMatchObject({ "x-app-cookie": "app=keep", "x-app-user": "alice" });
 		verified.resume();
 
 		await network.routeTo("public.demo", { ...publicEndpoint, network: "tailscale", primary: true, auth: true });
 		client.destroy();
-		const tailLogin = await open("demo.example.test", "/", true);
+		const tailLogin = await open("demo.internal.example.test", "/", true, {
+			cookie: `__Secure-paas_internal=${token}`,
+		});
 		expect(tailLogin.statusCode).toBe(302);
 		expect(new URL(tailLogin.headers.location!).searchParams.get("redirect_uri")).toBe(
-			"https://demo.example.test/",
+			"https://demo.internal.example.test/",
 		);
 		tailLogin.resume();
-		const tailVerified = await open("demo.example.test", "/", true, { cookie: `__Secure-paas_session=${token}` });
+		const tailVerified = await open("demo.internal.example.test", "/", true, {
+			cookie: `__Secure-paas_internal=${internal}`,
+		});
 		expect(tailVerified.statusCode).toBe(200);
-		expect(tailVerified.headers["x-app-user"]).toBe("Alice");
+		expect(tailVerified.headers["x-app-user"]).toBe("alice");
 		tailVerified.resume();
 
 		await network.routeTo("site.demo", { ...publicEndpoint, network: "tailscale", static: true });
-		const staticResponse = await open("site.demo.example.test", "/", true);
+		const staticResponse = await open("site--demo.internal.example.test", "/", true);
 		expect(staticResponse.statusCode).toBe(200);
 		const content: Buffer[] = [];
 		for await (const chunk of staticResponse) content.push(Buffer.from(chunk));
 		expect(Buffer.concat(content).toString()).toBe("tailnet static bundle");
-		const wrongStatic = await open("site.demo.example.test", "/");
+		const wrongStatic = await open("site--demo.internal.example.test", "/");
 		expect(wrongStatic.statusCode).toBe(404);
 		wrongStatic.resume();
 		const wrongBinding = await new Promise<number | undefined>((resolve, reject) => {
@@ -461,7 +477,7 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 					socketPath: tailStaticPath,
 					path: "/",
 					headers: {
-						host: "site.demo.example.test",
+						host: "site--demo.internal.example.test",
 						"x-paas-route-binding": "site.demo;v2-internet-anonymous-static",
 					},
 				},
@@ -477,43 +493,19 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 
 		await network.prepareIngress("demo", ["site"], false);
 		await network.routeTo("public.demo", { ...publicEndpoint, primary: true });
-		for (const host of ["demo.example.test", "public.demo.example.test"]) {
-			const cachedTailnet = await open(host, "/", true);
+		for (const host of ["demo.public.example.test", "public--demo.public.example.test"]) {
+			const cachedTailnet = await open(host.replace(".public.", ".internal."), "/", true);
 			const currentInternet = await open(host, "/");
 			expect([403, 404]).toContain(cachedTailnet.statusCode);
 			expect(currentInternet.statusCode).toBe(200);
 			cachedTailnet.resume();
 			currentInternet.resume();
 		}
-
-		const secureIngress = config.getIngressConfig();
-		config.getIngressConfig = () => ({ ...secureIngress, httpsPort: undefined });
-		await network.routeTo("local.demo", { ...publicEndpoint, primary: false });
-		const local = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
-			httpRequest(
-				{
-					hostname: "127.0.0.1",
-					port: httpPort,
-					agent: false,
-					headers: {
-						host: `local.demo.example.test:${httpPort}`,
-						cookie: "app=keep; __Secure-paas_session=ignored",
-						"x-webauth-user": "spoofed",
-					},
-				},
-				resolve,
-			)
-				.on("error", reject)
-				.end();
-		});
-		expect(local.statusCode).toBe(200);
-		expect(local.headers["x-app-user"]).toBe("");
-		expect(local.headers["x-app-cookie"]).toBe("app=keep");
-		local.resume();
 	} finally {
 		client.destroy();
 		envoy.kill();
 		await exited;
+		authStore.close();
 		await internetProxy.stop();
 		await Promise.all([close(auth), close(tailAuth), close(tailStatic), close(upstream), close(publicUpstream)]);
 		sockets.close();

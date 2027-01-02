@@ -3,9 +3,7 @@ import { join } from "node:path";
 
 import { expect, test } from "vitest";
 
-import { AuthService } from "../../src/ingress/auth/auth-service.ts";
-import { JwtClient } from "../../src/ingress/auth/jwt-client.ts";
-import { GitHubOauth2Provider } from "../../src/ingress/auth/oauth-provider/github.ts";
+import { authorizeWorkload } from "../../src/ingress/auth/auth-service.ts";
 import { routeBinding } from "../../src/reconciler/networking/route-binding.ts";
 import * as files from "../../src/util/file.ts";
 import { testConfig } from "../../src/util/test/config.ts";
@@ -14,9 +12,9 @@ import { MockEnvoy } from "../mocks/envoy.ts";
 import { artifactDirectory, TestGit } from "../util/git.ts";
 import { inProcessPaas } from "../util/in-process-paas.ts";
 
-test.each(["http", "https"])(
-	"tailnet selection withdraws the primary across Envoy failure and restart over %s",
-	async (protocol) => {
+test.each(["web", "static"])(
+	"tailnet selection withdraws the %s primary across Envoy failure and restart",
+	async (type) => {
 		const directory = await artifactDirectory("tailnet-withdrawal");
 		const git = new TestGit(directory);
 		await git.init();
@@ -29,12 +27,9 @@ test.each(["http", "https"])(
 		const envoy = new MockEnvoy(state, []);
 		await docker.server.listen(dockerSocket);
 		await envoy.server.listen(envoySocket);
-		const secure = protocol === "https";
+		const staticRoute = type === "static";
 		const config = testConfig({
 			metadata: { clusterId: "tailnet-withdrawal" },
-			...(secure
-				? {}
-				: { auth: undefined, tls: undefined, ingress: { baseDomain: "example.test", httpPort: 80 } }),
 			services: { demo: { remote: git.remote, descriptorPath: "demo.yaml" } },
 		});
 		const commit = (network: "internet" | "tailscale") =>
@@ -46,14 +41,14 @@ test.each(["http", "https"])(
 						app: {
 							type: "web",
 							image: "app:local",
-							ingress: { port: 8080, network: secure ? "internet" : network, auth: false },
-							primary: !secure,
+							ingress: { port: 8080, network: staticRoute ? "internet" : network, auth: false },
+							primary: !staticRoute,
 						},
 						site: {
 							type: "static",
 							path: "bundle",
-							ingress: { network: secure ? network : "internet", auth: secure },
-							primary: secure,
+							ingress: { network: staticRoute ? network : "internet", auth: staticRoute },
+							primary: staticRoute,
 						},
 					},
 				}),
@@ -70,22 +65,17 @@ test.each(["http", "https"])(
 				async () => {},
 			);
 		const containers = () => [...docker.containers.values()].map((container) => container.Id);
-		const hostname = secure ? "site.demo" : "app.demo";
-		const retained = secure ? "app.demo" : "site.demo";
+		const hostname = staticRoute ? "site.demo" : "app.demo";
+		const retained = staticRoute ? "app.demo" : "site.demo";
 		try {
 			await commit("internet");
 			const paas = await start();
 			await paas.reconciler.reconcile();
 			const routes = await paas.endpoints.getAll();
 			const binding = routeBinding(hostname, routes[hostname]!);
-			const auth = new AuthService(
-				new GitHubOauth2Provider(config, fetch),
-				new JwtClient(config, () => now),
-				config,
-				() => "nonce",
-				paas.endpoints,
-			);
-			if (secure) expect(await auth.authorize("demo", undefined, binding)).toBe("login");
+			const authorize = (id: string, binding: string) =>
+				authorizeWorkload(paas.endpoints, "internet", id, binding, () => undefined);
+			expect(await authorize("demo", binding)).toBe(staticRoute ? "login" : "allowed");
 			const ids = containers();
 
 			// A previous failure has a live backoff. Discovery must still persist the withdrawal immediately.
@@ -93,7 +83,7 @@ test.each(["http", "https"])(
 			await paas.refresh.refreshOne("demo");
 			const checkpoint = await paas.checkpoints.read("demo");
 			expect(checkpoint?.retryAt).toBeGreaterThan(now);
-			const routeFile = `${state}/rds-${secure ? "https" : "services"}.yaml`;
+			const routeFile = `${state}/rds-https.yaml`;
 			const oldRoutes = await files.readFile(routeFile);
 			envoy.reject = true;
 			const revision = await commit("tailscale");
@@ -101,13 +91,10 @@ test.each(["http", "https"])(
 			expect(await paas.checkpoints.read("demo")).toMatchObject({ desiredRevision: revision, phase: "failed" });
 			expect(await paas.endpoints.getAll()).toEqual({ [retained]: routes[retained] });
 			expect(await files.readFile(routeFile)).toBe(oldRoutes);
-			if (secure) {
-				expect(await auth.authorize("demo", undefined, binding)).toBe("missing");
-				expect(await auth.authorize(hostname, undefined, binding)).toBe("missing");
-				expect(await auth.authorize(retained, undefined, routeBinding(retained, routes[retained]!))).toBe(
-					"allowed",
-				);
-			}
+			expect(await authorize("demo", binding)).toBe("missing");
+			expect(await authorize(hostname, binding)).toBe("missing");
+			expect(await authorize(retained, routeBinding(retained, routes[retained]!))).toBe("allowed");
+
 			expect(containers()).toEqual(ids);
 
 			envoy.reject = false;
@@ -115,15 +102,15 @@ test.each(["http", "https"])(
 			paas.scheduler.invalidate("demo");
 			await paas.scheduler.settle();
 			const withdrawn = await files.readFile(routeFile);
-			expect(withdrawn).not.toContain(`${hostname}.example.test`);
-			expect(withdrawn).toContain(`${retained}.example.test`);
+			expect(withdrawn).not.toContain(`${hostname.replace(".", "--")}.public.example.test`);
+			expect(withdrawn).toContain(`${retained.replace(".", "--")}.public.example.test`);
 			await paas.stop();
 
 			const restarted = await start();
 			await restarted.audit.run();
 			expect(await restarted.endpoints.getAll()).toEqual({
 				[retained]: routes[retained],
-				...(secure ? { [hostname]: { ...routes[hostname], network: "tailscale" } } : {}),
+				[hostname]: { ...routes[hostname], network: "tailscale" },
 			});
 			expect(await files.readFile(routeFile)).toBe(withdrawn);
 			await restarted.management.run();
@@ -182,7 +169,15 @@ test.each(["web", "static", "mixed", "mixed-reversed"])(
 						primary: mixed && primary === "app",
 					},
 				],
-				["site", { type: "static", path: "bundle", primary: mixed && primary === "site" }],
+				[
+					"site",
+					{
+						type: "static",
+						path: "bundle",
+						primary: mixed && primary === "site",
+						ingress: { network: "internet" },
+					},
+				],
 			].filter(([id]) => mixed || id === (mode === "web" ? "app" : "site"));
 			return JSON.stringify({
 				version: 1,
@@ -219,11 +214,11 @@ test.each(["web", "static", "mixed", "mixed-reversed"])(
 				expect(await paas.checkpoints.read("demo")).toMatchObject({ phase: "ready" });
 				await paas.management.run();
 				const snapshot = await paas.cache.getService("demo");
-				expect(snapshot.primaryUrl).toBe("https://demo.example.test");
+				expect(snapshot.primaryUrl).toBe("https://demo.public.example.test");
 				for (const resource of snapshot.resources) {
-					expect(resource.url).toBe(`https://${resource.resourceId}.demo.example.test`);
+					expect(resource.url).toBe(`https://${resource.resourceId}--demo.public.example.test`);
 					expect(resource.primaryUrl).toBe(
-						resource.resourceId === primary ? "https://demo.example.test" : undefined,
+						resource.resourceId === primary ? "https://demo.public.example.test" : undefined,
 					);
 				}
 				expect(await paas.endpoints.getAll()).toEqual({

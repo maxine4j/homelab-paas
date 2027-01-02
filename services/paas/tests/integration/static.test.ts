@@ -32,9 +32,7 @@ test("committed static bundles reconcile through real Git, disk, xDS and HTTP wi
 	const config = testConfig(
 		{
 			services: { demo: { remote: git.remote, descriptorPath: "demo.yaml" } },
-			auth: undefined,
-			tls: undefined,
-			ingress: { baseDomain: "example.test", httpPort: 80 },
+			metadata: { clusterId: "static-integration" },
 		},
 		process.env,
 	);
@@ -47,8 +45,10 @@ test("committed static bundles reconcile through real Git, disk, xDS and HTTP wi
 		async () => {},
 	);
 	const store = new StaticStore(`${directory}/state`, files);
-	const api = await startTestApi(new Koa().use(createStaticRouter(new StaticService(config, paas.endpoints, store))));
-	const get = (path: string, host = "site.demo.example.test"): Promise<{ status: number; body: string }> =>
+	const api = await startTestApi(
+		new Koa().use(createStaticRouter(new StaticService(config, paas.endpoints, store, "internet"))),
+	);
+	const get = (path: string, host = "site--demo.public.example.test"): Promise<{ status: number; body: string }> =>
 		new Promise((resolve, reject) => {
 			request(
 				`${api.origin}${path}`,
@@ -69,7 +69,7 @@ test("committed static bundles reconcile through real Git, disk, xDS and HTTP wi
 		await paas.reconciler.reconcile();
 		expect(await paas.checkpoints.read("demo")).toMatchObject({ phase: "ready", activeRevision: first });
 		expect(await get("/")).toEqual({ status: 200, body: "first" });
-		expect(await get("/", "demo.example.test")).toEqual({ status: 200, body: "first" });
+		expect(await get("/", "demo.public.example.test")).toEqual({ status: 200, body: "first" });
 		expect((await get("/api/ui/cluster")).status).toBe(404);
 		expect((await get("/", "example.test")).status).toBe(404);
 		expect((await get("/%2e%2e/demo.yaml")).status).toBe(404);

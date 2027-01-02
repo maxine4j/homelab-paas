@@ -4,7 +4,7 @@ import { InMemoryKeyValueStore } from "../../store/in-memory-store.ts";
 import { ReconciliationStore } from "../reconciliation-store.ts";
 import { EndpointsStore } from "./endpoints-store.ts";
 
-const endpoint = { address: "10.0.0.2", port: 80, network: "internet" as const, auth: false };
+const endpoint = { address: "10.0.0.2", port: 80, network: "internet" as const, auth: false, primary: false };
 test("paused routes are hidden from every reader across restart, and service withdrawal removes all routes", async () => {
 	const values = new InMemoryKeyValueStore<unknown>();
 	const state = new ReconciliationStore(values);
@@ -18,7 +18,7 @@ test("paused routes are hidden from every reader across restart, and service wit
 	await store.set("demo", undefined);
 	await state.write("demo", { phase: "ready", paused: false });
 	expect(await store.getAll()).toEqual({ "web.other": endpoint });
-	expect(await values.get("demo.routes")).toEqual({});
+	expect(await values.get("demo.routes")).toEqual({ routes: {} });
 });
 test("writes only the affected service and restores a complete snapshot including removed services", async () => {
 	const values = new InMemoryKeyValueStore<unknown>();
@@ -26,8 +26,8 @@ test("writes only the affected service and restores a complete snapshot includin
 	const store = new EndpointsStore(values, services);
 	await store.set("web.demo", endpoint);
 	await store.set("web.gone", endpoint);
-	expect(await values.get("demo.routes")).toEqual({ "web.demo": endpoint });
-	expect(await values.get("gone.routes")).toEqual({ "web.gone": endpoint });
+	expect(await values.get("demo.routes")).toEqual({ routes: { "web.demo": endpoint } });
+	expect(await values.get("gone.routes")).toEqual({ routes: { "web.gone": endpoint } });
 	expect(await values.get("routes")).toBeUndefined();
 	expect(await new EndpointsStore(values, services).getAll()).toEqual({ "web.demo": endpoint, "web.gone": endpoint });
 	await store.set("web.demo", undefined);
@@ -36,9 +36,9 @@ test("writes only the affected service and restores a complete snapshot includin
 test("rejects routes belonging to another service and unreadable files instead of publishing partial state", async () => {
 	const values = new InMemoryKeyValueStore<unknown>();
 	const store = new EndpointsStore(values, async () => ["demo", "other"]);
-	await values.set("demo.routes", { "web.other": endpoint });
+	await values.set("demo.routes", { routes: { "web.other": endpoint } });
 	await expect(store.getAll()).rejects.toThrow("Cannot read reconciliation data");
-	await values.set("demo.routes", {});
+	await values.set("demo.routes", { routes: {} });
 	await values.set("other.routes", null);
 	await expect(store.getAll()).rejects.toThrow("Cannot read reconciliation data");
 	const failure = new Error("unreadable route file");
@@ -46,7 +46,7 @@ test("rejects routes belonging to another service and unreadable files instead o
 		{
 			get: async (key) => {
 				if (key === "other.routes") throw failure;
-				return { "web.demo": endpoint };
+				return { routes: { "web.demo": endpoint } };
 			},
 			set: async () => {},
 			update: async () => {},
@@ -63,9 +63,10 @@ test.each([
 	{ ...endpoint, network: "local" },
 	{ ...endpoint, auth: undefined },
 	{ ...endpoint, auth: "false" },
+	{ ...endpoint, primary: undefined },
 ])("rejects a snapshot with invalid or obsolete policy %j", async (invalid) => {
 	const values = new InMemoryKeyValueStore<unknown>();
-	await values.set("demo.routes", { "web.demo": invalid });
+	await values.set("demo.routes", { routes: { "web.demo": invalid } });
 	await expect(new EndpointsStore(values, async () => ["demo"]).getAll()).rejects.toThrow("Cannot read");
 });
 
