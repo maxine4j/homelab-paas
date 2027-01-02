@@ -1,63 +1,59 @@
+import type { IngressNetwork } from "@homelab-paas/shared-contracts";
+import { maxPasskeyDestinationLength } from "@homelab-paas/shared-contracts";
+
 import type { IPaasConfig } from "../config/paas-config.ts";
 import type { Endpoint } from "../reconciler/networking/types.ts";
-import { authHostname, resourceHostnames } from "./ingress-hostnames.ts";
+import { authHostname, managementHostname, resourceHostnames } from "./ingress-hostnames.ts";
 import type { PlatformAuthority, PlatformIngress } from "./types.ts";
 
-const ingressAuthority = (host: string, port: number, defaultPort: number): string =>
-	port === defaultPort ? host : `${host}:${port}`;
+const authority = (host: string, network: IngressNetwork): PlatformAuthority => ({
+	network,
+	authority: host,
+	origin: `https://${host}`,
+});
 
-export const selectPlatformIngress = (config: IPaasConfig, routes: Record<string, Endpoint>): PlatformIngress => {
-	const { baseDomain, management, httpsPort, httpPort } = config.getIngressConfig();
-	const authenticated = Boolean(httpsPort && config.getTlsConfig() && config.getAuthConfig());
-	const select = (host: string, network: PlatformAuthority["network"]): PlatformAuthority => {
-		const port = network === "tailscale" ? 443 : (httpsPort ?? httpPort);
-		const authority = ingressAuthority(host, port, httpsPort ? 443 : 80);
-		return { network, authority, origin: `${httpsPort ? "https" : "http"}://${authority}` };
-	};
+export const selectPlatformIngress = (
+	config: IPaasConfig,
+	routes: Readonly<Record<string, Endpoint>>,
+): PlatformIngress => {
+	const { baseDomain } = config.getIngressConfig();
 	const services = config.getServices();
-	const publicLogin =
-		management.network === "internet"
-		|| Object.entries(routes).some(
-			([id, route]) =>
-				route.network === "internet" && route.auth && Object.hasOwn(services, id.split(".").at(-1)!),
+	const publicLogin = Object.entries(routes).some(([id, route]) => {
+		const serviceId = id.split(".").at(1);
+		return (
+			route.network === "internet" && route.auth && serviceId !== undefined && Object.hasOwn(services, serviceId)
 		);
+	});
 	return {
-		management: select(baseDomain, management.network),
-		auth: authenticated ? select(authHostname(baseDomain), publicLogin ? "internet" : "tailscale") : undefined,
-		probe: authenticated
-			? management.network === "internet"
-				? select(`paas-tailnet-probe.${baseDomain}`, "tailscale")
-				: select(`paas-internet-probe.${baseDomain}`, "internet")
-			: undefined,
+		management: authority(managementHostname(baseDomain), "tailscale"),
+		internalAuth: authority(authHostname(baseDomain, "tailscale"), "tailscale"),
+		publicAuth: publicLogin ? authority(authHostname(baseDomain, "internet"), "internet") : undefined,
 	};
 };
 
 export const validIngressReturn = (
 	value: unknown,
 	config: IPaasConfig,
-	policy: PlatformIngress,
+	network: IngressNetwork,
 	routes: Readonly<Record<string, Endpoint>>,
 ): string | undefined => {
-	if (typeof value !== "string") return undefined;
-	try {
-		const url = new URL(value);
-		if (url.protocol !== "https:" || url.username || url.password || url.host === policy.auth?.authority)
-			return undefined;
-		if (url.host === policy.management?.authority) return url.href;
-		const { baseDomain, httpsPort } = config.getIngressConfig();
-		if (!httpsPort) return undefined;
-		const services = config.getServices();
-		return Object.entries(routes).some(
-			([id, endpoint]) =>
-				Object.hasOwn(services, id.split(".").at(-1)!)
-				&& resourceHostnames(id, endpoint, baseDomain).some(
-					(host) =>
-						url.host === ingressAuthority(host, endpoint.network === "tailscale" ? 443 : httpsPort, 443),
-				),
-		)
-			? url.href
-			: undefined;
-	} catch {
+	if (typeof value !== "string" || value.length > maxPasskeyDestinationLength || /[\\\s\p{Cc}]/u.test(value))
 		return undefined;
-	}
+	const url = URL.parse(value);
+	const requestedOrigin = /^https:\/\/([^/?#]+)/.exec(value)?.[0];
+	if (!url || url.origin !== requestedOrigin || url.protocol !== "https:" || url.username || url.password)
+		return undefined;
+	const { baseDomain } = config.getIngressConfig();
+	const services = config.getServices();
+	const matches = Object.entries(routes).some(([id, endpoint]) => {
+		const serviceId = id.split(".").at(1);
+		return (
+			endpoint.network === network
+			&& endpoint.auth
+			&& serviceId !== undefined
+			&& Object.hasOwn(services, serviceId)
+			&& resourceHostnames(id, endpoint, baseDomain).includes(url.host)
+		);
+	});
+	return matches ? url.href : undefined;
 };

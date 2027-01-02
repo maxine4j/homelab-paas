@@ -77,7 +77,7 @@ import { PlatformHttp } from "./ingress/platform-http.ts";
 import { selectPlatformIngress, validIngressReturn } from "./ingress/platform-ingress.ts";
 import { AcmeAccountStore } from "./ingress/tls/acme-account-store.ts";
 import { AcmeClient } from "./ingress/tls/acme-client.ts";
-import { TlsCertProvisionService } from "./ingress/tls/cert-provision-service.ts";
+import { ingressCertificateDomains, TlsCertProvisionService } from "./ingress/tls/cert-provision-service.ts";
 import { TlsCertRenewalTask } from "./ingress/tls/cert-renewal-task.ts";
 import { FileCertificateStore } from "./ingress/tls/certificate-store.ts";
 import { DigitalOceanDnsAcmeChallengeProvider } from "./ingress/tls/dns-challenge/digitalocean-dns-challenge-provider.ts";
@@ -320,12 +320,15 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		() => networking.getConfirmedDnsRoutes(),
 		() => endpoints.getAll(),
 		async (serviceId) => (await store.read(serviceId))?.paused === true,
-		() => config.getTailscaleClaim() !== undefined,
 		() => tailscale.getStatus(),
 		new PublicIngressClient(fetch),
 	);
 	const ingressDns = new IngressDnsReconciler(
-		new DigitalOceanIngressDnsClient(() => config.getTlsConfig()?.dns.credentials.apiToken, fetch, Date.now),
+		new DigitalOceanIngressDnsClient(
+			() => config.getDnsConfig().digitalOcean.apiToken,
+			options.dnsRequest ?? fetch,
+			Date.now,
+		),
 		new IngressDnsStore(platformDirectory, readFile, secureWrite),
 		() => ingressDnsSnapshot.read(),
 		() => config.getReconciliationConfig(),
@@ -522,7 +525,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		const provisioner = new TlsCertProvisionService(
 			config,
 			new AcmeClient(
-				new DigitalOceanDnsAcmeChallengeProvider(config, fetch),
+				new DigitalOceanDnsAcmeChallengeProvider(config, options.dnsRequest ?? fetch),
 				new AcmeAccountStore(
 					new FileSystemKeyValueStore<string>(tlsDirectory, readFile, secureWrite, remove, {
 						extension: "pem",
@@ -813,7 +816,8 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			});
 		} catch (cause) {
 			const current = await certificates.read();
-			if (!current || current.expiresAt <= Date.now())
+			const names = ingressCertificateDomains(config.getIngressConfig().baseDomain);
+			if (!current || current.expiresAt <= Date.now() || !names.every((name) => current.domains.includes(name)))
 				throw new Error("No usable ingress certificate; check ACME and DigitalOcean configuration", { cause });
 		}
 	}

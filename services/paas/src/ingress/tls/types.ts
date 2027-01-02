@@ -4,5 +4,4 @@ export interface Certificate {
 }
 export interface CertificateRequest {
 	domains: string[];
-	email: string;
 }
