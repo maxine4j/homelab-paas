@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { createConnection, createServer, type Socket } from "node:net";
 
 /** Carries browser TLS through the fixture's real userspace tailnet peer. */
-export const startTailnetBrowserRelay = async (host: string, socksPort: number, nodeAddress: string) => {
+export const startTailnetBrowserRelay = async (host: string, socksPort: number, nodeAddress: string, port = 0) => {
 	let available = false;
 	const sockets = new Set<Socket>();
 	const relay = createServer((browser) => {
@@ -43,7 +43,7 @@ export const startTailnetBrowserRelay = async (host: string, socksPort: number, 
 			browser.pipe(peer).pipe(browser);
 		})().catch(close);
 	});
-	relay.listen(0, host);
+	relay.listen(port, host);
 	await once(relay, "listening");
 	const address = relay.address();
 	if (typeof address !== "object" || !address) throw new Error("Cannot observe browser relay port");

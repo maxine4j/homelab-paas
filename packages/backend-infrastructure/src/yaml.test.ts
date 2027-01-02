@@ -25,10 +25,10 @@ test.each(["image: old:v1", 'image: "old:v1"', "image: 'old:v1'"])(
 	"replaces a scalar in place while preserving the surrounding YAML (%s)",
 	(pin) => {
 		const source = `# comment\r\nservice: { ${pin}, other: &existing image:v2 }\r\nunrelated: *existing\r\n`;
-		const edit = editableYamlString(source, "compose.yaml", ["service", "image"]);
+		const edit = editableYamlString(source, "config.yaml", ["service", "image"]);
 		expect(edit.value).toBe("old:v1");
 		expect(edit.replace("new:v2")).toBe(source.replace("old:v1", "new:v2"));
-		expect(parseYaml(edit.replace("true"), "compose.yaml")).toMatchObject({ service: { image: "true" } });
+		expect(parseYaml(edit.replace("true"), "config.yaml")).toMatchObject({ service: { image: "true" } });
 	},
 );
 
@@ -39,5 +39,5 @@ test.each([
 	"image: [old:v1]",
 	"image: old:v1\nimage: duplicate",
 ])("rejects a noneditable scalar (%s)", (source) => {
-	expect(() => editableYamlString(source, "compose.yaml", ["image"])).toThrow(YamlError);
+	expect(() => editableYamlString(source, "config.yaml", ["image"])).toThrow(YamlError);
 });

@@ -9,7 +9,7 @@ import { deriveClusterId } from "../../src/config/paas-config.ts";
 import type { PlatformConfig } from "../../src/config/types.ts";
 import { AuthStore } from "../../src/ingress/auth/auth-store.ts";
 import { ingressTlsDirectory } from "../../src/store/platform-paths.ts";
-import { mkdir, readFile, rm, writeFile } from "../../src/util/file.ts";
+import { atomicWriteFile, mkdir, mkdtemp, readFile, rm, writeFile } from "../../src/util/file.ts";
 import { parseYaml, stringifyYaml } from "../../src/util/yaml.ts";
 import { artifactDirectory, TestGit } from "./git.ts";
 import { ImageRetention } from "./image-retention.ts";
@@ -57,6 +57,8 @@ export class ContainerEnvironment {
 	private readonly gateway = "homelab-paas/test-gateway:ci";
 	private readonly tailnet = new TestTailnet(this.cluster, (args) => this.docker(args), this.gateway);
 
+	constructor(private readonly developmentRelayPort?: number) {}
+
 	get managementCookie() {
 		return `__Host-paas_management=${this.managementToken}`;
 	}
@@ -77,17 +79,18 @@ export class ContainerEnvironment {
 			|| process.env["DOCKER_CONTEXT"]
 		)
 			throw new Error("Use pnpm test:containers for the disposable Engine and dedicated ingress ports.");
-		this.directory = await artifactDirectory(this.cluster);
+		const development = this.developmentRelayPort !== undefined;
+		this.directory = development ? await mkdtemp("/workspace/development-") : await artifactDirectory(this.cluster);
 		this.git = new TestGit(this.directory);
 		await this.git.init();
 		const images = new ImageRetention(this.cluster, (args) => this.docker(args));
-		this.browserImage = (await images.resolve([this.browserImage]))[0]!;
+		if (!development) this.browserImage = (await images.resolve([this.browserImage]))[0]!;
 		const [envoy] = await images.resolve(["envoyproxy/envoy:v1.37.0"]);
-		await images.retain([this.paasImage, this.image, this.browserImage, envoy!]);
+		await images.retain([this.paasImage, this.image, envoy!, ...(development ? [] : [this.browserImage])]);
 		this.config = parseYaml((await readFile(join(fixtures, "config.yaml")))!, "test config") as typeof this.config;
 		this.config.ingress.baseDomain = this.domain;
 		if (mode === "update") this.config.releaseTrack = "stable";
-		for (const service of ["public", "private", "second"]) {
+		for (const service of development ? [] : ["public", "private", "second"]) {
 			this.config.services[service] = {
 				remote: this.git.remote,
 				branch: "main",
@@ -139,7 +142,7 @@ export class ContainerEnvironment {
 		await writeFile(`${this.directory}/run/enrollment.key`, key, { mode: 0o600 });
 		const update = mode === "update" ? await this.prepareUpdate(candidate) : undefined;
 		const tests = "/app/services/paas/tests";
-		await this.docker([
+		const controllerArguments = [
 			"run",
 			"-d",
 			"--init",
@@ -181,15 +184,16 @@ export class ContainerEnvironment {
 			"3s",
 			"--health-retries",
 			"30",
-			...(update
-				? [update.previousImageId]
-				: [
-						"-v",
-						`${resolve(import.meta.dirname, "../bootstrap.mjs")}:${tests}/bootstrap.mjs:ro`,
-						this.paasImage,
-						"node",
-						"tests/bootstrap.mjs",
-					]),
+		];
+		if (!update) {
+			controllerArguments.push(
+				"-v",
+				`${resolve(import.meta.dirname, "../bootstrap.mjs")}:${tests}/bootstrap.mjs:ro`,
+			);
+		}
+		await this.docker([
+			...controllerArguments,
+			...(update ? [update.previousImageId] : [this.paasImage, "node", "tests/bootstrap.mjs"]),
 		]);
 		if (mode === "approval") {
 			await waitFor("detected pending device approval", async () => {
@@ -204,11 +208,29 @@ export class ContainerEnvironment {
 			});
 			await rm(pending);
 		}
-		this.relay = await this.tailnet.connect(bridgeGateway, socks);
+		this.relay = await this.tailnet.connect(bridgeGateway, socks, this.developmentRelayPort);
 		await waitFor(
 			"management through Tailscale",
 			async () => (await this.request(this.url("", "/auth/status"))).ok,
 		);
+		if (development) {
+			await atomicWriteFile(
+				"/workspace/development.json",
+				JSON.stringify({
+					directory: this.directory,
+					cluster: this.cluster,
+					controller: this.controller,
+					envoy: this.envoy,
+					domain: this.domain,
+					url: this.url(""),
+					caPath: this.caPath,
+					bridgeGateway,
+					socks,
+					controllerArguments,
+				}),
+			);
+			return;
+		}
 		await this.prepareAuth(mode === "setup");
 		await this.waitReady("public", "v1");
 		for (const service of ["private", "second"])

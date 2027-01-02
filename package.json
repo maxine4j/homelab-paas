@@ -8,15 +8,15 @@
 		"typecheck": "pnpm --filter './packages/*' build && pnpm -r typecheck",
 		"test": "pnpm --filter './packages/*' build && pnpm -r test",
 		"test:integration": "pnpm --filter './packages/*' build && pnpm --filter @homelab-paas/paas test:integration",
-		"test:e2e": "pnpm --filter @homelab-paas/paas test:e2e",
+		"test:e2e": "pnpm test:containers e2e",
 		"test:containers": "pnpm --filter @homelab-paas/backend-infrastructure build && node services/paas/tests/containers.mjs",
 		"lint": "pnpm --filter @homelab-paas/backend-infrastructure build && oxlint --deny-warnings .",
 		"format": "oxfmt .",
 		"format:check": "oxfmt --check .",
 		"check": "pnpm format:check && pnpm lint && pnpm typecheck",
-		"dev": "pnpm --filter './packages/*' build && pnpm --parallel --filter @homelab-paas/paas --filter @homelab-paas/ui dev",
 		"image": "docker build -f services/paas/Dockerfile -t homelab-paas/paas:dev .",
-		"dev:deploy": "docker compose -f local/docker-compose.yaml up --build -d"
+		"dev:deploy": "pnpm test:containers development",
+		"dev:down": "pnpm test:containers development-down"
 	},
 	"devDependencies": {
 		"@types/node": "24.19.2",

@@ -111,7 +111,7 @@ export const ServiceSourceDialog = ({
 								Private key path (optional)
 								<input
 									value={draft.privateKeyPath ?? ""}
-									placeholder='/etc/homelab-paas/keys/repo'
+									placeholder='/etc/paas/keys/repo'
 									onChange={(event) => setDraft({ ...draft, privateKeyPath: event.target.value })}
 								/>
 								<small>

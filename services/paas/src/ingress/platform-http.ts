@@ -57,7 +57,7 @@ export class PlatformHttp {
 				isPlatformAuthRequest(ctx.path, ctx.method)
 				|| (management
 					&& ((ctx.method === "POST" && setupPaths.some((path) => path === ctx.path))
-						|| !/^\/(?:auth|oauth|health|_paas)(?:\/|$)/.test(ctx.path)));
+						|| !/^\/(?:auth|health|_paas)(?:\/|$)/.test(ctx.path)));
 			if (!allowed) {
 				ctx.status = 404;
 				return;

@@ -22,7 +22,7 @@ test("recreates the control plane with operator overrides and lets Docker merge 
 	};
 	const previous: DockerControlPlaneContainer = {
 		id: "old",
-		name: "bootstrap-paas-1",
+		name: "paas-control-plane",
 		imageId,
 		imageReference: "registry/paas:old",
 		running: true,
@@ -36,9 +36,7 @@ test("recreates the control plane with operator overrides and lets Docker merge 
 				...config.labels,
 				...controlPlaneLabels,
 				"homelab-paas.revision": "stale",
-				"com.docker.compose.service": "paas",
-				"com.docker.compose.image": imageId,
-				"com.docker.compose.config-hash": "old",
+				"org.example.environment": "test",
 			},
 			healthcheck: { ...config.healthcheck, timeout: 50 },
 		},
@@ -62,7 +60,7 @@ test("recreates the control plane with operator overrides and lets Docker merge 
 				overrides: {
 					user: "1000",
 					env: { EXTRA: "configured", NODE_ENV: "production", REMOVED: undefined },
-					labels: { ...controlPlaneLabels, "com.docker.compose.service": "paas" },
+					labels: { ...controlPlaneLabels, "org.example.environment": "test" },
 					healthcheck: { test: ["CMD", "old"], timeout: 50 },
 				},
 			},
