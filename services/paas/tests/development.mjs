@@ -89,7 +89,7 @@ const replace = async (state, image) => {
 		await runController(replacement);
 		await managementReady(state);
 	} catch (error) {
-		await saveLogs(state);
+		await saveLogs(state).catch(() => {});
 		await docker(["rm", "-f", state.controller]).catch(() => {});
 		await runController(previous);
 		await managementReady(state);
