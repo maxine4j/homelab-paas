@@ -135,7 +135,7 @@ export class UpdateRunner implements IUpdateRunner {
 				createRequested: false,
 			};
 			failure = "stop-failed";
-			await this.docker.stopContainer(current.id, this.stopTimeout(current));
+			await this.docker.stopContainer(current.id, 5);
 			failure = "rename-failed";
 			await this.docker.renameContainer(current.id, replacement.retiredName);
 			failure = "create-failed";
@@ -151,7 +151,7 @@ export class UpdateRunner implements IUpdateRunner {
 			const healthFailure = await this.health.wait(replacement.candidateId, selected.id);
 			if (healthFailure) {
 				failure = healthFailure;
-				throw new Error("Replacement did not pass Docker health");
+				throw new Error("Replacement did not become healthy and reachable over management HTTPS");
 			}
 			failure = "bootstrap-write-failed";
 			await this.bootstrap.writePin(snapshot.bytes, attempt.image);
@@ -265,7 +265,7 @@ export class UpdateRunner implements IUpdateRunner {
 		}
 		if (!id) return;
 		try {
-			await this.docker.stopContainer(id, this.stopTimeout(replacement.prior));
+			await this.docker.stopContainer(id, 5);
 			await this.docker.removeContainer(id);
 		} catch (err) {
 			if (!(err instanceof DockerClientError && err.kind === "not-found")) throw err;
@@ -291,11 +291,6 @@ export class UpdateRunner implements IUpdateRunner {
 			container.config.labels?.["homelab-paas.cluster"] === clusterId
 			&& container.config.labels["homelab-paas.role"] === role
 		);
-	}
-
-	private stopTimeout(container: DockerControlPlaneContainer): number {
-		const timeout = container.config.stopTimeout ?? 10;
-		return timeout >= 0 ? timeout : 10;
 	}
 
 	private async record(

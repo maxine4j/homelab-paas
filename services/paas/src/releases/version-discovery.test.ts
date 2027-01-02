@@ -5,7 +5,7 @@ import { VersionDiscovery } from "./version-discovery.ts";
 
 const digest = `sha256:${"1".repeat(64)}`;
 const repository = "example/paas";
-const fixture = (manifest: (tag: string) => Response, installed = "v1.1.0") => {
+const fixture = (manifest: (tag: string) => Response, installed = "v1.1.0", revision = "unknown") => {
 	const request = vi.fn<typeof fetch>(async (input, options) => {
 		const url = new URL(String(input));
 		if (url.pathname.endsWith("/tags")) {
@@ -24,7 +24,7 @@ const fixture = (manifest: (tag: string) => Response, installed = "v1.1.0") => {
 		return Response.json({ tag_name: "v2.10.0", name: "Release title", draft: false, prerelease: false });
 	});
 	return {
-		discovery: new VersionDiscovery(new GithubReleaseSource(repository, request), installed, "unknown"),
+		discovery: new VersionDiscovery(new GithubReleaseSource(repository, request), installed, revision),
 		request,
 	};
 };
@@ -36,7 +36,7 @@ describe("VersionDiscovery", () => {
 				? new Response(null, { status: 404 })
 				: new Response(null, { headers: { "docker-content-digest": digest } }),
 		);
-		const result = await discovery.discover();
+		const result = await discovery.discover("stable");
 		expect(result).toMatchObject({
 			status: "update-available",
 			unpublishedVersion: "v3.0.0",
@@ -48,20 +48,20 @@ describe("VersionDiscovery", () => {
 		});
 		expect(JSON.stringify(result)).not.toContain("private-token");
 		const initialCalls = request.mock.calls.length;
-		await discovery.discover();
+		await discovery.discover("stable");
 		expect(request).toHaveBeenCalledTimes(initialCalls * 2);
 	});
 
 	it("distinguishes unpublished images from inaccessible registry responses", async () => {
 		const unpublished = fixture(() => new Response(null, { status: 404 }));
-		expect(await unpublished.discovery.discover()).toMatchObject({
+		expect(await unpublished.discovery.discover("stable")).toMatchObject({
 			status: "image-unpublished",
 			unpublishedVersion: "v3.0.0",
 		});
 		const unavailable = fixture(
 			() => new Response(null, { status: 403, headers: { "x-secret": "secret-header" } }),
 		);
-		const result = await unavailable.discovery.discover();
+		const result = await unavailable.discovery.discover("stable");
 		expect(result).toMatchObject({ status: "discovery-failed", reason: "registry-access" });
 		expect(result).not.toHaveProperty("candidate");
 		expect(JSON.stringify(result)).not.toContain("secret-header");
@@ -72,17 +72,23 @@ describe("VersionDiscovery", () => {
 			() => new Response(null, { headers: { "docker-content-digest": digest } }),
 			"v4.0.0",
 		);
-		expect(await discovery.discover()).toMatchObject({ status: "up-to-date", installed: { version: "v4.0.0" } });
+		expect(await discovery.discover("stable")).toMatchObject({
+			status: "up-to-date",
+			installed: { version: "v4.0.0" },
+		});
 	});
 
 	it("rejects a publication response without a valid image digest", async () => {
 		const { discovery } = fixture(() => new Response(null, { headers: { "docker-content-digest": "invalid" } }));
-		expect(await discovery.discover()).toMatchObject({ status: "discovery-failed", reason: "registry-digest" });
+		expect(await discovery.discover("stable")).toMatchObject({
+			status: "discovery-failed",
+			reason: "registry-digest",
+		});
 	});
 
 	it("reports a registry outage without returning a candidate", async () => {
 		const { discovery } = fixture(() => new Response(null, { status: 503 }));
-		expect(await discovery.discover()).toEqual({
+		expect(await discovery.discover("stable")).toEqual({
 			installed: { version: "v1.1.0" },
 			status: "discovery-failed",
 			reason: "registry-unavailable",
@@ -92,12 +98,25 @@ describe("VersionDiscovery", () => {
 
 	it("retains a published candidate when build version and release details are unavailable", async () => {
 		const { discovery } = fixture(() => new Response(null, { headers: { "docker-content-digest": digest } }), "");
-		const result = await discovery.discover();
+		const result = await discovery.discover("stable");
 		expect(result).toMatchObject({
 			status: "comparison-unavailable",
 			candidate: { version: "v3.0.0", image: `ghcr.io/${repository}@${digest}` },
 		});
 		expect(result).not.toHaveProperty("candidate.release.title");
+	});
+
+	it("offers the selected Stable track from an installed unversioned main commit", async () => {
+		const { discovery } = fixture(
+			() => new Response(null, { headers: { "docker-content-digest": digest } }),
+			"",
+			"b".repeat(40),
+		);
+		expect(await discovery.discover("stable")).toMatchObject({
+			status: "update-available",
+			installed: { revision: "b".repeat(40) },
+			candidate: { version: "v3.0.0" },
+		});
 	});
 });
 
@@ -131,7 +150,7 @@ describe("Latest version discovery", () => {
 
 	it.each([false, true])("offers the newest published commit (tip unpublished: %s)", async (unpublished) => {
 		const { discovery, paths } = latestFixture(installed, unpublished);
-		expect(await discovery.discover("latest")).toMatchObject({
+		expect(await discovery.discover()).toMatchObject({
 			status: "update-available",
 			candidate: { version: unpublished ? previous : newest, image: `ghcr.io/${repository}@${digest}` },
 			unpublishedVersion: unpublished ? newest : undefined,

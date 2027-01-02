@@ -7,7 +7,7 @@ import * as files from "../util/file.ts";
 import { BootstrapStore } from "./bootstrap-store.ts";
 
 const image = `ghcr.io/example/paas@sha256:${"a".repeat(64)}`;
-const previous = "ghcr.io/example/paas:v1.2.3";
+const previous = `ghcr.io/example/paas@sha256:${"b".repeat(64)}`;
 const source = Buffer.from(`${previous}\n`);
 let directory: string;
 let path: string;
@@ -71,7 +71,7 @@ it("rejects a missing bootstrap", async () => {
 	await expect(store.snapshot()).rejects.toThrow(/bootstrap/);
 });
 
-it.each(["", "${PAAS_IMAGE}", "foo:v1\nfoo:v2\n", "foo:v1 # comment", "foo:v1\n\n", "foo:v1\r\n"])(
+it.each(["", "${PAAS_IMAGE}", "ghcr.io/example/paas:v1.2.3", `${previous}\n\n`, `${previous}\r\n`])(
 	"rejects unsupported bootstrap %s",
 	async (invalid) => {
 		await files.atomicWriteFile(path, invalid);

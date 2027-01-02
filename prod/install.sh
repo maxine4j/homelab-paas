@@ -155,7 +155,7 @@ main() (
         [[ "$image_id" == "$pinned_id" && "$owner" == "$cluster" && "$role" == control-plane ]] \
             || fail "The existing $name container does not match this installation."
     else
-        container=$(engine create --name "$name" --init --restart unless-stopped \
+        container=$(engine create --name "$name" --init --restart unless-stopped --stop-timeout 5 \
             --security-opt label=type:spc_t --security-opt label=level:s0 \
             --label "homelab-paas.cluster=$cluster" --label homelab-paas.role=control-plane \
             --volume "$config_dir:/etc/paas:z" --volume "$state_dir:/var/lib/paas:z" \

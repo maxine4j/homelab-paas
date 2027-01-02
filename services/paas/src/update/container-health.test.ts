@@ -31,6 +31,7 @@ it.each([
 		async (delay) => {
 			now += delay;
 		},
+		async () => true,
 	);
 	await expect(health.wait("candidate", "image")).resolves.toBe(result);
 });
@@ -46,6 +47,9 @@ it("bounds the last inspection and ends at the deadline while Docker is starting
 		() => now,
 		async (delay) => {
 			now += delay;
+		},
+		async () => {
+			throw new Error("Management is checked only after Docker health");
 		},
 	);
 	await expect(health.wait("candidate", "image")).resolves.toBe("health-timeout");
@@ -68,7 +72,61 @@ it("ends at the deadline when the transport's bounded inspection times out", asy
 		async (delay) => {
 			now += delay;
 		},
+		async () => false,
 	);
 	await expect(health.wait("candidate", "image")).resolves.toBe("health-timeout");
 	expect(now).toBe(started + 60_000);
+});
+
+it("allows time for management HTTPS within the replacement deadline after Docker health", async () => {
+	let now = started + 57_000;
+	const management = vi
+		.fn(async (_id: string, _timeoutMs: number) => false)
+		.mockResolvedValueOnce(false)
+		.mockResolvedValueOnce(true);
+	const health = new ContainerHealth(
+		{ inspectControlPlane: async () => observation("2026-01-01T00:00:55Z") },
+		() => now,
+		async (delay) => {
+			now += delay;
+		},
+		management,
+	);
+	await expect(health.wait("candidate", "image")).resolves.toBeUndefined();
+	expect(management.mock.calls).toEqual([
+		["candidate", 3000],
+		["candidate", 2000],
+	]);
+});
+
+it("rejects management HTTPS that answers only after the deadline", async () => {
+	let now = started + 59_500;
+	const health = new ContainerHealth(
+		{ inspectControlPlane: async () => observation("2026-01-01T00:00:55Z") },
+		() => now,
+		async (delay) => {
+			now += delay;
+		},
+		async (_id, timeoutMs) => {
+			expect(timeoutMs).toBe(500);
+			now += timeoutMs;
+			return true;
+		},
+	);
+	await expect(health.wait("candidate", "image")).resolves.toBe("health-timeout");
+});
+
+it("confirms the HTTPS response still belongs to the same container start", async () => {
+	const healthy = observation("2026-01-01T00:00:55Z");
+	const inspect = vi
+		.fn(async () => healthy)
+		.mockResolvedValueOnce(healthy)
+		.mockResolvedValueOnce({ ...healthy, startedAt: "2026-01-01T00:00:55Z" });
+	const health = new ContainerHealth(
+		{ inspectControlPlane: inspect },
+		() => started + 56_000,
+		async () => {},
+		async () => true,
+	);
+	await expect(health.wait("candidate", "image")).resolves.toBe("health-failed");
 });

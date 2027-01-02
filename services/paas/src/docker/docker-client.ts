@@ -103,7 +103,10 @@ export interface IDockerPruneClient {
 
 /** Docker Engine adapter; naming, ownership and deployment policy belong to callers. */
 export class DockerClient implements IDockerClient, IDockerPruneClient {
-	constructor(private readonly transport: IDockerTransport) {}
+	constructor(
+		private readonly transport: IDockerTransport,
+		private readonly elapsedNow: () => number = () => performance.now(),
+	) {}
 
 	async listNetworks(): Promise<DockerNetwork[]> {
 		const response = await this.request("GET", "/networks", undefined, [200]);
@@ -160,7 +163,19 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 		return decode(identity, response.body).Id;
 	}
 
-	async exec(id: string, command: string[], stdin?: string): Promise<{ exitCode: number; output: string }> {
+	async exec(
+		id: string,
+		command: string[],
+		stdin?: string,
+		timeoutMs?: number,
+	): Promise<{ exitCode: number; output: string }> {
+		const started = this.elapsedNow();
+		const budget = (limit: number): number => {
+			if (timeoutMs === undefined) return limit;
+			const remaining = Math.min(limit, Math.floor(timeoutMs - (this.elapsedNow() - started)));
+			if (remaining <= 0) throw new Error("Docker exec deadline expired");
+			return remaining;
+		};
 		try {
 			if (!this.transport.execStream) throw new Error("Docker exec transport is unavailable");
 			const created = await this.request(
@@ -174,11 +189,11 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 					Tty: false,
 				},
 				[201],
-				4000,
+				budget(4000),
 			);
 			const path = `/exec/${encodeURIComponent(decode(identity, created.body).Id)}`;
-			const bytes = await this.transport.execStream(`${path}/start`, stdin, 25_000);
-			const result = await this.request("GET", `${path}/json`, undefined, [200], 4000);
+			const bytes = await this.transport.execStream(`${path}/start`, stdin, budget(25_000));
+			const result = await this.request("GET", `${path}/json`, undefined, [200], budget(4000));
 			const { ExitCode } = decode(
 				z.object({ Running: z.literal(false), ExitCode: z.number().int() }),
 				result.body,
