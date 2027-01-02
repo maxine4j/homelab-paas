@@ -59,17 +59,13 @@ const run = (args, quiet = false) =>
 	});
 
 // Stream exact image layers into the private Engine.
-const loadImages = (gatewayId) =>
+const loadImages = (images) =>
 	new Promise((resolve, reject) => {
-		const save = spawn(
-			"docker",
-			["save", paas, workload, ...(development ? [] : [browser]), envoy, headscale, gatewayId],
-			{
-				cwd: root,
-				stdio: ["ignore", "pipe", "inherit"],
-				signal: abort.signal,
-			},
-		);
+		const save = spawn("docker", ["save", ...images], {
+			cwd: root,
+			stdio: ["ignore", "pipe", "inherit"],
+			signal: abort.signal,
+		});
 		const load = spawn("docker", ["exec", "-i", id, "docker", "load"], {
 			cwd: root,
 			stdio: ["pipe", "inherit", "inherit"],
@@ -121,7 +117,19 @@ const inspectDevelopment = async () => {
 		throw error;
 	}
 };
-const developmentCommand = (...command) => run(["exec", id, "node", "services/paas/tests/development.mjs", ...command]);
+const developmentCommand = (...command) =>
+	run(["exec", id, "node", "--experimental-transform-types", "services/paas/tests/development.mjs", ...command]);
+const startDevelopmentCommand = (action) =>
+	run([
+		"exec",
+		"-d",
+		id,
+		"sh",
+		"-c",
+		'exec node --experimental-transform-types services/paas/tests/development.mjs "$1" > /workspace/artifacts/development-bootstrap.log 2>&1',
+		"development",
+		action,
+	]);
 const devCa = `${directory}/development-ca.pem`;
 const deploy = async () => {
 	if (development) {
@@ -174,6 +182,8 @@ const deploy = async () => {
 	);
 	if (archive) {
 		await run(["exec", id, "docker", "load", "--input", mountedArchive]);
+	} else if (development && existing) {
+		await loadImages([paas, workload]);
 	} else if (needsImages) {
 		for (const ref of [envoy, headscale, tailscale]) {
 			try {
@@ -183,13 +193,13 @@ const deploy = async () => {
 			}
 		}
 		const gatewayId = (await execute("docker", ["inspect", "-f", "{{.Id}}", tailscale])).stdout.trim();
-		await loadImages(gatewayId);
+		await loadImages([paas, workload, ...(development ? [] : [browser]), envoy, headscale, gatewayId]);
 		await run(["exec", id, "docker", "tag", gatewayId, "homelab-paas/test-gateway:ci"]);
 	}
 	if (development) {
 		if (!existing || !existing.running) {
 			const action = existing ? "resume" : "start";
-			await run(["exec", "-d", id, "node", "services/paas/tests/development.mjs", action]);
+			await startDevelopmentCommand(action);
 		}
 		if (existing) {
 			if (!existing.running) await developmentCommand("ready");
@@ -286,6 +296,9 @@ try {
 			}
 		});
 		await attempt(() => run(["rm", "-fv", id]));
+	}
+	if (development && existing && !down && failures.length) {
+		await attempt(() => run(["cp", `${id}:/workspace/artifacts/.`, directory]));
 	}
 	if (runnerImage && !preserve) await attempt(() => run(["image", "rm", runnerImage]));
 	if (developmentImages.length) await attempt(() => run(["image", "rm", ...developmentImages]));
