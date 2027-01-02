@@ -441,7 +441,7 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 			"x-webauth-user": "spoofed",
 		});
 		expect(verified.statusCode).toBe(200);
-		expect(verified.headers).toMatchObject({ "x-app-cookie": "app=keep", "x-app-user": "alice" });
+		expect(verified.headers).toMatchObject({ "x-app-cookie": "app=keep", "x-app-user": "Alice" });
 		verified.resume();
 
 		await network.routeTo("public.demo", { ...publicEndpoint, network: "tailscale", primary: true, auth: true });
@@ -458,7 +458,7 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 			cookie: `__Secure-paas_internal=${internal}`,
 		});
 		expect(tailVerified.statusCode).toBe(200);
-		expect(tailVerified.headers["x-app-user"]).toBe("alice");
+		expect(tailVerified.headers["x-app-user"]).toBe("Alice");
 		tailVerified.resume();
 
 		await network.routeTo("site.demo", { ...publicEndpoint, network: "tailscale", static: true });

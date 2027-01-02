@@ -2,7 +2,7 @@
 
 ## Prepare the host
 
-Use a Linux host with Docker Engine 28 or newer, Bash, curl and the standard Linux utilities used by the installer, including `flock`. Run from an interactive terminal with sudo. Keep the Docker API and control-plane port 8080 private.
+The published appliance image targets `linux/amd64`. Use an x86-64 Linux host with Docker Engine 28 or newer, Bash, curl and the standard Linux utilities used by the installer, including `flock`. Run from an interactive terminal with sudo. Keep the Docker API and control-plane port 8080 private.
 
 Use a base domain managed by DigitalOcean DNS. Prepare a DigitalOcean token with access to its DNS records and a one-time, non-ephemeral Tailscale enrollment key. The browser you use for onboarding must be on the same tailnet as the gateway. Reserve TCP 80 and 443 if you plan to publish internet workloads.
 
@@ -12,7 +12,7 @@ Use a base domain managed by DigitalOcean DNS. Prepare a DigitalOcean token with
 curl -fsSL https://raw.githubusercontent.com/maxine4j/homelab-paas/main/prod/install.sh | sudo bash
 ```
 
-Enter the base domain and DigitalOcean token when prompted. The installer finds the newest published main commit, pins its GHCR digest, and runs the image to initialize configuration and authentication storage. It starts the control plane, then requests the Tailscale key when the gateway is ready. Both credentials are entered with terminal echo disabled.
+Enter the base domain and DigitalOcean token when prompted. The installer checks up to 30 commits on the first-parent history of `main` for the newest published image, pins its GHCR digest, and runs the image to initialize configuration and authentication storage. It starts the control plane, then requests the Tailscale key when the gateway is ready. Both credentials are entered with terminal echo disabled.
 
 If your tailnet requires approval, approve the device in the Tailscale admin console. The installer reports gateway enrollment, Envoy readiness, DNS and TLS. When the management HTTPS endpoint is ready, the installer prints its URL and a single-use setup code. Open the URL from the tailnet and enter the code, your username and email. Register one passkey to open the dashboard. The code expires after 30 minutes. See [first sign-in](../docs/management-ui.md#first-sign-in).
 
