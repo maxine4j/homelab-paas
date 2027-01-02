@@ -10,6 +10,7 @@ import type { ReconciliationState } from "./types.ts";
 const fixture = () => {
 	let now = 0;
 	let checkpoint: ReconciliationState | undefined;
+	const config = testConfig({ services: { demo: { remote: "repo", descriptorPath: "demo.yaml" } } });
 	const waits: { delay: number; signal?: AbortSignal; finish: () => void }[] = [];
 	const sleep: ISleep = (delay, signal) =>
 		new Promise<void>((resolve) => {
@@ -26,7 +27,7 @@ const fixture = () => {
 	const changes = new ChangeBus();
 	let taskId = 0;
 	const scheduler = new ReconciliationScheduler(
-		testConfig({ services: { demo: { remote: "repo", descriptorPath: "demo.yaml" } } }),
+		config,
 		{ reconcileOne, redeploy },
 		state,
 		{ refresh, invalidate },
@@ -37,6 +38,7 @@ const fixture = () => {
 		{ pause, resume },
 	);
 	return {
+		services: config.getServices(),
 		scheduler,
 		reconcileOne,
 		redeploy,
@@ -202,6 +204,58 @@ test("manual redeploy uses the serialized forced path and settles errors while s
 	await f.scheduler.stop();
 	expect(f.waits.every((wait) => wait.signal?.aborted)).toBe(true);
 	await expect(f.scheduler.redeploy("demo")).rejects.toMatchObject({ kind: "unavailable" });
+});
+
+test("settles queued redeploys for a removed service before a blocked deployment finishes and does not replay them on re-add", async () => {
+	const f = fixture();
+	f.services["other"] = { remote: "repo", descriptorPath: "other.yaml" };
+	const { promise: blocked, resolve: release } = Promise.withResolvers<void>();
+	const { promise: started, resolve: markStarted } = Promise.withResolvers<void>();
+	f.redeploy.mockImplementationOnce(async () => {
+		markStarted();
+		await blocked;
+	});
+	await f.scheduler.start();
+	const active = f.scheduler.redeploy("other");
+	await started;
+	expect(f.redeploy.mock.calls).toEqual([["other"]]);
+	let completed = 0;
+	const queued = Array.from({ length: 2 }, () =>
+		f.scheduler.redeploy("demo").then(() => {
+			completed++;
+		}),
+	);
+	const source = f.services["demo"]!;
+	delete f.services["demo"];
+	f.changes.publish({ desiredInputs: true });
+	await Promise.resolve();
+	const completedBeforeRelease = completed;
+	f.services["demo"] = source;
+	f.changes.publish({ desiredInputs: true });
+	release();
+	await active;
+	await f.scheduler.settle();
+	expect(completedBeforeRelease).toBe(2);
+	expect(f.redeploy.mock.calls).toEqual([["other"]]);
+	await Promise.all(queued);
+	await f.scheduler.redeploy("demo");
+	expect(f.redeploy.mock.calls).toEqual([["other"], ["demo"]]);
+	await f.scheduler.stop();
+});
+
+test("settles a queued redeploy if dispatch observes the service is already absent", async () => {
+	const f = fixture();
+	let completed = false;
+	const queued = f.scheduler.redeploy("demo").then(() => {
+		completed = true;
+	});
+	delete f.services["demo"];
+	await f.scheduler.start();
+	await f.scheduler.settle();
+	expect(completed).toBe(true);
+	expect(f.redeploy).not.toHaveBeenCalled();
+	await queued;
+	await f.scheduler.stop();
 });
 
 test("only desired notifications schedule inputs; observation notifications cannot form a loop", async () => {
