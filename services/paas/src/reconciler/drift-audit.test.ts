@@ -47,7 +47,7 @@ test.each([
 	expect(f.scheduler.invalidate).toHaveBeenCalledWith("demo");
 });
 
-test("static-only audits repair file and route drift without requiring a service network", async () => {
+test("static-only audits repair publication identity and route drift without requiring a service network", async () => {
 	const inspect = vi.fn(async () => "current" as "current" | "different");
 	const invalidate = vi.fn();
 	const docker = {

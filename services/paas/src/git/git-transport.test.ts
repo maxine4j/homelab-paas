@@ -18,17 +18,27 @@ const roots: string[] = [];
 test("exports binary committed files relative to descriptors or repository root, ignoring dirty files", async () => {
 	const { repo, git, service } = await fixture();
 	await mkdir(join(repo, "bundle"));
-	await writeFile(join(repo, "bundle/image.bin"), new Uint8Array([0, 255, 128, 10]));
+	const bytes = new Uint8Array([0, 255, 128, 10]);
+	await writeFile(join(repo, "bundle/image.bin"), bytes);
 	await git("add", ".");
 	await git("commit", "-m", "bundle");
 	const source = { remote: "local", descriptorPath: join(repo, "nested/file.yaml") };
 	const { revision } = await service.fetchFile("demo", source);
 	await writeFile(join(repo, "bundle/image.bin"), "dirty");
 	await writeFile(join(repo, "bundle/untracked"), "untracked");
-	for (const path of ["../bundle", "/bundle", "../nested/../bundle"])
-		expect(await service.readDirectory("demo", source, revision, path)).toEqual([
-			{ path: "image.bin", content: new Uint8Array([0, 255, 128, 10]) },
-		]);
+	const bundle = await service.readDirectory("demo", source, revision, "../bundle");
+	expect(bundle.files).toEqual([{ path: "image.bin", content: bytes }]);
+	for (const path of ["/bundle", "../nested/../bundle"])
+		expect(await service.readDirectory("demo", source, revision, path)).toEqual(bundle);
+	await writeFile(join(repo, "bundle/image.bin"), bytes);
+	await git("update-index", "--chmod=+x", "bundle/image.bin");
+	await git("commit", "-m", "make bundle file executable");
+	expect(await service.readDirectory("demo", source, await git("rev-parse", "HEAD"), "../bundle")).toEqual(bundle);
+	await git("mv", "bundle/image.bin", "bundle/renamed.bin");
+	await git("commit", "-m", "rename bundle file");
+	const renamed = await service.readDirectory("demo", source, await git("rev-parse", "HEAD"), "../bundle");
+	expect(renamed.files).toEqual([{ path: "renamed.bin", content: bytes }]);
+	expect(renamed.contentId).not.toBe(bundle.contentId);
 });
 
 test.each(["../../outside", "../..", "/../outside", "/bundle/../../bundle", "..\\outside", "bad\0path"])(
@@ -91,7 +101,7 @@ test("repository-root bundles include only tracked files and reject submodules",
 	const source = { remote: "local", descriptorPath: join(repo, "nested/file.yaml") };
 	const revision = await git("rev-parse", "HEAD");
 	for (const path of ["/", ".."])
-		expect(await service.readDirectory("demo", source, revision, path)).toEqual([
+		expect((await service.readDirectory("demo", source, revision, path)).files).toEqual([
 			{ path: "nested/file.yaml", content: new TextEncoder().encode("committed\n") },
 		]);
 	await git("update-index", "--add", "--cacheinfo", `160000,${revision},nested/module`);

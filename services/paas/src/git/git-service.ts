@@ -5,16 +5,11 @@ import { createLogger } from "../util/logger.ts";
 import { gitCacheKey, gitRepositoryKey } from "./git-cache-key.ts";
 import type { IGitClient } from "./git-client.ts";
 import { GitServiceError } from "./types.ts";
-import type { GitCommit, GitCredentials, GitDirectoryFile, GitFile, GitFileSource } from "./types.ts";
+import type { GitCommit, GitCredentials, GitDirectory, GitFile, GitFileSource } from "./types.ts";
 
 export interface IGitDirectoryService {
 	/** Reads a directory at the exact descriptor commit, confined to its repository. Throws GitClientError or GitServiceError. */
-	readDirectory(
-		serviceId: string,
-		source: GitFileSource,
-		revision: string,
-		path: string,
-	): Promise<GitDirectoryFile[]>;
+	readDirectory(serviceId: string, source: GitFileSource, revision: string, path: string): Promise<GitDirectory>;
 }
 
 export interface IGitArtifactService {
@@ -58,12 +53,7 @@ export class GitService implements IGitCacheService, IGitDirectoryService, IGitA
 		private readonly storage?: IStorageAccess,
 	) {}
 
-	readDirectory(
-		serviceId: string,
-		source: GitFileSource,
-		revision: string,
-		path: string,
-	): Promise<GitDirectoryFile[]> {
+	readDirectory(serviceId: string, source: GitFileSource, revision: string, path: string): Promise<GitDirectory> {
 		this.validateSource(serviceId, source);
 		return this.serialize(this.operationKey(serviceId, source), async () => {
 			const file =
