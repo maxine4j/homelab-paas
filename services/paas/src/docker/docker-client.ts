@@ -30,6 +30,7 @@ export interface CreateContainerOptions {
 	tmpfs?: Record<string, string>;
 	disableLogs?: boolean;
 	env?: Record<string, string>;
+	healthcheck?: DockerHealthcheck;
 	volumes?: DockerVolume[];
 	devices?: ResourceDevice[];
 	supplementaryGroups?: number[];
@@ -81,6 +82,7 @@ export interface IDockerClient {
 	/** Bind mounts use shared SELinux labels; Docker creates missing source directories on start. */
 	createContainer(options: CreateContainerOptions): Promise<string>;
 	startContainer(id: string): Promise<void>;
+	unpauseContainer(id: string): Promise<void>;
 	/** Allows the full graceful termination timeout plus five seconds for the Engine response. */
 	stopContainer(id: string, timeoutSeconds: number): Promise<void>;
 	removeContainer(id: string): Promise<void>;
@@ -269,16 +271,32 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 			...(data.HostConfig
 				? { limits: { nanoCpus: data.HostConfig.NanoCpus, memoryBytes: data.HostConfig.Memory } }
 				: {}),
+			...(data.HostConfig?.PortBindings
+				? {
+						portBindings: Object.fromEntries(
+							Object.entries(data.HostConfig.PortBindings).map(([key, bindings]) => [
+								key,
+								(bindings ?? []).map(({ HostIp, HostPort }) => ({ address: HostIp, port: HostPort })),
+							]),
+						),
+					}
+				: {}),
+			...(data.HostConfig?.RestartPolicy?.Name !== undefined
+				? { restartPolicy: data.HostConfig.RestartPolicy.Name }
+				: {}),
 			...(data.Mounts
 				? {
 						mounts: data.Mounts.map((mount) => ({
 							type: mount.Type,
 							source: mount.Source,
 							destination: mount.Destination,
+							...(mount.RW !== undefined ? { readOnly: !mount.RW } : {}),
 						})),
 					}
 				: {}),
 			running: data.State.Running,
+			...(data.State.Paused !== undefined ? { paused: data.State.Paused } : {}),
+			...(data.State.Health ? { healthStatus: data.State.Health.Status } : {}),
 			...(data.State.StartedAt ? { startedAt: data.State.StartedAt } : {}),
 			labels: data.Config.Labels,
 			...(data.Config.Env
@@ -450,6 +468,7 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 				Image: options.image,
 				Cmd: options.command,
 				Entrypoint: options.entrypoint,
+				Healthcheck: options.healthcheck ? this.writeHealthcheck(options.healthcheck) : undefined,
 				Env: options.env ? Object.entries(options.env).map(([key, value]) => `${key}=${value}`) : undefined,
 				Labels: options.labels,
 				ExposedPorts:
@@ -573,6 +592,10 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 
 	async startContainer(id: string): Promise<void> {
 		await this.request("POST", `/containers/${encodeURIComponent(id)}/start`, undefined, [204, 304]);
+	}
+
+	async unpauseContainer(id: string): Promise<void> {
+		await this.request("POST", `/containers/${encodeURIComponent(id)}/unpause`, undefined, [204]);
 	}
 
 	async stopContainer(id: string, timeoutSeconds: number): Promise<void> {
@@ -781,11 +804,30 @@ const network = z.object({
 const container = z.object({
 	Id: z.string().min(1),
 	Image: z.string().min(1),
-	State: z.object({ Running: z.boolean(), StartedAt: z.string().optional() }),
-	HostConfig: z.object({ NanoCpus: z.number().nonnegative(), Memory: z.number().nonnegative() }),
+	State: z.object({
+		Running: z.boolean(),
+		Paused: z.boolean().optional(),
+		StartedAt: z.string().optional(),
+		Health: z.object({ Status: z.enum(["none", "starting", "healthy", "unhealthy"]) }).nullish(),
+	}),
+	HostConfig: z.object({
+		NanoCpus: z.number().nonnegative(),
+		Memory: z.number().nonnegative(),
+		PortBindings: z
+			.record(z.string(), z.array(z.object({ HostIp: z.string(), HostPort: z.string() })).nullable())
+			.nullish(),
+		RestartPolicy: z.object({ Name: z.string() }).nullish(),
+	}),
 	Config: z.object({ Labels: labels, Env: z.array(z.string().includes("=")).nullish() }),
 	Mounts: z
-		.array(z.object({ Type: z.string(), Source: z.string().default(""), Destination: z.string().startsWith("/") }))
+		.array(
+			z.object({
+				Type: z.string(),
+				Source: z.string().default(""),
+				Destination: z.string().startsWith("/"),
+				RW: z.boolean().optional(),
+			}),
+		)
 		.optional(),
 	NetworkSettings: z.object({
 		Networks: z.record(

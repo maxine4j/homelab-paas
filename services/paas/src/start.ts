@@ -7,6 +7,7 @@ import acme from "acme-client";
 import Koa from "koa";
 import { nanoid } from "nanoid";
 
+import { createBootstrapStatusRouter } from "./bootstrap/bootstrap-status-router.ts";
 import { FileConfigStore } from "./config/config-store.ts";
 import { PaasConfig, decodeDescriptorYaml } from "./config/paas-config.ts";
 import { SecretStore } from "./config/secret-store.ts";
@@ -29,6 +30,7 @@ import { OpenSslTelemetryIssuer } from "./docker/openssl-telemetry-issuer.ts";
 import { ScraperNetworking } from "./docker/scraper-networking.ts";
 import { EnvoyClient } from "./envoy/envoy-client.ts";
 import { EnvoyDocker, envoyDrainSeconds } from "./envoy/envoy-docker.ts";
+import { EnvoyReconciler } from "./envoy/envoy-reconciler.ts";
 import { EnvoyService } from "./envoy/envoy-service.ts";
 import { NodeEnvoyTransport } from "./envoy/envoy-transport.ts";
 import { ChangeBus } from "./events/change-bus.ts";
@@ -71,6 +73,7 @@ import { IngressDnsReconciler } from "./ingress/dns/ingress-dns-reconciler.ts";
 import { IngressDnsSnapshotReader } from "./ingress/dns/ingress-dns-snapshot-reader.ts";
 import { IngressDnsStore } from "./ingress/dns/ingress-dns-store.ts";
 import { PublicIngressClient } from "./ingress/dns/public-ingress-client.ts";
+import { managementHostname } from "./ingress/ingress-hostnames.ts";
 import { InternetIngressProxy } from "./ingress/internet-ingress-proxy.ts";
 import { PlatformAdmission } from "./ingress/platform-admission.ts";
 import { PlatformHttp } from "./ingress/platform-http.ts";
@@ -232,46 +235,51 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	lifecycle.registerShutdownHandler(() => scraperNetworking.stop());
 	const hostPaths = new DockerHostPathResolver(dockerClient, config.getClusterId());
 	const docker = new DockerService(dockerClient, config, scraperNetworking, hostPaths, discoveryToken);
-	const envoyDocker =
-		process.env["PAAS_EXTERNAL_ENVOY"] === "1"
-			? undefined
-			: new EnvoyDocker(
-					dockerClient,
-					hostPaths,
-					config.getClusterId(),
-					config.getIngressConfig(),
-					async () =>
-						(
-							await Promise.all(
-								Object.keys(config.getServices()).map((id) => docker.inspectServiceNetwork(id)),
-							)
-						).filter((network) => network !== null),
-					createHash("sha256")
-						.update(await readFileBytes(`${envoyDirectory}/envoy.yaml`))
-						.digest("hex"),
-				);
+	const envoyTransport = new NodeEnvoyTransport(
+		{
+			directory: envoyDirectory,
+			adminSocketPath: envoyAdminSocketPath,
+			timeoutMs: 2000,
+			maxResponseBytes: 16 * 1024 * 1024,
+		},
+		sleep,
+		storage,
+	);
+	const envoyDocker = new EnvoyDocker(
+		dockerClient,
+		hostPaths,
+		config.getClusterId(),
+		async () =>
+			(await Promise.all(Object.keys(config.getServices()).map((id) => docker.inspectServiceNetwork(id)))).filter(
+				(network) => network !== null,
+			),
+		createHash("sha256")
+			.update(await readFileBytes(`${envoyDirectory}/envoy.yaml`))
+			.digest("hex"),
+		() => envoyTransport.isReady(),
+		options.envoyImage,
+	);
 	const dockerLogs = new DockerLogService(docker, new DockerLogClient(dockerTransport), config);
 	const internetProxy = new InternetIngressProxy(dirname(staticSocket("internet")));
 	lifecycle.registerShutdownHandler(() => internetProxy.stop());
 	const envoy = new EnvoyService(
 		new EnvoyClient(
-			new NodeEnvoyTransport(
-				{
-					directory: envoyDirectory,
-					adminSocketPath: envoyAdminSocketPath,
-					timeoutMs: 2000,
-					maxResponseBytes: 16 * 1024 * 1024,
-				},
-				sleep,
-				storage,
-			),
+			envoyTransport,
 			sleep,
-			// Check immediately and after each second of Envoy's 60-second drain.
+			// Check immediately and after each second of Envoy's configured drain.
 			{ attempts: 30, intervalMs: 1000, drainAttempts: envoyDrainSeconds + 1 },
 		),
 		config,
 		internetProxy,
+		async (publicIngress: boolean) => {
+			if (confirmedPublicIngress === publicIngress) return;
+			confirmedPublicIngress = undefined;
+			await envoyDocker.ensure({ publicIngress });
+			confirmedPublicIngress = publicIngress;
+			gatewayHint();
+		},
 	);
+	let confirmedPublicIngress: boolean | undefined;
 	await envoy.bootstrap();
 	let gatewayStarted = false;
 	const dnsHint = () => {
@@ -298,11 +306,9 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	const enrollment = new TailscaleEnrollment(
 		gatewayDocker,
 		new TailscaleStorage(staticFiles, gatewayDirectory, process.geteuid!(), config.getClusterId()),
-		(revision, key) => config.consumeTailscaleKey(revision, key),
 		config.getClusterId(),
 		Date.now,
-		nanoid,
-		sleep,
+		() => authStore.getSetupStatus() === "incomplete",
 	);
 	const tailscale = new TailscaleReconciler(
 		config,
@@ -595,6 +601,11 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		dashboards,
 		gatewayHint,
 	);
+	const envoyReconciler = new EnvoyReconciler(envoyDocker, async () => {
+		gatewayHint();
+		await audit.run();
+	});
+	lifecycle.registerShutdownHandler(() => envoyReconciler.stop());
 	const watcher = new DockerEventWatcher(
 		new DockerEventClient(dockerTransport),
 		dockerClient,
@@ -606,7 +617,10 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		sleep,
 		nanoid,
 		scraperNetworking,
-		gatewayHint,
+		() => {
+			gatewayHint();
+			if (gatewayStarted) envoyReconciler.trigger();
+		},
 	);
 	lifecycle.registerShutdownHandler(() => audit.stop());
 	lifecycle.registerShutdownHandler(() => watcher.stop());
@@ -779,10 +793,27 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		await once(privateServer, "listening");
 		await chmod(path, 0o600);
 	}
-	let envoyIdentity = await envoyDocker?.ensure();
-	const tcpApp = secureIngress ? new Koa().use(createHealthCheckRouter().routes()) : app;
+	const hostname = managementHostname(config.getIngressConfig().baseDomain);
+	const bootstrapStatus = createBootstrapStatusRouter(async () => {
+		const { state, reason, forwardingReady } = tailscale.getStatus();
+		const [envoyReady, certificate] = await Promise.all([
+			envoyTransport.isReady(),
+			certificates.read().catch(() => undefined),
+		]);
+		const tlsReady = certificate !== undefined && certificate.expiresAt > Date.now();
+		return {
+			gateway: { state, reason, forwardingReady },
+			envoy: { ready: envoyReady },
+			tls: { ready: tlsReady },
+			dns: ingressDns.getStatus(hostname),
+			management: {
+				hostname,
+				ready: forwardingReady && tlsReady && envoyReady && (await envoyDocker.managementReady(hostname)),
+			},
+		};
+	});
+	const tcpApp = new Koa().use(createHealthCheckRouter().routes()).use(bootstrapStatus.routes());
 	const server = tcpApp.listen(8080, "0.0.0.0");
-	if (!secureIngress) live.attach(server);
 	lifecycle.registerShutdownHandler(
 		() =>
 			new Promise<void>((resolve, reject) =>
@@ -791,6 +822,12 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	);
 	lifecycle.registerShutdownHandler(() => live.close());
 	await once(server, "listening");
+	try {
+		await envoyDocker.ensure({ publicIngress: false });
+		confirmedPublicIngress = false;
+	} catch (err) {
+		logger.error({ err }, "Cannot start managed Envoy; reconciliation will retry");
+	}
 	const discovery = new TargetDiscovery(docker, config.getClusterId());
 	const metricsServer = new Koa()
 		.use(createMetricsRouter(metrics).routes())
@@ -830,6 +867,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	gatewayHint();
 	dnsHint();
 	let initialAuditCompleted = true;
+	let initialEnvoyCheck = true;
 	const runners = [
 		new PeriodicTaskRunner({
 			lifecycle,
@@ -945,25 +983,22 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 				logger.error({ err }, "Configuration reload task failed; retaining previous configuration"),
 		}),
 	];
-	if (envoyDocker)
-		runners.push(
-			new PeriodicTaskRunner({
-				lifecycle,
-				periodMs: 15_000,
-				taskName: "envoy-reconciliation",
-				generateTaskId: nanoid,
-				task: {
-					run: async () => {
-						const identity = await envoyDocker.ensure();
-						if (identity === envoyIdentity) return;
-						await audit.run();
-						envoyIdentity = identity;
-					},
+	runners.push(
+		new PeriodicTaskRunner({
+			lifecycle,
+			periodMs: 15_000,
+			taskName: "envoy-reconciliation",
+			generateTaskId: nanoid,
+			task: {
+				run: async () => {
+					envoyReconciler.trigger(!initialEnvoyCheck);
+					initialEnvoyCheck = false;
 				},
-				pause,
-				report: (err) => logger.error({ err }, "Managed Envoy reconciliation failed; will retry"),
-			}),
-		);
+			},
+			pause,
+			report: (err) => logger.error({ err }, "Managed Envoy reconciliation failed; will retry"),
+		}),
+	);
 	if (renewal)
 		runners.push(
 			new PeriodicTaskRunner({

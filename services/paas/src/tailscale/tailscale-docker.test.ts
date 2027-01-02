@@ -55,10 +55,12 @@ const setup = () => {
 			const data = container("gateway", "tailscale", false);
 			data.labels = options.labels!;
 			data.imageId = options.image;
+			data.restartPolicy = options.restartPolicy;
 			data.mounts = options.volumes!.map((mount) => ({
 				type: "bind",
 				source: mount.hostPath,
 				destination: mount.mountPath,
+				readOnly: mount.readOnly ?? false,
 			}));
 			data.networks[egress] = { address: "172.24.2.8", aliases: [] };
 			add(data.id, options.name, data);
@@ -71,6 +73,9 @@ const setup = () => {
 		stopContainer: vi.fn(async (id: string) => {
 			mutations.push(`stop:${id}`);
 			registry.get(id)!.data.running = false;
+		}),
+		unpauseContainer: vi.fn(async (id: string) => {
+			registry.get(id)!.data.paused = false;
 		}),
 		removeContainer: vi.fn(async (id: string) => {
 			mutations.push(`remove:${id}`);
@@ -88,7 +93,12 @@ const setup = () => {
 		}),
 		exec: vi.fn(),
 	} satisfies ConstructorParameters<typeof TailscaleDocker>[0];
-	const adapter = new TailscaleDocker(client, { resolve: async () => "/host/state" }, "test", "/local/state");
+	const adapter = new TailscaleDocker(
+		client,
+		{ resolve: async (path) => path.replace("/local/state", "/host/state") },
+		"test",
+		"/local/state",
+	);
 	return {
 		adapter,
 		client,
@@ -132,6 +142,19 @@ test("replaces outdated Serve mappings and requires both bridge responders", asy
 		.mockResolvedValueOnce({ exitCode: 1, output: "" })
 		.mockResolvedValueOnce(ok);
 	await expect(adapter.forwardingReady(id)).resolves.toBe(false);
+});
+
+test("repairs an unhealthy gateway without changing protected daemon state mounts", async () => {
+	const { adapter, client, registry } = setup();
+	await adapter.ensure();
+	registry.get("gateway")!.data.healthStatus = "unhealthy";
+	await adapter.ensure();
+	expect(client.stopContainer).toHaveBeenCalledWith("gateway", 5);
+	expect(client.createContainer).toHaveBeenCalledTimes(2);
+	expect(client.createContainer.mock.lastCall?.[0].volumes).toEqual([
+		{ hostPath: "/host/state/node", mountPath: "/var/lib/tailscale" },
+		{ hostPath: "/host/state/forward", mountPath: "/etc/paas-forward", readOnly: true },
+	]);
 });
 
 test("removes stopped duplicates, converges without mutations, and pulls before replacing with the same state path", async () => {

@@ -2,11 +2,12 @@ import { dirname, join } from "node:path";
 
 import { z } from "zod";
 
-import { platformDirectory } from "../store/platform-paths.ts";
+import { platformDirectory, runtimeDirectory } from "../store/platform-paths.ts";
 import type * as file from "../util/file.ts";
 import type { EnrollmentRecord } from "./types.ts";
 
 export const gatewayDirectory = join(platformDirectory, "tailscale");
+export const enrollmentKeyPath = join(runtimeDirectory, "enrollment.key");
 export const forwardingConfig = {
 	TCP: {
 		"80": { TCPForward: "envoy-target:18080" },
@@ -16,23 +17,22 @@ export const forwardingConfig = {
 const recordSchema = z.strictObject({
 	version: z.literal(1),
 	clusterId: z.string(),
-	phase: z.enum(["claiming", "submitted", "approval", "registered", "lost", "failed"]),
+	phase: z.enum(["submitted", "approval", "registered", "lost", "failed"]),
 	settleAfter: z.number().finite().optional(),
 	nodeId: z.string().optional(),
 });
 const daemonStateSchema = z.record(z.string(), z.base64().nullable());
 
-type Files = Pick<
-	typeof file,
-	"lstat" | "mkdir" | "readFile" | "atomicWriteFile" | "rename" | "readdir" | "isFileError"
->;
+type Files = Pick<typeof file, "lstat" | "mkdir" | "readFile" | "atomicWriteFile" | "rm" | "readdir" | "isFileError">;
 
 export interface ITailscaleStorage {
 	readRecord(): Promise<EnrollmentRecord | undefined>;
 	writeRecord(record: EnrollmentRecord): Promise<void>;
 	hasState(): Promise<boolean>;
 	prepare(): Promise<void>;
-	archiveState(suffix: string): Promise<void>;
+	hasEnrollmentKey(): Promise<boolean>;
+	/** Removes the transient input before returning the key to the single enrollment worker. */
+	takeEnrollmentKey(): Promise<string | undefined>;
 }
 
 export class TailscaleStorage implements ITailscaleStorage {
@@ -41,6 +41,7 @@ export class TailscaleStorage implements ITailscaleStorage {
 		private readonly directory: string,
 		private readonly uid: number,
 		private readonly clusterId: string,
+		private readonly keyPath = enrollmentKeyPath,
 	) {}
 
 	async readRecord(): Promise<EnrollmentRecord | undefined> {
@@ -87,12 +88,18 @@ export class TailscaleStorage implements ITailscaleStorage {
 			await this.fs.atomicWriteFile(config, contents, { mode: 0o600 });
 	}
 
-	async archiveState(suffix: string): Promise<void> {
-		const node = join(this.directory, "node");
-		await this.prepareRoot();
-		if (!(await this.check(node, true))) return;
-		await this.hasState();
-		await this.fs.rename(node, join(this.directory, `node-archive-${suffix}`));
+	hasEnrollmentKey(): Promise<boolean> {
+		return this.check(this.keyPath, false);
+	}
+
+	async takeEnrollmentKey(): Promise<string | undefined> {
+		if (!(await this.hasEnrollmentKey())) return undefined;
+		const info = await this.fs.lstat(this.keyPath);
+		const content = info.size <= 513 ? await this.fs.readFile(this.keyPath) : undefined;
+		await this.fs.rm(this.keyPath);
+		const key = content?.replace(/\n$/, "");
+		if (!key || key.length > 512 || /[^a-zA-Z0-9_-]/.test(key)) throw new Error("Invalid Tailscale enrollment key");
+		return key;
 	}
 
 	private async prepareRoot(): Promise<void> {

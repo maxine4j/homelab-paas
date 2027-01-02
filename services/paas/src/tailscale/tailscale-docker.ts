@@ -50,6 +50,7 @@ type Engine = Pick<
 	IDockerClient,
 	| "createContainer"
 	| "startContainer"
+	| "unpauseContainer"
 	| "stopContainer"
 	| "removeContainer"
 	| "listContainers"
@@ -68,7 +69,7 @@ export interface ITailscaleDocker {
 	ensure(): Promise<GatewayEndpoint>;
 	remove(): Promise<void>;
 	observe(id: string): Promise<DaemonStatus>;
-	submit(id: string, key: string, reauthenticate: boolean): Promise<void>;
+	submit(id: string, key: string): Promise<void>;
 	coordinatorAvailable(id: string): Promise<boolean>;
 	forwardingReady(id: string): Promise<boolean>;
 }
@@ -118,10 +119,9 @@ export class TailscaleDocker implements ITailscaleDocker {
 		};
 	}
 
-	async submit(id: string, key: string, reauthenticate: boolean): Promise<void> {
+	async submit(id: string, key: string): Promise<void> {
 		await this.owned(id, this.labels);
 		const flags = ["--hostname", this.name, "--accept-dns=false", "--accept-routes=false"];
-		if (reauthenticate) flags.push("--force-reauth");
 		if (this.coordinator) flags.push("--login-server", this.coordinator);
 		await this.docker.exec(id, ["sh", "-c", submitScript, "enroll", ...flags], `${key}\n`);
 	}
@@ -205,8 +205,11 @@ export class TailscaleDocker implements ITailscaleDocker {
 		for (const extra of owned) if (extra.id !== gateway?.id) await this.removeOwned(extra.id);
 		if (gateway && Object.keys(gateway.networks).some((name) => name !== egress.name && name !== link.name))
 			throw new UnsafeTailscaleTopology("unexpected-attachment");
-		const host = await this.hostPaths.resolve(this.directory);
-		if (!host) throw new Error("Cannot resolve Tailscale storage mount");
+		const [node, forward] = await Promise.all([
+			this.hostPaths.resolve(join(this.directory, "node")),
+			this.hostPaths.resolve(join(this.directory, "forward")),
+		]);
+		if (!node || !forward) throw new Error("Cannot resolve Tailscale storage mounts");
 		let image = await this.docker.inspectImage(this.image);
 		if (!image) {
 			await this.docker.pullImage(this.image);
@@ -214,19 +217,25 @@ export class TailscaleDocker implements ITailscaleDocker {
 		}
 		if (!image) throw new Error("Tailscale image unavailable");
 
-		const node = join(host, "node");
-		const forward = join(host, "forward");
-		const expectedMount = (source: string, destination: string): boolean =>
+		const expectedMount = (source: string, destination: string, readOnly: boolean): boolean =>
 			gateway?.mounts?.some(
-				(mount) => mount.type === "bind" && mount.source === source && mount.destination === destination,
+				(mount) =>
+					mount.type === "bind"
+					&& mount.source === source
+					&& mount.destination === destination
+					&& mount.readOnly === readOnly,
 			) ?? false;
 		if (
 			gateway
 			&& (gateway.imageId !== image.id
-				|| gateway.labels["homelab-paas.tailscale-spec"] !== "1"
-				|| gateway.mounts?.length !== 2
-				|| !expectedMount(node, "/var/lib/tailscale")
-				|| !expectedMount(forward, "/etc/paas-forward")
+				|| gateway.labels["homelab-paas.tailscale-spec"] !== "2"
+				|| gateway.healthStatus === "unhealthy"
+				|| gateway.paused
+				|| gateway.restartPolicy !== "no"
+				|| Object.keys(gateway.portBindings ?? {}).length !== 0
+				|| gateway.mounts?.filter((mount) => mount.type === "bind").length !== 2
+				|| !expectedMount(node, "/var/lib/tailscale", false)
+				|| !expectedMount(forward, "/etc/paas-forward", true)
 				|| !gateway.networks[egress.name])
 		) {
 			await this.removeOwned(gateway.id);
@@ -237,7 +246,7 @@ export class TailscaleDocker implements ITailscaleDocker {
 			?? (await this.docker.createContainer({
 				name: this.name,
 				image: image.id,
-				labels: { ...this.labels, "homelab-paas.tailscale-spec": "1" },
+				labels: { ...this.labels, "homelab-paas.tailscale-spec": "2" },
 				entrypoint: ["/usr/local/bin/tailscaled"],
 				command: [
 					"--tun=userspace-networking",
@@ -246,9 +255,17 @@ export class TailscaleDocker implements ITailscaleDocker {
 				],
 				network: egress.name,
 				gatewayPriority: 1,
+				restartPolicy: "no",
 				capDrop: ["ALL"],
 				noNewPrivileges: true,
 				disableLogs: true,
+				healthcheck: {
+					test: ["CMD-SHELL", "tailscale status --json --peers=false >/dev/null 2>&1"],
+					interval: 5_000_000_000,
+					timeout: 3_000_000_000,
+					startPeriod: 5_000_000_000,
+					retries: 3,
+				},
 				tmpfs: { "/run/paas-enroll": "rw,noexec,nosuid,nodev,mode=0700,size=64k" },
 				volumes: [
 					{ hostPath: node, mountPath: "/var/lib/tailscale" },
@@ -284,7 +301,8 @@ export class TailscaleDocker implements ITailscaleDocker {
 		const container = await this.docker.inspectContainer(id);
 		if (!container) return;
 		if (container.id !== id || !this.matches(container.labels, this.labels)) throw new UnsafeTailscaleTopology();
-		if (container.running) await this.docker.stopContainer(id, 3);
+		if (container.paused) await this.docker.unpauseContainer(id);
+		if (container.running) await this.docker.stopContainer(id, 5);
 		await this.owned(id, this.labels);
 		await this.docker.removeContainer(id);
 	}
