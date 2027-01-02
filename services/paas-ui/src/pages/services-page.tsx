@@ -17,7 +17,11 @@ export const ServicesPage = ({ services, actions }: { services: UiServiceSummary
 			{actions}
 		</div>
 		{services.length === 0 ? (
-			<p className='empty'>No services configured. Add a service to the cluster configuration.</p>
+			<section className='empty'>
+				<h2>No services configured</h2>
+				<p>Add a Git source to deploy your first service.</p>
+				<a href='#/cluster'>Open cluster configuration</a>
+			</section>
 		) : (
 			<div className='card-grid'>
 				{services.map((service) => (

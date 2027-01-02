@@ -1,107 +1,123 @@
-import { maxPasskeyDestinationLength } from "@homelab-paas/shared-contracts";
-import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
-import type { PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
+import { maxPasskeyDestinationLength, type UiSetupOptionsRequest } from "@homelab-paas/shared-contracts";
+import {
+	browserSupportsWebAuthn,
+	startAuthentication,
+	type PublicKeyCredentialRequestOptionsJSON,
+} from "@simplewebauthn/browser";
 
-interface LoginControls {
-	github: { href: string };
-	passkey: { disabled: boolean };
-	status: { textContent: string | null };
-}
+import { createPasskey, passkeyCancelled, readAuthStatus, requestAuth } from "./auth-api.ts";
 
-interface LoginDependencies {
-	supported: boolean;
-	request: typeof fetch;
-	prompt: typeof startAuthentication;
-	navigate: (destination: string) => void;
-}
-
-const post = async (request: typeof fetch, action: "options" | "verify", body: object): Promise<Response> => {
-	const response = await request(`/auth/passkey/${action}`, {
-		method: "POST",
-		credentials: "same-origin",
-		cache: "no-store",
-		redirect: "error",
-		headers: { "content-type": "application/json" },
-		body: JSON.stringify(body),
-		signal: AbortSignal.timeout(10000),
-	});
-	if (!response.ok) throw new Error("Passkey request failed");
-	return response;
+export const signInDestination = (page: URL): string => {
+	const target = page.searchParams.get("redirect_uri") ?? "/";
+	const destination = new URL(target.includes("#") ? target : target + page.hash, page.origin);
+	if (destination.protocol !== "https:" || destination.username || destination.password) {
+		throw new Error("Invalid sign-in destination.");
+	}
+	return destination.href;
 };
 
-export const connectLoginChooser = (
-	{ github, passkey, status }: LoginControls,
-	location: { href: string; hash: string },
-	{ supported, request, prompt, navigate }: LoginDependencies,
-): (() => Promise<void>) => {
-	const githubUrl = new URL(github.href, location.href);
-	const target = githubUrl.searchParams.get("redirect_uri");
-	if (!target) {
-		status.textContent = "Open the page you want to sign in to and try again.";
-		return async () => {};
+export const signInWithPasskey = async (
+	destination: string,
+	origin: string,
+	request: typeof fetch = fetch,
+	prompt: typeof startAuthentication = startAuthentication,
+): Promise<string> => {
+	if (destination.length > maxPasskeyDestinationLength) throw new Error("The sign-in destination is too long.");
+	const response = await requestAuth(
+		"/auth/passkey/options",
+		{
+			method: "POST",
+			body: { redirectUri: destination },
+		},
+		request,
+	);
+	const optionsJSON: PublicKeyCredentialRequestOptionsJSON = await response.json();
+	const assertion = await prompt({ optionsJSON }).catch((error: unknown) => {
+		if (passkeyCancelled(error)) throw new Error("Passkey sign-in was cancelled. Try again.");
+		throw new Error("Could not use that passkey. Try again.");
+	});
+	const verified = await requestAuth("/auth/passkey/verify", { method: "POST", body: assertion }, request);
+	const result: unknown = await verified.json();
+	if (
+		!result
+		|| typeof result !== "object"
+		|| !("redirectUri" in result)
+		|| typeof result.redirectUri !== "string"
+		|| new URL(result.redirectUri, origin).href !== destination
+	) {
+		throw new Error("Invalid sign-in destination.");
 	}
-	// HTTP requests omit fragments, but the browser inherits them on the redirect here.
-	const redirectUri = new URL(target.includes("#") ? target : target + location.hash).href;
-	if (redirectUri !== target) {
-		githubUrl.searchParams.set("redirect_uri", redirectUri);
-		github.href = githubUrl.href;
-	}
-	if (redirectUri.length > maxPasskeyDestinationLength) {
-		status.textContent = "This destination is too long for passkey sign-in. Continue with GitHub.";
-		return async () => {};
-	}
-	if (!supported) {
-		status.textContent = "This browser does not support passkeys. Continue with GitHub.";
-		return async () => {};
-	}
-	passkey.disabled = false;
+	return destination;
+};
 
-	return async () => {
-		if (passkey.disabled) return;
-		passkey.disabled = true;
-		status.textContent = "Signing in with a passkey…";
+const mount = () => {
+	const heading = document.querySelector<HTMLHeadingElement>("h1");
+	const setup = document.querySelector<HTMLFormElement>("#setup");
+	const setupButton = document.querySelector<HTMLButtonElement>("#create-passkey");
+	const signIn = document.querySelector<HTMLButtonElement>("#passkey-login");
+	const retry = document.querySelector<HTMLButtonElement>("#retry");
+	const status = document.querySelector<HTMLParagraphElement>("#login-status");
+	if (!heading || !setup || !setupButton || !signIn || !retry || !status) return;
+
+	const page = new URL(location.href);
+	const supported = browserSupportsWebAuthn();
+	const refresh = async () => {
+		retry.hidden = true;
+		status.textContent = "Checking sign-in status…";
 		try {
-			const response = await post(request, "options", { redirectUri });
-			const optionsJSON: PublicKeyCredentialRequestOptionsJSON = await response.json();
-			const assertion = await prompt({ optionsJSON });
-			const verified = await post(request, "verify", assertion);
-			const result: unknown = await verified.json();
-			if (
-				!result
-				|| typeof result !== "object"
-				|| !("redirectUri" in result)
-				|| typeof result.redirectUri !== "string"
-			) {
-				throw new Error("Missing sign-in destination");
+			const state = await readAuthStatus();
+			if (state.state === "authenticated") {
+				location.replace(signInDestination(page));
+				return;
 			}
-			const destination = new URL(result.redirectUri);
-			if (destination.protocol !== "https:" || destination.username || destination.password) {
-				throw new Error("Invalid sign-in destination");
-			}
-			navigate(destination.href);
-		} catch (error) {
-			const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
-			const cancelled =
-				cause instanceof Error && (cause.name === "NotAllowedError" || cause.name === "AbortError");
-			status.textContent = cancelled
-				? "Passkey sign-in was cancelled. Try again or continue with GitHub."
-				: "Could not sign in with a passkey. Try again or continue with GitHub.";
-			passkey.disabled = false;
+			const needsSetup = state.state === "setup";
+			heading.textContent = needsSetup ? "Set up Homelab PaaS" : "Sign in to Homelab PaaS";
+			document.title = `${needsSetup ? "Setup" : "Sign in"} · Homelab PaaS`;
+			setup.hidden = !needsSetup;
+			signIn.hidden = needsSetup;
+			setupButton.disabled = !supported;
+			signIn.disabled = !supported;
+			status.textContent = supported ? "" : "Use a browser that supports passkeys to continue.";
+		} catch {
+			status.textContent = "Could not check sign-in status. Try again.";
+			retry.hidden = false;
 		}
 	};
+	setup.addEventListener("submit", (event) => {
+		event.preventDefault();
+		if (setupButton.disabled) return;
+		const fields = new FormData(setup);
+		const body = {
+			code: String(fields.get("code") ?? ""),
+			username: String(fields.get("username") ?? ""),
+			email: String(fields.get("email") ?? ""),
+		} satisfies UiSetupOptionsRequest;
+		setupButton.disabled = true;
+		status.textContent = "Creating your passkey…";
+		void createPasskey("/auth/setup", body).then(
+			() => location.replace("/"),
+			(error: unknown) => {
+				setupButton.disabled = false;
+				status.textContent = error instanceof Error ? error.message : "Could not complete setup. Try again.";
+			},
+		);
+	});
+	signIn.addEventListener("click", () => {
+		if (signIn.disabled) return;
+		signIn.disabled = true;
+		status.textContent = "Waiting for your passkey…";
+		void Promise.resolve()
+			.then(() => signInWithPasskey(signInDestination(page), page.origin))
+			.then(
+				(destination) => location.replace(destination),
+				(error: unknown) => {
+					signIn.disabled = false;
+					status.textContent = error instanceof Error ? error.message : "Could not sign in. Try again.";
+				},
+			);
+	});
+	retry.addEventListener("click", () => void refresh());
+	void refresh();
 };
 
-if (typeof document !== "undefined") {
-	const github = document.querySelector<HTMLAnchorElement>("#github-login");
-	const passkey = document.querySelector<HTMLButtonElement>("#passkey-login");
-	const status = document.querySelector("#login-status");
-	if (github && passkey && status) {
-		const signIn = connectLoginChooser({ github, passkey, status }, location, {
-			supported: browserSupportsWebAuthn(),
-			request: (input, init) => fetch(input, init),
-			prompt: startAuthentication,
-			navigate: (destination) => location.assign(destination),
-		});
-		passkey.addEventListener("click", () => void signIn());
-	}
-}
+if (typeof document !== "undefined") mount();

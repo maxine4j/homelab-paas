@@ -1,5 +1,5 @@
 import type {
-	UiAuthSettings,
+	UiAccount,
 	UiCluster,
 	UiPaasVersions,
 	UiResource,
@@ -261,12 +261,11 @@ export const mockApi = (): Plugin => ({
 					status: "update-available",
 					candidate: { version: "v1.1.0", image: `ghcr.io/example/paas@sha256:${"0".repeat(64)}` },
 				} satisfies UiPaasVersions;
-			if (path === "/auth/passkeys")
+			if (path === "/account")
 				data = {
-					githubUsername: "octocat",
-					passkeys: [{ transports: ["internal"] }],
-					enrollment: { state: "unavailable" },
-				} satisfies UiAuthSettings;
+					user: { id: "demo-owner", username: "owner", email: "owner@example.test", role: "admin" },
+					passkeys: [{ id: "demo-passkey", transports: ["internal"], createdAt: observedAt }],
+				} satisfies UiAccount;
 			if (path === "/cluster/logs")
 				data = {
 					containerId: "preview-control-plane",

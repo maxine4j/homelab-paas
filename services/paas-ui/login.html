@@ -2,73 +2,49 @@
 <html lang="en">
 	<head>
 		<meta charset="UTF-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="referrer" content="no-referrer" />
 		<title>Sign in · Homelab PaaS</title>
-		<style>
-			:root {
-				color-scheme: dark;
-				font-family: system-ui, sans-serif;
-				background: #0d1015;
-				color: #e3e8ee;
-			}
-			body {
-				display: grid;
-				place-items: center;
-				min-height: 100svh;
-				margin: 0;
-			}
-			main {
-				box-sizing: border-box;
-				width: min(24rem, calc(100% - 2rem));
-				padding: 1.5rem;
-				border: 1px solid #282e38;
-				border-radius: 10px;
-				background: #131820;
-			}
-			h1 {
-				margin: 0 0 1.25rem;
-				font-size: 1.5rem;
-			}
-			nav {
-				display: grid;
-				gap: 0.75rem;
-			}
-			button,
-			a {
-				display: block;
-				padding: 0.7rem;
-				border: 1px solid #596778;
-				border-radius: 6px;
-				background: #202834;
-				color: inherit;
-				font: inherit;
-				text-align: center;
-				text-decoration: none;
-			}
-			button:enabled,
-			a[href] {
-				cursor: pointer;
-			}
-			button:disabled {
-				opacity: 0.65;
-			}
-			p {
-				margin: 1rem 0 0;
-			}
-			p:empty {
-				margin: 0;
-			}
-		</style>
+		<link rel="stylesheet" href="/src/login.css" />
 	</head>
 	<body>
 		<main>
+			<div class="brand">
+				<span class="brand-icon" aria-hidden="true">🍝</span>
+				<span>Homelab PaaS</span>
+			</div>
 			<h1>Sign in to Homelab PaaS</h1>
-			<nav aria-label="Sign-in options">
-				<a id="github-login" href="__PAAS_GITHUB_LOGIN_URL__">Continue with GitHub</a>
-				<button id="passkey-login" type="button" disabled>Sign in with a passkey</button>
-			</nav>
+			<form id="setup" hidden aria-describedby="setup-description">
+				<p id="setup-description">
+					Enter the code printed by the installer and create your administrator passkey.
+				</p>
+				<label for="setup-code">Setup code</label>
+				<input
+					id="setup-code"
+					name="code"
+					type="password"
+					autocomplete="one-time-code"
+					maxlength="128"
+					required
+				/>
+				<label for="username">Username</label>
+				<input
+					id="username"
+					name="username"
+					autocomplete="username"
+					autocapitalize="none"
+					spellcheck="false"
+					maxlength="64"
+					required
+				/>
+				<label for="email">Email</label>
+				<input id="email" name="email" type="email" autocomplete="email" maxlength="254" required />
+				<button id="create-passkey" type="submit" disabled>Create passkey</button>
+			</form>
+			<button id="passkey-login" type="button" hidden disabled>Sign in with a passkey</button>
 			<p id="login-status" role="status"></p>
-			<noscript><p>Enable JavaScript to sign in with a passkey.</p></noscript>
+			<button id="retry" type="button" hidden>Retry</button>
+			<noscript><p>Enable JavaScript to use your passkey.</p></noscript>
 		</main>
 		<script type="module" src="/src/login.ts"></script>
 	</body>

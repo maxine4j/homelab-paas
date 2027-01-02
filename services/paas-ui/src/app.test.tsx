@@ -44,9 +44,9 @@ test("Cluster Versions loads independently of the configuration snapshot", () =>
 	expect(html).not.toContain("Config unavailable");
 });
 
-test("direct navigation to Cluster Auth renders independently of the configuration snapshot", () => {
-	const route = parseRoute("#/cluster/auth");
-	expect(route).toEqual({ page: "cluster", tab: "auth" });
+test("direct navigation to Account renders independently of the configuration snapshot", () => {
+	const route = parseRoute("#/account");
+	expect(route).toEqual({ page: "account" });
 	expect(viewPaths(route).snapshot).toBeUndefined();
 	const html = renderToStaticMarkup(
 		<AppView
@@ -56,8 +56,8 @@ test("direct navigation to Cluster Auth renders independently of the configurati
 			logs={{}}
 		/>,
 	);
-	expect(html).toContain('href="#/cluster/auth" aria-current="page"');
-	expect(html).toContain("Loading account and passkey settings");
+	expect(html).toContain('href="#/account" aria-current="page"');
+	expect(html).toContain("Loading your account");
 	expect(html).not.toContain("Config unavailable");
 });
 
@@ -137,9 +137,10 @@ test("main navigation retains readable destinations with decorative icons", () =
 		/>,
 	);
 	const nav = html.match(/<nav aria-label="Main navigation"[^]*?<\/nav>/)?.[0] ?? "";
-	expect(nav.match(/<svg\b[^>]*aria-hidden="true"/g)).toHaveLength(2);
+	expect(nav.match(/<svg\b[^>]*aria-hidden="true"/g)).toHaveLength(3);
 	expect(nav).toMatch(/href="#\/services" aria-current="page"[^]*?<\/svg>Services<\/a>/);
 	expect(nav).toMatch(/href="#\/cluster"[^]*?<\/svg>Cluster<\/a>/);
+	expect(nav).toMatch(/href="#\/account"[^]*?<\/svg>Account<\/a>/);
 });
 
 test.each(["logs", "ingress-logs"] as const)("Cluster %s remains usable when configuration is unavailable", (tab) => {

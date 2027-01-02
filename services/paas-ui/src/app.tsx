@@ -6,12 +6,13 @@ import type {
 	UiServiceSummary,
 	UiServiceEvent,
 } from "@homelab-paas/shared-contracts";
-import { Layers, Server } from "lucide-react";
+import { Layers, Server, UserRound } from "lucide-react";
 
 import { GitRefreshControl } from "./components/git-refresh.tsx";
 import { ServiceDetailShell } from "./components/service-detail-shell.tsx";
 import { useApi } from "./hooks/use-api.ts";
 import { useRoute } from "./hooks/use-route.ts";
+import { AccountPage } from "./pages/account-page.tsx";
 import { ClusterPage } from "./pages/cluster-page.tsx";
 import { ResourceEventsPage } from "./pages/resource-events-page.tsx";
 import { ResourcePage } from "./pages/resource-page.tsx";
@@ -27,7 +28,7 @@ type ViewResult<T> = ApiResult<T> & { refresh(): void };
 export const viewPaths = (route: Route): { snapshot?: string; events?: string } => ({
 	snapshot:
 		route.page === "cluster"
-			? route.tab === "auth" || route.tab === "versions"
+			? route.tab === "versions"
 				? undefined
 				: "/cluster"
 			: route.page === "services"
@@ -105,13 +106,20 @@ export const AppView = ({
 					</span>
 				</a>
 				<nav aria-label='Main navigation'>
-					<a href='#/services' aria-current={route.page !== "cluster" ? "page" : undefined}>
+					<a
+						href='#/services'
+						aria-current={route.page !== "cluster" && route.page !== "account" ? "page" : undefined}
+					>
 						<Layers aria-hidden='true' />
 						Services
 					</a>
 					<a href='#/cluster' aria-current={route.page === "cluster" ? "page" : undefined}>
 						<Server aria-hidden='true' />
 						Cluster
+					</a>
+					<a href='#/account' aria-current={route.page === "account" ? "page" : undefined}>
+						<UserRound aria-hidden='true' />
+						Account
 					</a>
 				</nav>
 			</header>
@@ -120,6 +128,8 @@ export const AppView = ({
 					<nav className='breadcrumbs' aria-label='Breadcrumb'>
 						{route.page === "cluster" ? (
 							<span aria-current='page'>Cluster</span>
+						) : route.page === "account" ? (
+							<span aria-current='page'>Account</span>
 						) : route.page === "missing" ? (
 							<span aria-current='page'>Page not found</span>
 						) : (
@@ -162,7 +172,9 @@ export const AppView = ({
 					</nav>
 				</header>
 				<main id='main-content'>
-					{route.page === "cluster" ? (
+					{route.page === "account" ? (
+						<AccountPage />
+					) : route.page === "cluster" ? (
 						<ClusterPage
 							cluster={snapshot.data && "clusterId" in snapshot.data ? snapshot.data : undefined}
 							tab={route.tab}
@@ -252,7 +264,7 @@ export const AppView = ({
 				</main>
 				<footer>
 					<span title={buildSha}>Build {buildSha.slice(0, 7)}</span>
-					{!(route.page === "cluster" && route.tab === "auth") && (
+					{route.page !== "account" && (
 						<span aria-live='polite'>
 							{import.meta.env.MODE === "mock"
 								? "Mock snapshots"

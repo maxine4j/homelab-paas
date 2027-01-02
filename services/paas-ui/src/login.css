@@ -1,0 +1,113 @@
+:root {
+	color-scheme: dark;
+	font-family: system-ui, sans-serif;
+	background: #101218;
+	color: #e9edf4;
+}
+
+body {
+	min-height: 100svh;
+	display: grid;
+	place-items: center;
+	margin: 0;
+}
+
+main {
+	box-sizing: border-box;
+	width: min(28rem, calc(100% - 2rem));
+	margin: 2rem auto;
+	padding: clamp(1.25rem, 5vw, 2rem);
+	border: 1px solid #303642;
+	border-radius: 14px;
+	background: #181c24;
+}
+
+.brand {
+	display: flex;
+	align-items: center;
+	gap: 0.65rem;
+	font-size: 0.875rem;
+	font-weight: 600;
+	color: #c5cfdf;
+}
+
+.brand-icon {
+	display: grid;
+	place-items: center;
+	width: 2rem;
+	height: 2rem;
+	border: 1px solid #303642;
+	border-radius: 8px;
+	background: #131820;
+}
+
+h1 {
+	margin: 1rem 0;
+	font-size: 1.55rem;
+	line-height: 1.25;
+}
+
+p {
+	margin: 0 0 1rem;
+	color: #c5cfdf;
+	line-height: 1.5;
+}
+
+label {
+	display: block;
+	margin: 0.85rem 0 0.35rem;
+	font-weight: 500;
+}
+
+input,
+button {
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 44px;
+	padding: 0.6rem 0.75rem;
+	border-radius: 7px;
+	font: inherit;
+}
+
+input {
+	border: 1px solid #596477;
+	background: #10141c;
+	color: inherit;
+}
+
+button {
+	margin-top: 0.5rem;
+	border: 1px solid transparent;
+	background: #b3c9fa;
+	color: #101d36;
+	font-weight: 650;
+}
+
+form button {
+	margin-top: 1.25rem;
+}
+
+button:enabled {
+	cursor: pointer;
+}
+
+button:enabled:hover {
+	background: #c7d8ff;
+}
+
+button:disabled {
+	opacity: 0.65;
+}
+
+:focus-visible {
+	outline: 2px solid #a2bcf7;
+	outline-offset: 3px;
+}
+
+#login-status {
+	margin: 0.8rem 0 0;
+}
+
+#login-status:empty {
+	display: none;
+}

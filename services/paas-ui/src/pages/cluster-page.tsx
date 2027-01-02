@@ -1,11 +1,10 @@
 import type { UiCluster, UiLogs } from "@homelab-paas/shared-contracts";
-import { KeyRound, Network, Package, ScrollText, Settings } from "lucide-react";
+import { Network, Package, ScrollText, Settings } from "lucide-react";
 
 import { ConfigEditor } from "../components/config-editor.tsx";
 import { ContainerLogs } from "../components/container-logs.tsx";
 import { DetailTabs } from "../components/detail-tabs.tsx";
 import type { Route } from "../types.ts";
-import { AuthSettings } from "./auth-settings.tsx";
 import { PaasVersions } from "./paas-versions.tsx";
 import { TailscaleSettings } from "./tailscale-settings.tsx";
 
@@ -36,13 +35,10 @@ export const ClusterPage = ({
 				{ path: "", label: "Config", icon: Settings },
 				{ path: "/logs", label: "PaaS logs", icon: ScrollText },
 				{ path: "/ingress-logs", label: "Ingress logs", icon: Network },
-				{ path: "/auth", label: "Auth", icon: KeyRound },
 				{ path: "/versions", label: "Versions", icon: Package },
 			]}
 		/>
-		{tab === "auth" ? (
-			<AuthSettings />
-		) : tab === "versions" ? (
+		{tab === "versions" ? (
 			<PaasVersions />
 		) : tab !== "config" ? (
 			<section aria-label={tab === "logs" ? "PaaS logs" : "Ingress logs"}>

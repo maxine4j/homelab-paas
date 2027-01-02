@@ -6,14 +6,12 @@ export const parseRoute = (hash: string): Route => {
 	const parts = hash.replace(/^#/, "").split("/").filter(Boolean);
 	if (parts.length === 0 || (parts.length === 1 && parts.at(0) === "services")) return { page: "services" };
 	if (parts.length === 1 && parts.at(0) === "cluster") return { page: "cluster" };
+	if (parts.length === 1 && parts.at(0) === "account") return { page: "account" };
 	const clusterTab = parts.at(1);
 	if (
 		parts.length === 2
 		&& parts.at(0) === "cluster"
-		&& (clusterTab === "logs"
-			|| clusterTab === "ingress-logs"
-			|| clusterTab === "auth"
-			|| clusterTab === "versions")
+		&& (clusterTab === "logs" || clusterTab === "ingress-logs" || clusterTab === "versions")
 	)
 		return { page: "cluster", tab: clusterTab };
 	const serviceId = parts.at(1);

@@ -941,9 +941,30 @@ p {
 	padding: 24px;
 	min-width: 0;
 }
-.auth-settings {
+.account-settings {
 	display: grid;
 	gap: 16px;
+}
+.account-passkeys {
+	padding: 0;
+	list-style: none;
+}
+.account-passkeys li {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 12px;
+	padding: 12px 0;
+	border-bottom: 1px solid #303844;
+}
+.account-passkeys li div {
+	display: grid;
+	gap: 4px;
+}
+.account-passkeys li span {
+	color: #b4c1d3;
+	font-size: 0.875rem;
 }
 .resource-link {
 	display: flex;
