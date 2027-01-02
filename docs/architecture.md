@@ -12,11 +12,13 @@ The stack consists of:
 - Envoy for external ingress, inter-service routing, and load balancing.
 - A single TypeScript/Node.js control-plane container.
 
-The control plane manages Git reconciliation, Docker resources, Envoy configuration, GitHub authentication, JWT sessions, managed resource credentials, and TLS certificates. It also serves the [management UI and API](management-ui.md), whose dedicated Koa router delegates aggregation to an injected frontend service. Platform configuration edits and secret-redaction rules belong to the configuration service.
+The control plane manages Git reconciliation, Docker resources, Envoy configuration, Tailscale enrollment, DigitalOcean DNS, TLS certificates and managed resource credentials. It serves the [management UI and API](management-ui.md) on the tailnet. The Koa router delegates aggregation to an injected frontend service. Platform configuration edits and secret redaction belong to the configuration service.
+
+Only the [installer](../prod/README.md) initializes authentication storage. SQLite holds setup state, users, passkeys and revocable sessions. Startup requires an existing database bound to the configured base domain. [First sign-in](management-ui.md#first-sign-in) creates the administrator. Deployment state stays in YAML.
 
 The Docker client exposes low-level network, container, and image operations through platform-owned types. It validates Engine responses and translates failures into sanitized typed errors. Inspection returns absence explicitly; callers decide whether missing resources are acceptable. The Docker service owns platform labels, naming, image resolution, and service-scoped container and network helpers. Container queries include stopped containers and validate deployment identity labels. Lifecycle operations verify ownership; stopping or removing an absent container succeeds. Service-network preparation validates the cluster's control-plane and Envoy identities before creating or attaching resources. Reconcilers use these helpers to observe actual state and compare it with the descriptor's desired state. `ReconcilerService` fetches committed descriptors through the Git service, validates them, and delegates to resource reconcilers. `start.ts` composes these layers with deployment strategies and networking. Reconciliation and management inspection share the [three-tier Git cache](reconciliation-and-deployments.md#shared-git-cache); remote refresh and health/retry reconciliation run on independent schedules.
 
-[Production installation](../prod/README.md) starts a standalone control-plane container. The platform manages Envoy, the optional Tailscale gateway, and application workloads through Docker Engine. Docker Compose bootstraps the [local development](development.md#local-container-environment) and test environments.
+[Production installation](../prod/README.md) starts a standalone control-plane container. It manages one Envoy, one Tailscale gateway and the application workloads through Docker Engine. [Development](development.md#local-container-environment) and container tests use the same infrastructure lifecycle.
 
 Independent health and management inspection share an injected backend [runtime observation component](reconciliation-and-deployments.md#shared-runtime-observations). Deployment and ownership operations keep fresh Docker observations. The [reconciliation scheduler and desired-input cache](reconciliation-and-deployments.md#targeted-scheduling-and-desired-inputs) serialize affected services and recover persisted retry deadlines without periodic healthy-service deployment passes. Management/observational change notifications remain separate from desired-input scheduling, so updating a snapshot cannot request a deployment.
 
@@ -28,7 +30,7 @@ The platform supports:
 
 - Git-managed service descriptors.
 - Web, static, worker, PostgreSQL, RabbitMQ, and dashboard resources.
-- Authenticated or public HTTP ingress.
+- HTTPS ingress with independent network and authentication choices per web or static resource.
 - Inter-service HTTP communication through Envoy.
 - Recreate and surge deployments.
 - Multiple web or worker replicas.
@@ -40,46 +42,36 @@ The initial version excludes multi-host scheduling, internal authorization, back
 
 ## Configuration and filesystem layout
 
-The platform reads its configuration from:
-
-```text
-/etc/homelab-paas/config.yaml
-```
-
-Host paths:
-
-| Path                                                                   | Purpose                                                             |
+| Host path                                                              | Purpose                                                             |
 | ---------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `/etc/homelab-paas/config.yaml`                                        | Platform configuration and credentials                              |
-| `/etc/homelab-paas/env/{serviceId}.env`                                | User-managed service secrets                                        |
-| `/etc/homelab-paas/grafana/{serviceId}/`                               | Generated Grafana dashboard files and publication manifests         |
-| `/var/homelab-paas/{serviceId}/resources/{resourceId}/`                | Platform-managed resource storage                                   |
-| `/var/homelab-paas/{serviceId}/volumes/`                               | Named and resource-scoped application volume storage                |
-| `/var/homelab-paas/{serviceId}/resources/{resourceId}/credentials.env` | Platform-generated resource credentials                             |
-| `/var/homelab-paas/{serviceId}/{state,events,health,routes}.yaml`      | Service-owned control-plane state                                   |
-| `/var/homelab-paas/_paas/git/{repositoryHash}/repo.git/`               | Shared bare Git repository                                          |
-| `/var/homelab-paas/_paas/auth/passkeys.sqlite`                         | Persistent passkey credentials and WebAuthn user handles            |
-| `/var/homelab-paas/_paas/ingress-dns.yaml`                             | Retained ingress DNS ownership, pending changes and action outcomes |
-| `/var/homelab-paas/_paas/ingress-dns-actions.yaml`                     | Host-local operator requests for ingress DNS ownership              |
-| `/var/homelab-paas/_paas/`                                             | Shared platform data                                                |
-| `/var/homelab-paas/_paas/envoy/`                                       | Generated Envoy bootstrap, discovery and TLS files                  |
-| `/var/homelab-paas/_paas/envoy/ingress.pem`                            | TLS certificate chain and private key                               |
-| `/var/homelab-paas/{serviceId}/static/{resourceId}/`                   | Published static bundle files                                       |
+| `/etc/paas/config.yaml`                                                | Platform configuration and credentials                              |
+| `/etc/paas/env/{serviceId}.env`                                        | User-managed service secrets                                        |
+| `/var/lib/paas/platform/auth/auth.sqlite`                              | Users, passkeys, sessions and onboarding                            |
+| `/var/lib/paas/platform/envoy/`                                        | Generated Envoy bootstrap and discovery                             |
+| `/var/lib/paas/platform/grafana/dashboards/{serviceId}/`               | Generated dashboard JSON and publication manifests                  |
+| `/var/lib/paas/platform/git/{repositoryHash}/repo.git/`                | Shared bare Git repository                                          |
+| `/var/lib/paas/platform/ingress-dns.yaml`                              | Retained ingress DNS ownership, pending changes and action outcomes |
+| `/var/lib/paas/platform/ingress-dns-actions.yaml`                      | Host-local operator requests for ingress DNS ownership              |
+| `/var/lib/paas/platform/tailscale/`                                    | Gateway enrollment, daemon state and forwarding configuration       |
+| `/var/lib/paas/platform/telemetry/`                                    | Metrics transport credentials                                       |
+| `/var/lib/paas/platform/tls/`                                          | ACME account key and the `ingress/` certificate and SDS files       |
+| `/var/lib/paas/platform/update/`                                       | Image pin, current attempt and release history                      |
+| `/var/lib/paas/services/{serviceId}/resources/{resourceId}/`           | Managed resource storage and generated `credentials.env`            |
+| `/var/lib/paas/services/{serviceId}/volumes/`                          | Named and resource-scoped application volumes                       |
+| `/var/lib/paas/services/{serviceId}/{state,events,health,routes}.yaml` | Service checkpoints, events, sampled health and desired routes      |
+| `/var/lib/paas/services/{serviceId}/static/`                           | Published static bundles and manifests                              |
+| `/run/paas/envoy-admin/`, `/run/paas/static-ingress/`                  | Unix sockets recreated on startup                                   |
 
-The control-plane container mounts the Docker socket and the required configuration and state directories. Paths supplied to Docker for bind mounts refer to the **host filesystem**.
+The control plane mounts `/etc/paas`, `/var/lib/paas`, `/run/paas` and the Docker socket. It resolves generated bind sources through the control plane’s actual host mounts. Explicit absolute host paths name the Docker host filesystem directly. See [volume configuration](configuration.md#volumes-and-resource-limits).
 
-Service-owned checkpoints, events, sampled health and desired routes live in `{serviceId}/{state,events,health,routes}.yaml`. Static publication manifests live beside their resource directories in `{serviceId}/static/`. Dashboard publication writes `/etc/homelab-paas/grafana/{serviceId}/{uid}.json` files with `{uid}.meta` sidecars; Grafana mounts only that subtree, read-only, and discovers the files through file provisioning. See [dashboard publication](reconciliation-and-deployments.md#dashboard-publication). The `_paas` namespace holds shared platform data, including the Node.js SQLite database for [passkey credentials](networking-and-auth.md#github-passkeys-and-jwt-sessions). Generated artifacts in both namespaces are subject to [six-hour cleanup](reconciliation-and-deployments.md#docker-disk-cleanup); application data and credentials are retained. Envoy mounts `_paas/envoy/` read-only and a separate writable [admin socket directory](networking-and-auth.md#networking). Its generated `envoy.yaml` bootstrap, `cds.yaml`, `lds.yaml`, `rds-*.yaml`, `sds.yaml` and `ingress.pem` all live there; the ACME account key remains outside that mount at `_paas/acme-account.pem`. Startup generates the bootstrap before reporting the control plane healthy. There is no filesystem migration or legacy read fallback.
+Envoy mounts `platform/envoy/` and `platform/tls/ingress/` read-only. Its writable admin socket directory is separate from the read-only ingress socket directory. Grafana mounts only the generated dashboard tree read-only. Its application data lives in a service volume. See [dashboard publication](reconciliation-and-deployments.md#dashboard-publication).
 
-Application volumes support generated resource-scoped storage, service-scoped named storage, and explicit absolute Docker host paths. See [configuration](configuration.md#volumes-and-resource-limits) for path resolution, mount semantics and operator responsibilities.
+Startup creates the storage and socket directories. Platform state, runtime directories and secret directories use mode `0700`. Configuration and credential files use mode `0600`. The dashboard tree is readable by the Grafana runtime through its dedicated bind mount.
 
-Configuration and credential files must have restricted permissions. Secrets must not appear in status responses. Operator logs retain full failure diagnostics under the [backend logging contract](development.md#backend-logging).
-
-Both ingress DNS files survive service removal. Keep the atomic mode-`0600` ownership file with the platform state. Use the [ingress DNS runbook](networking-and-auth.md#tailscale-ingress-dns) to manage ownership through the actions file.
+The [six-hour cleanup](reconciliation-and-deployments.md#docker-disk-cleanup) reclaims generated artifacts and retains application data and credentials. DNS ownership and operator requests survive service removal. Status responses omit secrets. See the [backend logging contract](development.md#backend-logging).
 
 ### Tailscale gateway state
 
-The cluster-bound enrollment record lives at `/var/homelab-paas/_paas/tailscale/enrollment.json`. Keep it alongside the corresponding `node/` daemon state, which contains private node credentials. The gateway mounts only `node/` and the generated `forward/` directory. Enrollment records, daemon state and archived state are retained by cleanup. Directories use mode `0700` and credential and record files use `0600`.
-
-To back up or restore a gateway, disable it and wait for the gateway container to be removed. Back up or restore `enrollment.json` and the corresponding `node/` together with their original permissions and ownership for the same cluster ID. Re-enable with `tailscale: {}`. Keep backup copies protected as credentials. Losing both the record and daemon state is indistinguishable from a fresh installation without an external record.
+The enrollment record at `/var/lib/paas/platform/tailscale/enrollment.json` is bound to the cluster and retained together with the corresponding `node/` daemon state. The gateway mounts only `node/` and the generated `forward/` directory. Preserve their ownership and permissions with the rest of the platform state.
 
 See [configuration](configuration.md) for input formats, [networking and authentication](networking-and-auth.md) for traffic and identity, [reconciliation and deployments](reconciliation-and-deployments.md) for lifecycle behaviour, and [managed resources](managed-resources.md) for database and broker presets.

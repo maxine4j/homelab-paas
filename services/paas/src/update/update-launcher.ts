@@ -8,6 +8,7 @@ import type {
 	DockerControlPlaneImage,
 } from "../docker/types.ts";
 import type { IVersionDiscovery } from "../releases/version-discovery.ts";
+import { configDirectory, dataDirectory } from "../store/platform-paths.ts";
 import { createLogger } from "../util/logger.ts";
 import type { BootstrapSnapshot, UpdateRecovery } from "./types.ts";
 import { updateAttemptIdPattern, updateImagePattern } from "./types.ts";
@@ -60,7 +61,7 @@ export interface IUpdateLauncher {
 	pruneUnused(): Promise<number | undefined>;
 }
 
-const helperTargets = ["/etc/homelab-paas", "/var/homelab-paas", "/var/run/docker.sock"];
+const helperTargets = [configDirectory, dataDirectory, "/var/run/docker.sock"];
 const neverStarted = /^0001-01-01T00:00:00(?:\.0+)?Z$/;
 
 export class UpdateLauncher implements IUpdateLauncher {

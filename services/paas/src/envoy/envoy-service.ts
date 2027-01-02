@@ -10,6 +10,7 @@ import type { PlatformIngress } from "../ingress/types.ts";
 import { routeBinding, routeBindingHeader } from "../reconciler/networking/route-binding.ts";
 import type { Endpoint } from "../reconciler/networking/types.ts";
 import { authSocket, platformSocket, staticSocket } from "../store/internal-storage.ts";
+import { ingressTlsDirectory } from "../store/platform-paths.ts";
 import type { IEnvoyClient } from "./envoy-client.ts";
 import { EnvoyClientError } from "./types.ts";
 
@@ -608,7 +609,7 @@ const tlsTransport = {
 				{
 					name: "ingress",
 					sds_config: {
-						path_config_source: { path: "/var/homelab-paas/_paas/envoy/sds.yaml" },
+						path_config_source: { path: `${ingressTlsDirectory}/sds.yaml` },
 					},
 				},
 			],

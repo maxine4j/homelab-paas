@@ -25,11 +25,7 @@ const preparing: UiPaasUpdateAttempt = {
 	startedAt: time,
 	updatedAt: time,
 };
-const binds = [
-	"/test/etc:/etc/homelab-paas:z",
-	"/test/var:/var/homelab-paas:rw,z",
-	"/var/run/docker.sock:/var/run/docker.sock",
-];
+const binds = ["/test/etc:/etc/paas:z", "/test/var:/var/lib/paas:rw,z", "/var/run/docker.sock:/var/run/docker.sock"];
 
 const fixture = (targetVersion = preparing.targetVersion) => {
 	let latest: UiPaasUpdateAttempt | undefined;

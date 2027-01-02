@@ -1,4 +1,5 @@
 import type { ServiceDescriptor, StaticResource, WebResource } from "@homelab-paas/shared-contracts";
+import { defaultIngressNetwork, primaryIngressResourceId } from "@homelab-paas/shared-contracts";
 
 import type { Endpoint } from "./types.ts";
 
@@ -15,10 +16,7 @@ export interface IResourceRoutingPolicy {
 
 export class ResourceRoutingPolicy implements IResourceRoutingPolicy {
 	primaryResource(resources: ServiceDescriptor["resources"]): string | undefined {
-		const routable = Object.entries(resources).flatMap(([id, resource]) =>
-			resource.type === "web" || resource.type === "static" ? [{ id, primary: resource.primary }] : [],
-		);
-		return (routable.length === 1 ? routable.at(0) : routable.find((resource) => resource.primary === true))?.id;
+		return primaryIngressResourceId(resources);
 	}
 
 	webEndpoint(resource: WebResource, address: string): Endpoint {
@@ -26,7 +24,7 @@ export class ResourceRoutingPolicy implements IResourceRoutingPolicy {
 			address,
 			port: resource.ingress.port,
 			healthcheckPath: resource.healthcheckUrl ?? undefined,
-			network: resource.ingress.network ?? "internet",
+			network: resource.ingress.network ?? defaultIngressNetwork,
 			auth: resource.ingress.auth ?? true,
 			primary: resource.primary ?? true,
 		};
@@ -38,7 +36,7 @@ export class ResourceRoutingPolicy implements IResourceRoutingPolicy {
 			address: "127.0.0.1",
 			port: 8081,
 			static: true,
-			network: resource.ingress?.network ?? "internet",
+			network: resource.ingress?.network ?? defaultIngressNetwork,
 			auth: resource.ingress?.auth ?? true,
 			primary: resource.primary ?? false,
 		};

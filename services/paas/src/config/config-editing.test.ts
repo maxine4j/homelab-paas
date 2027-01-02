@@ -2,9 +2,10 @@ import type { JsonValue } from "@homelab-paas/shared-contracts";
 import { expect, test, vi } from "vitest";
 
 import { ChangeBus } from "../events/change-bus.ts";
+import type { FileWriteOptions } from "../util/file.ts";
 import { createTestPaasConfig, testConfigValue } from "../util/test/config.ts";
-import { captureLogs } from "../util/test/logs.ts";
 import { PaasConfig } from "./paas-config.ts";
+import type { PlatformConfig } from "./types.ts";
 
 test("publishes validated configuration changes and avoids restarting live streams for unchanged reloads", async () => {
 	const changes = new ChangeBus();
@@ -77,12 +78,16 @@ test("service token edits preserve redacted tokens, support replacement and remo
 	).rejects.toMatchObject({ kind: "invalid" });
 });
 
-const fixture = async (environment: Record<string, string> = {}, value = testConfigValue()) => {
+type ConfigInput = Pick<PlatformConfig, "ingress" | "dns" | "services">
+	& Partial<Pick<PlatformConfig, "git" | "reconciliation" | "releaseTrack">>;
+
+const fixture = async (value: ConfigInput = testConfigValue()) => {
 	let content = JSON.stringify(value);
-	const write = vi.fn(async (_path: string, data: string | Uint8Array) => {
+	const write = vi.fn(async (_path: string, data: string | Uint8Array, options?: FileWriteOptions) => {
+		await options?.beforeRename?.();
 		content = String(data);
 	});
-	const config = createTestPaasConfig(async () => content, environment, write);
+	const config = createTestPaasConfig(async () => content, {}, write);
 	await config.load();
 	return {
 		config,
@@ -94,115 +99,103 @@ const fixture = async (environment: Record<string, string> = {}, value = testCon
 	};
 };
 
-test("generic edits preserve a host-supplied enrollment key and reject changes to enrollment and ingress", async () => {
-	const enabled = { ...testConfigValue(), tailscale: { authKey: "initial-enrollment-key" } };
-	const { config, disk, replace, write } = await fixture({ TAILSCALE_AUTH_KEY: "ignored-env-key" }, enabled);
-	const save = (path: string, value: JsonValue) =>
-		config.updateConfig({ revision: config.getEditableConfig().revision, changes: [{ path, value }] });
-	const snapshot = config.getEditableConfig();
-	expect(snapshot.fields).toContainEqual({
-		path: "tailscale.authKey",
-		kind: "secret",
-		configured: true,
-		managedByEnvironment: false,
-		readOnly: true,
+test("edits defaults with no optional sections in the YAML and keeps the base domain read-only", async () => {
+	const { config, disk } = await fixture({
+		ingress: { baseDomain: "example.test" },
+		dns: { digitalOcean: { apiToken: "token" } },
+		services: {},
 	});
-	expect(snapshot.config).toMatchObject({ tailscale: { authKey: "[redacted]" } });
-	const accepted = await save("git.pollIntervalSeconds", 30);
-	expect(disk()).toContain(enabled.tailscale.authKey);
-	expect(JSON.stringify(accepted)).not.toContain(enabled.tailscale.authKey);
-	expect(config.redact(`key ${enabled.tailscale.authKey}`)).toBe("key [redacted]");
-	for (const value of ["replacement-enrollment-key", "", "  ", "failed-enrollment-key\n", "[redacted]", null])
-		await expect(save("tailscale.authKey", value)).rejects.toMatchObject({ kind: "invalid" });
-	await expect(save("ingress.management.network", "tailscale")).rejects.toMatchObject({ kind: "invalid" });
-	expect(write).toHaveBeenCalledTimes(1);
-	expect(config.getEditableConfig()).toEqual(accepted);
-
-	const logs = captureLogs();
-	try {
-		for (const candidate of [
-			JSON.stringify({ ...enabled, ingress: { ...enabled.ingress, management: { network: "tailscale" } } }),
-			"tailscale:\n  authKey: [failed-enrollment-key\n",
-		]) {
-			replace(candidate);
-			await config.reload();
-			expect(config.getEditableConfig()).toEqual(accepted);
-		}
-	} finally {
-		logs.restore();
-	}
-	expect(logs.lines.join("")).not.toMatch(/(?:initial|replaced|failed)-enrollment-key/);
-	const disabled = await fixture();
+	const snapshot = config.getEditableConfig();
+	expect(snapshot.fields).toContainEqual(expect.objectContaining({ path: "ingress.baseDomain", readOnly: true }));
 	await expect(
-		disabled.config.updateConfig({
-			revision: disabled.config.getEditableConfig().revision,
-			changes: [{ path: "tailscale.authKey", value: "new-enrollment-key" }],
+		config.updateConfig({
+			revision: snapshot.revision,
+			changes: [{ path: "ingress.baseDomain", value: "other.example.test" }],
 		}),
 	).rejects.toMatchObject({ kind: "invalid" });
-	disabled.replace(JSON.stringify(enabled));
-	await disabled.config.reload();
-	expect(disabled.config.getEditableConfig().config).toMatchObject({ tailscale: { authKey: "[redacted]" } });
+	const saved = await config.updateConfig({
+		revision: snapshot.revision,
+		changes: [
+			{ path: "git.operationTimeoutSeconds", value: 30 },
+			{ path: "reconciliation.retryBackoffSeconds", value: 15 },
+			{ path: "dns.publicIngressTarget", value: "proxy.example.org" },
+		],
+	});
+	expect(saved.config).toMatchObject({
+		git: { pollIntervalSeconds: 300, operationTimeoutSeconds: 30 },
+		reconciliation: { retryBackoffSeconds: 15, maxRetryBackoffSeconds: 60 },
+		dns: { publicIngressTarget: "proxy.example.org" },
+	});
+	expect(disk()).not.toMatch(/300|maxRetryBackoffSeconds/);
+	await config.updateConfig({
+		revision: saved.revision,
+		changes: [{ path: "dns.publicIngressTarget", value: "" }],
+	});
+	expect(config.getDnsConfig().publicIngressTarget).toBeUndefined();
+	expect(disk()).not.toContain("publicIngressTarget");
 });
 
 test("configuration owns redacted snapshots and replacement-only secret metadata", async () => {
 	const { config } = await fixture();
 	const snapshot = config.getEditableConfig();
-	expect(snapshot.config).toMatchObject({ auth: { github: { clientSecret: "[redacted]" } } });
-	expect(snapshot.fields.find((field) => field.path === "auth.session.signingKey")).toMatchObject({
+	expect(snapshot.config).toMatchObject({ dns: { digitalOcean: { apiToken: "[redacted]" } } });
+	expect(snapshot.fields.find((field) => field.path === "dns.digitalOcean.apiToken")).toMatchObject({
 		kind: "secret",
 		configured: true,
 	});
-	expect(JSON.stringify(snapshot)).not.toContain("a".repeat(32));
-	expect(config.redact("Bearer token and secret")).toBe("Bearer [redacted] and [redacted]");
+	expect(config.redact("Bearer token")).toBe("Bearer [redacted]");
 	snapshot.fields.length = 0;
 	expect(config.getEditableConfig().fields.length).toBeGreaterThan(0);
 });
 
-test("save persists YAML before publishing state and preserves untouched credentials", async () => {
+test("save persists YAML before publishing state and redacts replacement credentials", async () => {
 	const f = await fixture();
 	const snapshot = f.config.getEditableConfig();
 	const saved = await f.config.updateConfig({
 		revision: snapshot.revision,
 		changes: [
 			{ path: "git.pollIntervalSeconds", value: 17 },
-			{ path: "auth.github.clientSecret", value: "replacement-secret" },
+			{ path: "dns.digitalOcean.apiToken", value: "replacement-secret" },
 		],
 	});
-	expect(f.write).toHaveBeenCalledWith("/etc/homelab-paas/config.yaml", expect.any(String), { mode: 0o600 });
+	expect(f.write).toHaveBeenCalledWith("/etc/paas/config.yaml", expect.any(String), {
+		mode: 0o600,
+		beforeRename: expect.any(Function),
+	});
 	expect(f.disk()).toContain("replacement-secret");
 	expect(f.config.getGitConfig().pollIntervalSeconds).toBe(17);
-	expect(f.config.getAuthConfig()?.session.signingKey).toBe("a".repeat(32));
+	expect(f.config.getDnsConfig().digitalOcean.apiToken).toBe("replacement-secret");
 	expect(JSON.stringify(saved)).not.toContain("replacement-secret");
 	await f.config.reload();
 	expect(f.config.getGitConfig().pollIntervalSeconds).toBe(17);
 });
 
-test("persists the release track when the YAML omits the stable default", async () => {
+test("persists the release track when the YAML omits the latest default", async () => {
 	const f = await fixture();
 	const snapshot = f.config.getEditableConfig();
-	expect(snapshot.fields).toContainEqual(expect.objectContaining({ path: "releaseTrack", value: "stable" }));
+	expect(snapshot.fields).toContainEqual(expect.objectContaining({ path: "releaseTrack", value: "latest" }));
 	const saved = await f.config.updateConfig({
 		revision: snapshot.revision,
-		changes: [{ path: "releaseTrack", value: "latest" }],
+		changes: [{ path: "releaseTrack", value: "stable" }],
 	});
-	expect(f.disk()).toContain("releaseTrack: latest");
+	expect(f.disk()).toContain("releaseTrack: stable");
 	await f.config.reload();
 	expect(f.config.getEditableConfig()).toEqual(saved);
-	expect(saved.config).toMatchObject({ releaseTrack: "latest" });
+	expect(saved.config).toMatchObject({ releaseTrack: "stable" });
 	await expect(
 		f.config.updateConfig({ revision: saved.revision, changes: [{ path: "releaseTrack", value: "nightly" }] }),
 	).rejects.toMatchObject({ kind: "invalid" });
 });
 
-test("failed persistence and invalid, restart-required or environment-managed edits retain disk and state", async () => {
-	const f = await fixture({ ACME_EMAIL: "managed@example.test" });
+test("failed persistence and invalid or removed settings retain disk and state", async () => {
+	const f = await fixture();
 	const snapshot = f.config.getEditableConfig();
 	for (const change of [
 		{ path: "git.pollIntervalSeconds", value: 0 },
 		{ path: "metadata.clusterId", value: "changed" },
-		{ path: "tls.acme.email", value: "other@example.test" },
+		{ path: "tailscale.authKey", value: "rejected-key" },
 		{ path: "__proto__.polluted", value: true },
-		{ path: "auth.github.clientSecret", value: "" },
+		{ path: "dns.digitalOcean.apiToken", value: "" },
 	]) {
 		await expect(f.config.updateConfig({ revision: snapshot.revision, changes: [change] })).rejects.toMatchObject({
 			kind: "invalid",
@@ -233,19 +226,23 @@ test("stale and externally modified configurations cannot overwrite newer settin
 	expect(f.write).toHaveBeenCalledTimes(1);
 });
 
-test("environment values never get copied into YAML when saving another field", async () => {
-	const f = await fixture({ GITHUB_CLIENT_SECRET: "environment-only-secret" });
+test("detects an external edit made immediately before atomic replacement", async () => {
+	const f = await fixture();
 	const snapshot = f.config.getEditableConfig();
-	expect(snapshot.fields.find((field) => field.path === "auth.github.clientSecret")).toMatchObject({
-		managedByEnvironment: true,
-		readOnly: true,
+	const write = f.write.getMockImplementation()!;
+	const external = JSON.stringify({ ...testConfigValue(), releaseTrack: "stable" });
+	f.write.mockImplementationOnce(async (...args) => {
+		f.replace(external);
+		await write(...args);
 	});
-	await f.config.updateConfig({
-		revision: snapshot.revision,
-		changes: [{ path: "git.pollIntervalSeconds", value: 9 }],
-	});
-	expect(f.disk()).not.toContain("environment-only-secret");
-	expect(f.config.getAuthConfig()?.github.clientSecret).toBe("environment-only-secret");
+	await expect(
+		f.config.updateConfig({
+			revision: snapshot.revision,
+			changes: [{ path: "git.pollIntervalSeconds", value: 9 }],
+		}),
+	).rejects.toMatchObject({ kind: "conflict" });
+	expect(f.disk()).toBe(external);
+	expect(f.config.getEditableConfig()).toEqual(snapshot);
 });
 
 test("the service rejects empty edits and duplicate paths regardless of its entry point", async () => {

@@ -2,10 +2,11 @@ import { dirname, join } from "node:path";
 
 import { z } from "zod";
 
+import { platformDirectory } from "../store/platform-paths.ts";
 import type * as file from "../util/file.ts";
 import type { EnrollmentRecord } from "./types.ts";
 
-export const gatewayDirectory = "/var/homelab-paas/_paas/tailscale";
+export const gatewayDirectory = join(platformDirectory, "tailscale");
 export const forwardingConfig = {
 	TCP: {
 		"80": { TCPForward: "envoy-target:18080" },

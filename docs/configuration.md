@@ -8,68 +8,54 @@ All platform and descriptor YAML is parsed through the canonical backend YAML ut
 
 Static frontend bundles are also supported, including services containing only static resources. Their minimal configuration and repository confinement rules are defined in [static resources](#static-resources). Static ingress uses the same auth/TLS requirements as web ingress.
 
-The current runtime supports one or more workload resources per service: any number of `web` resources with one replica each, and any number of `worker` resources with positive integer replica counts. Worker-only services are supported without auth/TLS. Both workload types support `recreate` or `surge` deployment. Descriptors use the schema below with only `version`, `metadata`, and `resources` at the top level. Runtime-supported web fields are `type`, `image`, `ingress`, `primary`, optional `replicas: 1`, `rolloutStrategy` (`recreate` or `surge`), `healthcheckUrl`, `command`, literal or secret-reference `env` values, `volumes`, `metrics`, `hostPorts`, `devices`, `supplementaryGroups`, `limits`, and `termination.timeoutSeconds` (default 30, maximum 300). Workers support the same application settings, with `healthcheckPort` instead of `ingress`, multiple replicas, and optional `metricsScraper`. Unknown fields fail descriptor validation; unsupported runtime features fail a separate capability check before changing workloads. The public TypeScript types, Zod schema, and `parseDescriptor` validator in `@homelab-paas/shared-contracts` describe the complete service descriptor contract below. Platform configuration, runtime capability checks, and deployment state stay in the backend.
+The current runtime supports one or more workload resources per service: any number of `web` resources with one replica each, and any number of `worker` resources with positive integer replica counts. Worker-only services do not publish ingress. Both workload types support `recreate` or `surge` deployment. Descriptors use the schema below with only `version`, `metadata`, and `resources` at the top level. Runtime-supported web fields are `type`, `image`, `ingress`, `primary`, optional `replicas: 1`, `rolloutStrategy` (`recreate` or `surge`), `healthcheckUrl`, `command`, literal or secret-reference `env` values, `volumes`, `metrics`, `hostPorts`, `devices`, `supplementaryGroups`, `limits`, and `termination.timeoutSeconds` (default 30, maximum 300). Workers support the same application settings, with `healthcheckPort` instead of `ingress`, multiple replicas, and optional `metricsScraper`. Unknown fields fail descriptor validation; unsupported runtime features fail a separate capability check before changing workloads. The public TypeScript types, Zod schema, and `parseDescriptor` validator in `@homelab-paas/shared-contracts` describe the complete service descriptor contract below. Platform configuration, runtime capability checks, and deployment state stay in the backend.
 
 Managed databases/brokers, egress, web replicas beyond one, and removal of individual resources from descriptors are deferred. Removing a service from platform configuration triggers [orphaned workload cleanup](reconciliation-and-deployments.md#removal). See [workload ingress](#workload-ingress) for network and authentication requirements. The remaining service examples include capabilities beyond the deployed runtime.
 
 Both workload types also support explicit [TCP and UDP host ports](#host-ports), restricted to one replica and recreate deployment, and optional [privileged mode](#privileged-mode).
 
-At startup and on reload, supplied environment variables override the corresponding YAML fields before validation:
+## Platform configuration
 
-| Environment variable     | YAML field                     |
-| ------------------------ | ------------------------------ |
-| `GITHUB_CLIENT_ID`       | `auth.github.clientId`         |
-| `GITHUB_CLIENT_SECRET`   | `auth.github.clientSecret`     |
-| `SESSION_SIGNING_KEY`    | `auth.session.signingKey`      |
-| `DIGITALOCEAN_API_TOKEN` | `tls.dns.credentials.apiToken` |
-| `ACME_EMAIL`             | `tls.acme.email`               |
-
-Unset variables preserve YAML values; empty overrides fail validation when their section is configured. Environment credentials alone do not enable authentication or TLS. The YAML must still contain the corresponding sections, GitHub allowlist and session settings. Keep local credentials in the ignored Compose `.env` file; see [development](development.md#local-container-environment).
-
-Platform configuration contains `version: 1`, `metadata.clusterId`, `ingress.baseDomain`, optional `ingress.httpPort` (default 80), `git`, `reconciliation`, and `services`. The `auth` and `tls` sections shown below are optional together; supplying only one fails startup. With both enabled, `ingress.httpsPort` defaults to 443 and HTTP redirects to HTTPS. HTTP and HTTPS ports must differ. Without auth/TLS, `httpsPort` is rejected and public HTTP remains available for local development. Polling, operation timeout, and retry bounds are positive integer seconds. `git.pollIntervalSeconds` is the single configurable Git refresh interval and defaults to `300` (five minutes). It applies live after configuration reload and includes committed local-source discovery. Desired-input changes and persisted retry deadlines use [targeted scheduling](reconciliation-and-deployments.md#targeted-scheduling-and-desired-inputs). Health polling and management state refresh use the separate platform-owned [resource-health cadence](reconciliation-and-deployments.md#resource-health).
-
-Migration: the temporary `git.fetchIntervalSeconds` field is removed and rejected. Remove it from configurations that adopted it, and put the desired remote fetch interval in `git.pollIntervalSeconds`. Existing explicit `pollIntervalSeconds` values remain unchanged; operators can raise former short health-poll values to `300` to reduce Git traffic. There is no configurable health interval.
-
-The optional top-level `releaseTrack` selects the control-plane release track for [Cluster → Versions](management-ui.md#paas-version-discovery). It accepts `stable` (default) or `latest` and is editable without restarting.
-
-GitHub client ID, client secret, and a nonempty username allowlist are required when authentication is enabled. Username matching is case-insensitive. Register the [server-derived OAuth callback](networking-and-auth.md#github-passkeys-and-jwt-sessions) in the GitHub OAuth application. The service ID `auth` is reserved in this mode. Session issuer, audience, signing key (at least 32 characters), and positive integer lifetime in seconds are required. TLS requires an ACME email and DigitalOcean API token. Provider selection is fixed to `digitalocean`. See [TLS](networking-and-auth.md#tls) for platform-owned certificate paths, the ACME directory and renewal timing.
-
-`tls.dns.reconcileIngress` defaults to `true` and manages exact DigitalOcean DNS records for confirmed platform hostnames, web and static workloads, and primary aliases. PaaS discovers the public IPv4 address automatically. An optional `tls.dns.publicIngressTarget` sets an explicit IPv4 address, IPv6 address, or DDNS hostname outside `ingress.baseDomain` for deployments with a separate public ingress address. Use an IP address if `baseDomain` is a DigitalOcean zone apex. With `reconcileIngress: false`, `tls.dns.reconcileTailscale` can still enable tailnet-only reconciliation with explicit adoption. It defaults to `false`. See the [ingress DNS runbook](networking-and-auth.md#tailscale-ingress-dns) for discovery, ownership, and recovery.
-
-For normal remotes, `branch` defaults to `main` and `descriptorPath` defaults to `{serviceId}.sd.yaml` relative to the repository root. Git fetches the configured branch into platform-owned repositories and reads the descriptor at its resolved commit.
-
-The magic remote `local` reads an existing Git repository on the control-plane container's filesystem. It requires an absolute `descriptorPath`; the enclosing repository is discovered with Git. An omitted branch means the mounted repository's `HEAD`, including its currently checked-out branch. An explicit branch selects that local ref. Descriptors are always read with `git show` at a resolved commit; uncommitted edits are ignored. This mode does not fetch or read the YAML directly from the working tree.
+The installer creates `/etc/paas/config.yaml` with the base domain and DigitalOcean API token. Its minimal shape is:
 
 ```yaml
-version: 1
-metadata:
-    clusterId: local
 ingress:
-    baseDomain: localhost
-    httpPort: 80
-git:
-    pollIntervalSeconds: 300
-    operationTimeoutSeconds: 60
-reconciliation:
-    retryBackoffSeconds: 5
-    maxRetryBackoffSeconds: 60
+    baseDomain: apps.example.com
+dns:
+    digitalOcean:
+        apiToken: replace-with-digitalocean-api-token
+services: {}
+```
+
+The base domain is immutable after installation. Use a lowercase DNS name with at least two labels and at most 181 characters, leaving room for the longest workload hostname. The control plane derives its cluster ID from the base domain. Management is served at `https://paas.internal.{baseDomain}/` on Tailscale. The platform manages the gateway, DNS and wildcard TLS certificate. See [networking and authentication](networking-and-auth.md) for enrollment, ports and session policy.
+
+`dns.publicIngressTarget` can specify a public IPv4 address, IPv6 address or DDNS hostname outside the base domain. Otherwise the platform discovers its public IPv4 address when a workload needs internet ingress. Keep the DigitalOcean token restricted to DNS access for the platform's zone. See the [ingress DNS runbook](networking-and-auth.md#tailscale-ingress-dns) for ownership and reconciliation.
+
+The optional `releaseTrack` accepts `latest` (default) or `stable` and selects the release displayed in [Cluster → Versions](management-ui.md#paas-version-discovery). It can be changed live.
+
+Optional Git and reconciliation settings accept positive integer seconds:
+
+| Setting                                 | Default |
+| --------------------------------------- | ------: |
+| `git.pollIntervalSeconds`               |     300 |
+| `git.operationTimeoutSeconds`           |      60 |
+| `reconciliation.retryBackoffSeconds`    |       5 |
+| `reconciliation.maxRetryBackoffSeconds` |      60 |
+
+The maximum retry backoff must be at least the initial backoff. Git polling includes committed local-source discovery. See [targeted scheduling](reconciliation-and-deployments.md#targeted-scheduling-and-desired-inputs) and the separately managed [resource-health cadence](reconciliation-and-deployments.md#resource-health).
+
+For normal remotes, `branch` defaults to `main` and `descriptorPath` defaults to `{serviceId}.sd.yaml` relative to the repository root. Git fetches the branch into a platform-owned repository and reads the descriptor at its resolved commit.
+
+The special remote `local` reads committed descriptors from an existing Git repository mounted inside the control plane. It needs an absolute `descriptorPath`. Omit the branch to read the mounted repository's HEAD or set it to select a local ref. Uncommitted files are ignored.
+
+```yaml
 services:
+    demo:
+        remote: https://github.com/org/demo.git
     test-service:
         remote: local
         descriptorPath: /mnt/repo/services/test-service/test-service.sd.yaml
 ```
-
-### Management ingress and Tailscale enrollment
-
-`ingress.management.network` defaults to `internet` and accepts `internet` or `tailscale`. The management object accepts only `network`. Selecting `tailscale` requires auth and TLS. Host-file ingress changes require a control-plane restart. The dedicated [browser-verified apply operation](management-ui.md#move-management-between-networks) is the live exception and atomically persists only the management network. Rejected reloads retain the last accepted configuration. See [platform ingress](networking-and-auth.md#platform-ingress) for network selection, access and outage recovery.
-
-The optional top-level `tailscale` section enables one persistent gateway on the next accepted configuration reload. Add `tailscale: {}` for keyless operation. Omit the section to disable the gateway, remove its container and withdraw its dedicated bridge listeners. The enrollment record and daemon state are retained on disable. Ports 18080 and 18443 are reserved for the gateway bridge listeners while enabled.
-
-For initial enrollment, set `tailscale.authKey` to a fresh, one-use, tagged, non-ephemeral [Tailscale auth key](https://tailscale.com/docs/features/access-control/auth-keys). Select preapproval to enroll immediately on a tailnet with device approval enabled. Otherwise approve the registered device in the Tailscale admin console when [management status](management-ui.md#tailscale-gateway-api) reports `pending-approval`. The existing registration resumes after approval.
-
-The control plane checks the accepted config revision against disk and atomically removes the claimed key before submission. If the check fails, reconciliation waits for an accepted revision. A submitted key is never replayed. Cluster Config provides [dedicated write-only enrollment actions](management-ui.md#tailscale-gateway-api). The key has no environment override and snapshots and diagnostics omit its value.
-
-If status reports `recovery-required`, first check whether you can [restore the matching enrollment record and daemon state](architecture.md#tailscale-gateway-state). Otherwise issue a fresh key and use the [re-enrollment API](management-ui.md#tailscale-gateway-api) or follow [host-local recovery](management-ui.md#move-management-between-networks). API recovery reauthenticates with usable daemon state or archives any remaining unusable state before initializing a fresh identity. The operator owns review or removal of the old tailnet device and updates to any address-dependent grants.
 
 ### Private Git repositories
 
@@ -79,13 +65,13 @@ Each `services.{serviceId}` source optionally accepts `privateKeyPath` for SSH o
 services:
     private-ssh:
         remote: git@github.com:org/private-repo.git
-        privateKeyPath: /etc/homelab-paas/keys/private-repo
+        privateKeyPath: /etc/paas/keys/private-repo
     private-https:
         remote: https://github.com/org/private-repo.git
         accessToken: replace-with-repository-access-token
 ```
 
-The default documented key location is `/etc/homelab-paas/keys/`, covered by the existing configuration-directory mount. Arbitrary host paths are supported: mount the key into the control-plane container at the configured absolute path, preferably read-only. For example, add `/srv/deploy-keys/repo:/srv/deploy-keys/repo:ro` to the control-plane Compose volumes and set `privateKeyPath: /srv/deploy-keys/repo`. Configuring a host path alone does not make it accessible inside the container. Restrict the key directory to mode `0700` and key files to `0600`, readable by the control-plane process. Use keys that work without an interactive passphrase prompt.
+Store SSH keys under `/etc/paas/keys/`, covered by the configuration directory mount. An absolute `privateKeyPath` elsewhere must be accessible inside the control-plane container. Restrict the key directory to mode `0700` and key files to `0600`, readable by the control-plane process. Use keys that work without an interactive passphrase prompt.
 
 SSH runs noninteractively with `StrictHostKeyChecking=accept-new`: first-contact host keys are automatically trusted and saved, while changed keys fail. Each deployment and UI Git cache retains its own `known_hosts` file in persistent platform state. No manual host-key approval is required. An explicitly supplied key uses `IdentitiesOnly=yes`. HTTPS tokens use HTTP Basic authentication with username `x-access-token`; choose a repository token accepted by the Git host. Tokens are scoped to the configured repository URL and passed through the subprocess environment, without embedding them in remote URLs, command arguments or persisted Git configuration. Both descriptor and commit-metadata fetches use the configured credentials. Operators must protect configuration and logs under the [logging contract](development.md#backend-logging).
 
@@ -93,27 +79,17 @@ The management UI shows a token input for HTTPS and a key-path input for SSH, wi
 
 ## Platform configuration reload
 
-`PaasConfig` owns the effective configuration. Control-plane components read it through typed getters, including `getTlsConfig`, rather than retaining startup copies. After startup, a serial background task rereads `/etc/homelab-paas/config.yaml` every 60 seconds through the canonical file reader. Reload requires read access and no filesystem notification subscription, including on SELinux-enforcing CoreOS. Management edits additionally require a writable configuration directory; see below. Keep the mounted directory accessible under the production SELinux policy; update the file atomically within that directory.
+The control plane rereads `/etc/paas/config.yaml` every minute. Missing files, read or validation errors, and changes to the base domain retain the last accepted configuration and produce an error log. The initial configuration must load before startup can succeed.
 
-Each read reapplies the process environment overrides, parses YAML, validates the complete candidate and publishes it atomically. Missing files, read/parse/validation failures and restart-required changes retain the entire last valid configuration and log an error with its cause. Startup still fails if the initial configuration cannot load. Getters return independent values so callers cannot mutate the stored configuration.
-
-Service sources, Git polling/operation timing, retry bounds, auth credentials, allowlists, session settings and TLS credentials/email take effect on subsequent operations. An already scheduled reconciliation wait or in-flight operation may finish using previous settings. Signing-key changes invalidate existing sessions and OAuth state; allowlist changes apply on the next session check. TLS settings apply on the next required certificate issuance/renewal, without replacing a healthy certificate solely for a credential change. Environment overrides remain fixed until the process restarts.
-
-Cluster identity, ingress domain/ports, management network and enabling or disabling auth/TLS require a control-plane restart. Reload rejects the whole candidate when these differ. Update external DNS, OAuth registrations and bootstrap port mappings as appropriate before restarting. Accepted source and effective policy changes promptly refresh affected desired inputs and enqueue changed services, retaining existing retry backoff. Adding a service queues its initial reconciliation. Removing a service stops its reconciliation and removes it from the management UI and accepted OAuth targets; workload, route, persistent data and credential cleanup remain deferred under the [removal contract](reconciliation-and-deployments.md#removal).
+Accepted changes apply to subsequent operations. Services added or changed are queued for reconciliation. Removing a service withdraws its routes and triggers [orphaned workload cleanup](reconciliation-and-deployments.md#removal). A new DigitalOcean token is used for subsequent DNS operations and certificate renewals.
 
 ### Management edits
 
-The [management editor](management-ui.md) changes live settings and service sources through `PaasConfig.updateConfig`. `getEditableConfig` returns a redacted effective snapshot, an opaque disk-content revision, and field metadata. The GitHub client secret, session signing key and DigitalOcean API token use replacement-only inputs with configured status. Unchanged or omitted fields retain their original YAML values. Secret replacements must be nonempty and cannot be the redaction marker. Environment-managed fields, ingress fields, the Tailscale auth key and restart-required settings are read-only. Values containing redacted credentials are also read-only, preventing redaction markers from overwriting hidden values. Authentication/TLS sections cannot be enabled or disabled in the editor.
+The [management editor](management-ui.md) updates service sources, release track, DNS and timing settings. The base domain is read-only. The DigitalOcean API token appears as a replacement-only field with configured status. Clear the public ingress target to resume automatic public address discovery.
 
-The configuration service owns platform-secret redaction, including repository access tokens, for configuration, resource inspection and logs. The services editor preserves `[redacted]` tokens only for the same service ID and exact remote; it never persists that marker as a credential. Omitting a token from a submitted service entry removes it. The UI service supplies descriptor secrets without reading platform credentials to construct its own redaction rules. Runtime consumers use typed getters; there is no full unredacted configuration getter.
+Repository access tokens are redacted in config and logs. An unchanged token is retained only for the same service ID and exact repository URL. Omitting a token from a submitted service removes it.
 
-Saves and reloads share a serial queue. Before saving, the service checks both the submitted revision and the current disk revision, applies only explicitly changed fields to the disk configuration, reapplies environment overrides, and validates the complete candidate against the reload contract. Stale edits fail without writing. External editors must still coordinate writes: an external file replacement racing after the revision check is outside this in-process serialization guarantee.
-
-The file store serializes YAML and uses the canonical atomic writer to replace the host file with mode `0600`. The mounted directory must be writable to create and rename the restricted sibling temporary file; mounting an individual file is insufficient. A save may normalize YAML formatting and remove comments. Environment credentials are never copied into YAML merely by saving another setting. Only after a successful write does the service publish the complete effective candidate. Validation and write failures retain the previous effective configuration. Successful saves return only a redacted snapshot and take effect on subsequent consumer operations, with the same in-flight behavior as reloads.
-
-The editor preserves dirty drafts across polling refreshes. On a conflict, reload the editor snapshot and reapply changes; external disk edits become visible after the periodic reload accepts them. Accepted saves and reloads that remove a service trigger [orphaned workload cleanup](reconciliation-and-deployments.md#removal), which also runs at startup and during the 15-minute safety audit. Rotating the signing key invalidates existing sessions, including the editor's session, on subsequent requests.
-
-Manual management Refresh re-observes desired inputs and supported live settings through the [safety audit](reconciliation-and-deployments.md#docker-events-and-safety-audit), retaining validation, rollout and retry policy without forcing replacement of unchanged healthy workloads.
+Saves share a serial queue with reloads. Each save checks the submitted revision against disk and the last accepted configuration, applies the requested fields to the disk values, validates the result, and atomically replaces the mode-`0600` file. The mounted configuration directory must be writable for replacement. Stale saves fail and leave prior settings in effect. Comments and YAML formatting may change. Successful saves return a redacted snapshot.
 
 ## Service descriptors
 
@@ -127,13 +103,13 @@ The filename and repository path may be overridden in the platform configuration
 
 A service groups related resources—for example, an application, worker, database, and queue.
 
-Service and resource IDs must use lowercase kebab case:
+Service and resource IDs use lowercase kebab case and are at most 30 characters:
 
 ```text
 ^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
 ```
 
-The descriptor’s `metadata.serviceId` must match its key in the platform configuration.
+The platform reserves `paas` and `auth` as service IDs and the `--` separator for resource hostnames. The descriptor’s `metadata.serviceId` must match its key in the platform configuration.
 
 Each service may contain multiple web and static resources. Across both types, with more than one routable resource, exactly one must explicitly set `primary: true`; omitted or `false` values select secondary resources. A sole web or static resource is implicitly primary, including when `primary` is omitted or explicitly `false`. Other resource types do not participate in primary selection. Each web or static resource has its own [external hostname](networking-and-auth.md#external-ingress-and-authentication); the primary also receives the service hostname. Primary selection changes routing without replacing otherwise unchanged containers or static files.
 
@@ -154,11 +130,14 @@ Resources are a discriminated union of `web`, `static`, `worker`, `postgres`, `r
 
 ### Workload ingress
 
-Web and static resources accept `ingress.network` of `internet` (default) or `tailscale`, independently of `ingress.auth`, a boolean defaulting to `true`. Internet ingress with `auth: true` requires configured platform auth and TLS. Internet ingress with `auth: false` accepts requests without a platform session, including trusted local HTTP without auth/TLS. Tailscale workloads require TLS and a verified gateway. Their resource hostname and any primary alias use the [standard tailnet HTTP and HTTPS ports](networking-and-auth.md#tailscale-tcp-forwarding). See the [networking contract](networking-and-auth.md#ingress-authorization) and [internet-to-Tailscale cutover](networking-and-auth.md#internet-to-tailscale-cutover).
+Web and static resources accept `ingress.network` of `tailscale` (default) or `internet`, independently of `ingress.auth`, a boolean defaulting to `true`. With `auth: false`, clients on the selected network can access the workload without a platform session. All workloads serve over HTTPS on port 443. Port 80 redirects to HTTPS.
 
-During migration, legacy `ingress.public: true` maps to `network: internet, auth: false` and `ingress.public: false` maps to `network: internet, auth: true`. The legacy field must be boolean. Combining it with either canonical policy field is invalid. Parsed descriptors and management responses use the canonical fields.
+| Network     | Resource hostname                                 | Primary alias                       |
+| ----------- | ------------------------------------------------- | ----------------------------------- |
+| `tailscale` | `{resourceId}--{serviceId}.internal.{baseDomain}` | `{serviceId}.internal.{baseDomain}` |
+| `internet`  | `{resourceId}--{serviceId}.public.{baseDomain}`   | `{serviceId}.public.{baseDomain}`   |
 
-Release the compatible control plane before switching external descriptor branches. Service owners should convert both web and static descriptors, preserve the existing exposure using the mapping above, and validate their changes locally with the compatible release. Track conversions against the configured branches and verify that the rollback control-plane version also accepts the canonical descriptors before scheduling removal of legacy support. The removal release will reject `ingress.public` explicitly.
+The primary alias uses the same network and authentication policy as its resource. See the [networking contract](networking-and-auth.md#ingress-authorization) for listener isolation and authentication.
 
 ### Static resources
 
@@ -210,13 +189,13 @@ Tags may combine literal text and multiple variables. Commit expansion applies o
 
 Literal `env[].value` strings on web and worker resources support these templates:
 
-| Template             | Expansion                               |
-| -------------------- | --------------------------------------- |
-| `${BASE_DOMAIN}`     | Configured `ingress.baseDomain`         |
-| `${SERVICE_DOMAIN}`  | `{serviceId}.{baseDomain}`              |
-| `${RESOURCE_DOMAIN}` | `{resourceId}.{serviceId}.{baseDomain}` |
+| Template             | Expansion                                                                   |
+| -------------------- | --------------------------------------------------------------------------- |
+| `${BASE_DOMAIN}`     | Configured `ingress.baseDomain`                                             |
+| `${SERVICE_DOMAIN}`  | Primary alias for the service, using the primary resource's ingress network |
+| `${RESOURCE_DOMAIN}` | Current web resource's own ingress hostname                                 |
 
-Values are hostnames without a scheme, port or trailing slash. For example, `value: https://${SERVICE_DOMAIN}/` on service `git` with base domain `apps.example.com` becomes `https://git.apps.example.com/`. Include a nonstandard external port explicitly when needed. The resource domain is computed for workers too, but does not create an ingress route or DNS record.
+Values are hostnames without a scheme, port or trailing slash. For example, `value: https://${SERVICE_DOMAIN}/` for a Tailscale primary on service `git` becomes `https://git.internal.apps.example.com/` with base domain `apps.example.com`. Workers can use the service alias when a primary web or static resource exists. An unavailable hostname template fails validation.
 
 Templates can appear multiple times alongside literal text. Unknown or malformed `${...}` expressions fail descriptor validation before workloads change. Image commit variables are not supported in environment values. Secret-file contents, commands, volumes and other descriptor fields are never interpolated. Deployment, health/status comparisons and management inspection use the same expansion and configured domain; changing the base domain requires a control-plane restart under the configuration reload contract.
 
@@ -279,10 +258,10 @@ Literal values must be strings without NUL bytes. Environment names must be uniq
 Secret references resolve by variable name from:
 
 ```text
-/etc/homelab-paas/env/{serviceId}.env
+/etc/paas/env/{serviceId}.env
 ```
 
-For example, service `example-service-id` reads `/etc/homelab-paas/env/example-service-id.env`. This path must be readable inside the control-plane container; mount the configuration directory there. Service IDs follow the lowercase kebab-case identity rule above.
+For example, service `example-service-id` reads `/etc/paas/env/example-service-id.env`. This path must be readable inside the control-plane container. Service IDs follow the lowercase kebab-case identity rule above.
 
 The file uses a strict single-line dotenv format: `NAME=value`, with optional whitespace around the name, equals sign and value. Blank lines and `#` comments are accepted. Single or double quotes preserve spaces and `#` within a value; values are literal, with no interpolation, escape processing, shell evaluation, `export` prefix, or multiline quoted strings. An empty assignment is a valid empty secret. Duplicate names, malformed assignments, unmatched quotes and NUL bytes fail resolution. Only variables explicitly declared by the descriptor are injected; unused file entries are ignored after syntax validation. Literal-only workloads do not require a secret file.
 

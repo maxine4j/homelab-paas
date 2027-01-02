@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ResourceDevice, ResourceHostPort, ResourceLimits, ResourceVolume } from "@homelab-paas/shared-contracts";
 
 import type { IPaasConfig } from "../config/paas-config.ts";
+import { dashboardDirectory, servicesDirectory } from "../store/platform-paths.ts";
 import { DockerClientError } from "./docker-client.ts";
 import type { IDockerClient } from "./docker-client.ts";
 import type { IHostPathResolver } from "./docker-host-path-resolver.ts";
@@ -20,9 +21,6 @@ import type {
 	Labels,
 	ServiceContainer,
 } from "./types.ts";
-
-/** Reserved control-plane configuration directory holding published Grafana dashboard JSON; descriptors reference it as the volume hostPath. */
-export const DASHBOARD_DIRECTORY = "/etc/homelab-paas/grafana";
 
 export interface CreateResourceContainerOptions {
 	serviceId: string;
@@ -333,18 +331,28 @@ export class DockerService
 		const env = options.metricsScraper ? this.scraperEnvironment(options.env) : options.env;
 		const dashboardSource = await this.resolveDashboardSource(options.volumes);
 		const telemetrySource = await this.resolveTelemetrySource(options);
-		const volumes = options.volumes?.map(({ name, ...volume }) => {
-			const generated = posix.join(
-				"/var/homelab-paas",
-				options.serviceId,
-				"volumes",
-				...(name === undefined ? [options.resourceId, volume.mountPath.slice(1)] : [`_${name}`]),
-			);
-			return {
-				...volume,
-				hostPath: this.resolveVolumePath(volume.hostPath, generated, dashboardSource, telemetrySource),
-			};
-		});
+		const volumes =
+			options.volumes
+			&& (await Promise.all(
+				options.volumes.map(async ({ name, ...volume }) => {
+					let hostPath = volume.hostPath;
+					if (hostPath === undefined) {
+						const path = posix.join(
+							servicesDirectory,
+							options.serviceId,
+							"volumes",
+							...(name === undefined ? [options.resourceId, volume.mountPath.slice(1)] : [`_${name}`]),
+						);
+						hostPath = await this.hostPaths?.resolve(path);
+					} else if (hostPath === dashboardDirectory) {
+						hostPath = dashboardSource;
+					} else if (hostPath === telemetryClientDirectory) {
+						hostPath = telemetrySource;
+					}
+					if (hostPath === undefined) throw new DockerServiceError("infrastructure");
+					return { ...volume, hostPath };
+				}),
+			));
 		const ownershipGroups = new Map<string, Set<string>>();
 		for (const { hostPath, readOnly, ownership } of volumes ?? []) {
 			if (readOnly || ownership === false) continue;
@@ -418,17 +426,6 @@ export class DockerService
 		};
 	}
 
-	private resolveVolumePath(
-		path: string | undefined,
-		generated: string,
-		dashboardSource: string | undefined,
-		telemetrySource: string | undefined,
-	): string {
-		if (path === DASHBOARD_DIRECTORY) return dashboardSource!;
-		if (path === telemetryClientDirectory) return telemetrySource!;
-		return path ?? generated;
-	}
-
 	private async resolveTelemetrySource(options: CreateResourceContainerOptions): Promise<string | undefined> {
 		const mounts = options.volumes?.filter(({ hostPath }) => hostPath === telemetryClientDirectory) ?? [];
 		if (!mounts.length) return undefined;
@@ -446,10 +443,10 @@ export class DockerService
 
 	/** Reserved dashboard sources must be read-only and resolve through the control-plane bind; failure rejects with an infrastructure error. */
 	private async resolveDashboardSource(volumes: ResourceVolume[] | undefined): Promise<string | undefined> {
-		if (!volumes?.some((volume) => volume.hostPath === DASHBOARD_DIRECTORY)) return undefined;
-		const writable = volumes.some((volume) => volume.hostPath === DASHBOARD_DIRECTORY && volume.readOnly !== true);
+		if (!volumes?.some((volume) => volume.hostPath === dashboardDirectory)) return undefined;
+		const writable = volumes.some((volume) => volume.hostPath === dashboardDirectory && volume.readOnly !== true);
 		if (writable) throw new DockerServiceError("infrastructure");
-		const resolved = await this.hostPaths?.resolve(DASHBOARD_DIRECTORY);
+		const resolved = await this.hostPaths?.resolve(dashboardDirectory);
 		if (resolved === undefined) throw new DockerServiceError("infrastructure");
 		return resolved;
 	}

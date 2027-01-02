@@ -5,9 +5,7 @@ import { expect, test } from "vitest";
 import { readFile } from "../util/file.ts";
 import { TestPaasConfig as PaasConfig } from "../util/test/config.ts";
 import { captureLogs } from "../util/test/logs.ts";
-import { parseYaml } from "../util/yaml.ts";
-import { FileConfigStore } from "./config-store.ts";
-import { decodeDescriptorYaml, parseConfig, PaasConfig as WritablePaasConfig } from "./paas-config.ts";
+import { decodeDescriptorYaml, deriveClusterId, parseConfig } from "./paas-config.ts";
 
 test("Forgejo keeps authenticated internet HTTP and a separate SSH host port", async () => {
 	const content = await readFile(fileURLToPath(new URL("../../../git/git.sd.yaml", import.meta.url)));
@@ -38,19 +36,43 @@ test("expands domain templates per resource only in literal environment values",
 				type: "worker",
 				image: "jobs:1",
 				healthcheckPort: 80,
-				env: [{ name: "HOST", value: "${RESOURCE_DOMAIN}" }],
+				env: [{ name: "HOST", value: "${SERVICE_DOMAIN}" }],
 			},
 		},
 	});
 	const decoded = decodeDescriptorYaml(content, "git", undefined, "example.test");
 	expect(decoded.resources["forgejo"]).toMatchObject({
 		env: [
-			{ name: "URL", value: "https://git.example.test/?base=example.test&resource=forgejo.git.example.test" },
+			{
+				name: "URL",
+				value: "https://git.internal.example.test/?base=example.test&resource=forgejo--git.internal.example.test",
+			},
 			{ name: "TOKEN", secret: true },
 		],
 	});
-	expect(decoded.resources["jobs"]).toMatchObject({ env: [{ name: "HOST", value: "jobs.git.example.test" }] });
+	expect(decoded.resources["jobs"]).toMatchObject({ env: [{ name: "HOST", value: "git.internal.example.test" }] });
 	expect(() => decodeDescriptorYaml(content, "git")).toThrow("Invalid service descriptor");
+});
+
+test("expands service and resource templates using their own network and rejects unavailable hostnames", () => {
+	const app = {
+		...descriptor.resources.app,
+		primary: true,
+		ingress: { port: 8080, network: "internet" },
+	};
+	const admin = {
+		...descriptor.resources.app,
+		ingress: { port: 8080 },
+		env: [{ name: "HOSTS", value: "${SERVICE_DOMAIN} ${RESOURCE_DOMAIN}" }],
+	};
+	const parse = (resources: Record<string, unknown>) =>
+		decodeDescriptorYaml(JSON.stringify({ ...descriptor, resources }), "test-service", undefined, "example.test");
+	expect(parse({ app, admin }).resources["admin"]).toMatchObject({
+		env: [{ name: "HOSTS", value: "test-service.public.example.test admin--test-service.internal.example.test" }],
+	});
+	const worker = { type: "worker", image: "jobs:1", healthcheckPort: 80 };
+	expect(() => parse({ app, worker: { ...worker, env: [{ name: "HOST", value: "${RESOURCE_DOMAIN}" }] } })).toThrow();
+	expect(() => parse({ worker: { ...worker, env: [{ name: "HOST", value: "${SERVICE_DOMAIN}" }] } })).toThrow();
 });
 
 test.each(["${UNKNOWN}", "${BASE_DOMAIN", "${SERVICE_DOMAIN:7}", "${}"])(
@@ -83,9 +105,7 @@ test("reads control-plane build revision from the configured environment", () =>
 
 test("one Git poll interval defaults to five minutes, preserves explicit values and rejects the removed fetch field", () => {
 	const base = {
-		version: 1,
-		metadata: { clusterId: "local" },
-		ingress: { baseDomain: "localhost" },
+		...minimumConfig,
 		git: { pollIntervalSeconds: 5, operationTimeoutSeconds: 60 },
 		reconciliation: { retryBackoffSeconds: 5, maxRetryBackoffSeconds: 60 },
 		services: {},
@@ -98,9 +118,7 @@ test("one Git poll interval defaults to five minutes, preserves explicit values 
 
 test("repository credentials are optional and must match the remote protocol", () => {
 	const base = {
-		version: 1,
-		metadata: { clusterId: "local" },
-		ingress: { baseDomain: "localhost" },
+		...minimumConfig,
 		git: { pollIntervalSeconds: 5, operationTimeoutSeconds: 60 },
 		reconciliation: { retryBackoffSeconds: 5, maxRetryBackoffSeconds: 60 },
 	};
@@ -198,7 +216,7 @@ test("loads the fixed configuration file and sanitizes YAML and filesystem failu
 		return "invalid: [secret";
 	});
 	await expect(configuration.load()).rejects.toThrow("Cannot load platform configuration");
-	expect(paths).toEqual(["/etc/homelab-paas/config.yaml"]);
+	expect(paths).toEqual(["/etc/paas/config.yaml"]);
 	await expect(
 		new PaasConfig(async () => {
 			throw new Error("secret");
@@ -208,11 +226,9 @@ test("loads the fixed configuration file and sanitizes YAML and filesystem failu
 	expect(() => decodeDescriptorYaml("env: [secret", "test-service")).toThrow("Invalid service descriptor");
 });
 
-test("defaults remote branches, requires absolute local paths and rejects incomplete authentication", () => {
+test("defaults remote branches and requires absolute local paths", () => {
 	const config = {
-		version: 1,
-		metadata: { clusterId: "local" },
-		ingress: { baseDomain: "localhost", httpPort: 80 },
+		...minimumConfig,
 		git: { pollIntervalSeconds: 5, operationTimeoutSeconds: 60 },
 		reconciliation: { retryBackoffSeconds: 5, maxRetryBackoffSeconds: 60 },
 		services: { demo: { remote: "https://example.com/repo.git" } },
@@ -225,182 +241,86 @@ test("defaults remote branches, requires absolute local paths and rejects incomp
 	expect(() =>
 		parseConfig({ ...config, services: { demo: { remote: "local", descriptorPath: "demo.sd.yaml" } } }),
 	).toThrow("Invalid platform configuration");
-	expect(() => parseConfig({ ...config, auth: {} })).toThrow("Invalid platform configuration");
 	expect(
 		parseConfig({ ...config, services: { demo: { remote: "local", descriptorPath: "/mnt/repo/demo.sd.yaml" } } })
 			.services["demo"]?.remote,
 	).toBe("local");
 });
 
-const authenticatedConfig = {
-	version: 1,
-	metadata: { clusterId: "prod" },
+const minimumConfig = {
 	ingress: { baseDomain: "apps.example.com" },
-	git: { pollIntervalSeconds: 5, operationTimeoutSeconds: 60 },
-	reconciliation: { retryBackoffSeconds: 5, maxRetryBackoffSeconds: 60 },
+	dns: { digitalOcean: { apiToken: "digitalocean-sentinel" } },
 	services: {},
-	auth: {
-		github: {
-			clientId: "id",
-			clientSecret: "secret",
-			allowedUsers: ["alice"],
-		},
-		session: { issuer: "paas", audience: "paas", signingKey: "a".repeat(32), ttlSeconds: 3600 },
-	},
-	tls: {
-		acme: { email: "admin@example.com" },
-		dns: { provider: "digitalocean", credentials: { apiToken: "token" } },
-	},
 };
 
-test("management network defaults to internet and has no authentication override", () => {
-	expect(parseConfig(authenticatedConfig).ingress.management).toEqual({ network: "internet" });
-	for (const management of [{ auth: false }, { public: true }, { network: "lan" }, { listen: "127.0.0.1" }]) {
-		expect(() =>
-			parseConfig({ ...authenticatedConfig, ingress: { ...authenticatedConfig.ingress, management } }),
-		).toThrow("Invalid platform configuration");
-	}
-	const ingress = { ...authenticatedConfig.ingress, management: { network: "tailscale" } };
-	expect(() => parseConfig({ ...authenticatedConfig, ingress, auth: undefined, tls: undefined })).toThrow(
-		"Tailscale management ingress requires TLS",
-	);
-	expect(parseConfig({ ...authenticatedConfig, ingress }).ingress.management).toEqual({ network: "tailscale" });
+test("normalizes the minimal installed configuration with stable derived identity", () => {
+	const config = parseConfig(minimumConfig);
+	expect(config).toEqual({
+		...minimumConfig,
+		metadata: { clusterId: deriveClusterId(minimumConfig.ingress.baseDomain) },
+		releaseTrack: "latest",
+		git: { pollIntervalSeconds: 300, operationTimeoutSeconds: 60 },
+		reconciliation: { retryBackoffSeconds: 5, maxRetryBackoffSeconds: 60 },
+	});
+	expect(config.metadata.clusterId).toMatch(/^paas-[0-9a-f]{16}$/);
+	expect(config.metadata.clusterId).not.toBe(deriveClusterId("other.example.com"));
+	expect(parseConfig({ ...minimumConfig, releaseTrack: "stable" }).releaseTrack).toBe("stable");
 });
 
 test.each([
-	{ authKey: "" },
-	{ authKey: "  " },
-	{ authKey: 1 },
-	{ authKey: "[redacted]" },
-	{ authKey: "private-key\n" },
-	{ authKey: "private-key\u007f" },
-	{ authKey: "private-key", unknown: true },
-])("rejects invalid enrollment setting %# without credential diagnostics", (tailscale) => {
-	expect(() => parseConfig({ ...authenticatedConfig, tailscale })).toThrow(
-		new Error("Invalid platform configuration: check Tailscale enrollment settings"),
-	);
+	{ version: 1 },
+	{ metadata: { clusterId: "legacy" } },
+	{ tailscale: {} },
+	{ auth: {} },
+	{ tls: {} },
+	{ ingress: { baseDomain: "apps.example.com", public: true } },
+	{ ingress: { baseDomain: "apps.example.com", management: { network: "tailscale" } } },
+	{ ingress: { baseDomain: "apps.example.com", httpPort: 80 } },
+	{ ingress: { baseDomain: "apps.example.com", httpsPort: 443 } },
+	{ dns: undefined },
+	{ dns: { digitalOcean: { apiToken: "" } } },
+	{ dns: { digitalOcean: { apiToken: "[redacted]" } } },
+	{ dns: { digitalOcean: { apiToken: "includes whitespace" } } },
+	{ services: undefined },
+	{ releaseTrack: "nightly" },
+	{ reconciliation: { retryBackoffSeconds: 8, maxRetryBackoffSeconds: 4 } },
+])("rejects unsupported or invalid platform configuration %#", (change) => {
+	expect(() => parseConfig({ ...minimumConfig, ...change })).toThrow("Invalid platform configuration");
 });
 
-test("claims only the accepted Tailscale key revision and reloads enablement", async () => {
-	const value = { ...authenticatedConfig, tailscale: { authKey: "test-enrollment-sentinel" } };
-	let content = JSON.stringify(value);
-	let editBeforeRename: string | undefined;
-	const config = new WritablePaasConfig(
-		new FileConfigStore(
-			async () => content,
-			async (_path, next, options) => {
-				if (editBeforeRename !== undefined) content = editBeforeRename;
-				await options?.beforeRename?.();
-				content = String(next);
-			},
-		),
-	);
-	await config.load();
-	const claim = config.getTailscaleClaim()!;
-	expect(JSON.stringify(config.getEditableConfig())).not.toContain(claim.authKey);
-	content = JSON.stringify({ ...value, releaseTrack: "stable" });
-	expect(await config.consumeTailscaleKey(claim.revision, claim.authKey!)).toBe(false);
-	expect(content).toContain(claim.authKey);
-	await config.reload();
-	editBeforeRename = JSON.stringify({
-		...value,
-		releaseTrack: "stable",
-		git: { ...value.git, pollIntervalSeconds: 37 },
-	});
-	expect(await config.consumeTailscaleKey(config.getTailscaleClaim()!.revision, claim.authKey!)).toBe(false);
-	expect(content).toBe(editBeforeRename);
-	editBeforeRename = undefined;
-	await config.reload();
-	expect(await config.consumeTailscaleKey(config.getTailscaleClaim()!.revision, claim.authKey!)).toBe(true);
-	expect(parseYaml(content, "test platform config")).toMatchObject({
-		tailscale: {},
-		releaseTrack: "stable",
-		git: { pollIntervalSeconds: 37 },
-	});
-	expect(content).not.toContain(claim.authKey);
-	content = JSON.stringify(authenticatedConfig);
-	await config.reload();
-	expect(config.getTailscaleClaim()).toBeUndefined();
+test.each([
+	"localhost",
+	"127.0.0.1",
+	"-bad.example.com",
+	"bad-.example.com",
+	"bad..example.com",
+	"has_underscore.example.com",
+	"uppercase.Example.com",
+	"apps.example.com.",
+	"https://apps.example.com",
+	"a".repeat(64) + ".test",
+	[..."abc"].map((letter) => letter.repeat(61)).join("."),
+])("rejects a base domain outside the hostname contract: %s", (baseDomain) => {
+	expect(() => parseConfig({ ...minimumConfig, ingress: { baseDomain } })).toThrow("Invalid platform configuration");
 });
 
-test.each(["httpPort", "httpsPort"])("reserves the Tailscale HTTP bridge port for %s", (port) => {
-	const value = { ...authenticatedConfig, ingress: { ...authenticatedConfig.ingress, [port]: 18080 } };
-	expect(() => parseConfig(value)).not.toThrow();
-	expect(() => parseConfig({ ...value, tailscale: {} })).toThrow("Tailscale reserves ingress port 18080");
-});
-
-test("enables without a key and accepts only one first enrollment at the current revision", async () => {
-	let content = JSON.stringify(authenticatedConfig);
-	const config = new WritablePaasConfig(
-		new FileConfigStore(
-			async () => content,
-			async (_path, next, options) => {
-				await options?.beforeRename?.();
-				content = String(next);
-			},
-		),
+test("enforces service ID reservations and length in configuration keys", () => {
+	const service = { remote: "https://example.com/demo" };
+	expect(parseConfig({ ...minimumConfig, services: { ["a".repeat(30)]: service } }).services).toHaveProperty(
+		"a".repeat(30),
 	);
-	await config.load();
-	const disabledRevision = config.getRevision();
-	await config.saveTailscaleEnrollment(disabledRevision, undefined, () => true);
-	expect(config.getTailscaleClaim()?.authKey).toBeUndefined();
-	await expect(config.saveTailscaleEnrollment(disabledRevision, "sentinel", () => true)).rejects.toMatchObject({
-		kind: "conflict",
-	});
-	const revision = config.getRevision();
-	await expect(
-		config.updateConfig({ revision, changes: [{ path: "tailscale.authKey", value: "sentinel" }] }),
-	).rejects.toMatchObject({ kind: "invalid" });
-	await expect(config.saveTailscaleEnrollment(revision, "sentinel", () => false)).rejects.toMatchObject({
-		kind: "conflict",
-	});
-	await config.saveTailscaleEnrollment(revision, "sentinel", () => true);
-	await expect(config.saveTailscaleEnrollment(config.getRevision(), "duplicate", () => true)).rejects.toMatchObject({
-		kind: "conflict",
-	});
-	expect(JSON.stringify(config.getEditableConfig())).not.toContain("sentinel");
-	expect(await config.consumeTailscaleKey(config.getRevision(), "sentinel")).toBe(true);
-	expect(content).not.toContain("sentinel");
-});
-
-test("persists only the network after proof validation while preserving the host reload barrier", async () => {
-	let content = JSON.stringify(authenticatedConfig);
-	const config = new WritablePaasConfig(
-		new FileConfigStore(
-			async () => content,
-			async (_path, next, options) => {
-				await options?.beforeRename?.();
-				content = String(next);
-			},
-		),
-	);
-	await config.load();
-	const original = content;
-	const revision = config.getRevision();
-	await expect(config.saveManagementNetwork(revision, "tailscale", () => false)).rejects.toMatchObject({
-		kind: "conflict",
-	});
-	expect(content).toBe(original);
-	await config.saveManagementNetwork(revision, "tailscale", () => true);
-	const saved = parseYaml(content, "test platform config");
-	expect(saved).toEqual({
-		...authenticatedConfig,
-		ingress: { ...authenticatedConfig.ingress, management: { network: "tailscale" } },
-	});
-	const restarted = new PaasConfig(async () => content);
-	await restarted.load();
-	expect(restarted.getIngressConfig().management.network).toBe("tailscale");
-	content = original;
-	await config.reload();
-	expect(config.getIngressConfig().management.network).toBe("tailscale");
+	for (const id of ["paas", "auth", "a--b", "a".repeat(31)])
+		expect(() => parseConfig({ ...minimumConfig, services: { [id]: service } })).toThrow(
+			"Invalid platform configuration",
+		);
 });
 
 test("reload publishes validated settings atomically and getters return independent values", async () => {
-	let content = JSON.stringify(authenticatedConfig);
+	let content = JSON.stringify(minimumConfig);
 	const configuration = new PaasConfig(async () => content);
 	await configuration.load();
-	expect(configuration.getTlsConfig()?.acme.email).toBe("admin@example.com");
-	content = JSON.stringify({ ...authenticatedConfig, services: { demo: { remote: "https://example.com/demo" } } });
+	expect(configuration.getDnsConfig().digitalOcean.apiToken).toBe("digitalocean-sentinel");
+	content = JSON.stringify({ ...minimumConfig, services: { demo: { remote: "https://example.com/demo" } } });
 	await configuration.reload();
 	expect(configuration.getServices()["demo"]?.branch).toBe("main");
 	const services = configuration.getServices();
@@ -411,7 +331,7 @@ test("reload publishes validated settings atomically and getters return independ
 test.each(["missing", "unreadable", "syntax", "schema"])(
 	"failed %s reload retains settings, logs the cause and recovers",
 	async (failure) => {
-		let content: string | undefined = JSON.stringify(authenticatedConfig);
+		let content: string | undefined = JSON.stringify(minimumConfig);
 		let unreadable = false;
 		const configuration = new PaasConfig(async () => {
 			if (unreadable) throw new Error("permission denied");
@@ -426,47 +346,29 @@ test.each(["missing", "unreadable", "syntax", "schema"])(
 		} finally {
 			capture.restore();
 		}
-		expect(configuration.getTlsConfig()?.acme.email).toBe("admin@example.com");
+		expect(configuration.getDnsConfig().digitalOcean.apiToken).toBe("digitalocean-sentinel");
 		expect(capture.lines.map((line) => JSON.parse(line))).toEqual(
 			expect.arrayContaining([expect.objectContaining({ level: 50, err: expect.anything() })]),
 		);
 		unreadable = false;
 		content = JSON.stringify({
-			...authenticatedConfig,
-			tls: { ...authenticatedConfig.tls, acme: { email: "new@example.com" } },
+			...minimumConfig,
+			dns: { digitalOcean: { apiToken: "new-digitalocean-token" } },
 		});
 		await configuration.reload();
-		expect(configuration.getTlsConfig()?.acme.email).toBe("new@example.com");
+		expect(configuration.getDnsConfig().digitalOcean.apiToken).toBe("new-digitalocean-token");
 	},
 );
 
-test("reload reapplies environment overrides and rejects changes requiring a restart", async () => {
-	let value = authenticatedConfig;
-	const configuration = new PaasConfig(async () => JSON.stringify(value), { ACME_EMAIL: "override@example.com" });
-	await configuration.load();
-	value = { ...value, tls: { ...value.tls, acme: { email: "disk@example.com" } } };
-	await configuration.reload();
-	expect(configuration.getTlsConfig()?.acme.email).toBe("override@example.com");
-	value = { ...value, metadata: { clusterId: "other" } };
-	await configuration.reload();
-	expect(configuration.getClusterId()).toBe("prod");
-});
-
-test.each([
-	{ ingress: { baseDomain: "other.example.com" } },
-	{ ingress: { baseDomain: "apps.example.com", httpPort: 8080 } },
-	{ ingress: { baseDomain: "apps.example.com", httpsPort: 8443 } },
-	{ ingress: { ...authenticatedConfig.ingress, management: { network: "tailscale" } } },
-	{ auth: undefined, tls: undefined },
-])("rejects startup topology changes while preserving every previous setting: %j", async (change) => {
-	let content = JSON.stringify(authenticatedConfig);
+test("rejects base domain changes atomically across reloads", async () => {
+	let content = JSON.stringify(minimumConfig);
 	const configuration = new PaasConfig(async () => content);
 	await configuration.load();
 	const before = configuration.getEditableConfig();
 	content = JSON.stringify({
-		...authenticatedConfig,
-		...change,
-		git: { pollIntervalSeconds: 99, operationTimeoutSeconds: 99 },
+		...minimumConfig,
+		ingress: { baseDomain: "other.example.com" },
+		git: { pollIntervalSeconds: 99 },
 	});
 	const capture = captureLogs();
 	try {
@@ -475,28 +377,26 @@ test.each([
 		capture.restore();
 	}
 	expect(configuration.getEditableConfig()).toEqual(before);
-	expect(capture.lines.join("")).toContain("restart");
+	expect(capture.lines.join("")).toContain("base domain is immutable");
 });
 
 test("all getters reject access before initialization and protect nested configuration from mutation", async () => {
-	const configuration = new PaasConfig(async () => JSON.stringify(authenticatedConfig));
+	const configuration = new PaasConfig(async () => JSON.stringify(minimumConfig));
 	expect(() => configuration.getEditableConfig()).toThrow("has not been loaded");
 	const snapshot = await configuration.load();
 	snapshot.metadata.clusterId = "changed";
-	configuration.getAuthConfig()!.github.allowedUsers.push("mallory");
-	configuration.getTlsConfig()!.dns.credentials.apiToken = "changed";
+	configuration.getDnsConfig().digitalOcean.apiToken = "changed";
 	configuration.getGitConfig().operationTimeoutSeconds = 999;
 	configuration.getReconciliationConfig().retryBackoffSeconds = 999;
 	configuration.getIngressConfig().baseDomain = "changed";
-	expect(configuration.getEditableConfig().config).toEqual(configuration.sanitize(parseConfig(authenticatedConfig)));
+	const { metadata: _metadata, ...config } = parseConfig(minimumConfig);
+	expect(configuration.getEditableConfig().config).toEqual(configuration.sanitize(config));
 });
 
 test("rejects platform YAML warnings without exposing source", async () => {
-	await expect(
-		new PaasConfig(async () => `!private-secret ${JSON.stringify(authenticatedConfig)}`).load(),
-	).rejects.toEqual(
+	await expect(new PaasConfig(async () => `!private-secret ${JSON.stringify(minimumConfig)}`).load()).rejects.toEqual(
 		new Error(
-			"Cannot load platform configuration; check /etc/homelab-paas/config.yaml against the platform configuration contract",
+			"Cannot load platform configuration; check /etc/paas/config.yaml against the platform configuration contract",
 		),
 	);
 });
@@ -507,108 +407,20 @@ test("rejects descriptor YAML warnings without exposing source", () => {
 	);
 });
 
-test("environment credentials override YAML before validation without mutating the environment", async () => {
-	const environment = Object.freeze({ GITHUB_CLIENT_ID: "local-id", GITHUB_CLIENT_SECRET: "local-secret" });
-	const configuration = new PaasConfig(
-		async () =>
-			JSON.stringify({
-				...authenticatedConfig,
-				auth: {
-					...authenticatedConfig.auth,
-					github: { ...authenticatedConfig.auth.github, clientId: "", clientSecret: "" },
-				},
-			}),
-		environment,
-	);
-	expect((await configuration.load()).auth?.github).toMatchObject({
-		clientId: "local-id",
-		clientSecret: "local-secret",
-	});
-	expect(environment).toEqual({ GITHUB_CLIENT_ID: "local-id", GITHUB_CLIENT_SECRET: "local-secret" });
-});
-
-test("absent environment credentials retain YAML values and empty overrides fail safely", async () => {
-	const read = async () => JSON.stringify(authenticatedConfig);
-	expect((await new PaasConfig(read, {}).load()).auth?.github).toMatchObject({
-		clientId: "id",
-		clientSecret: "secret",
-	});
-	for (const environment of [{ GITHUB_CLIENT_ID: "" }, { GITHUB_CLIENT_SECRET: "" }]) {
-		await expect(new PaasConfig(read, environment).load()).rejects.toThrow("Cannot load platform configuration");
-	}
-});
-
-test("environment credentials alone do not enable authentication", async () => {
-	const { auth: _auth, tls: _tls, ...publicConfig } = authenticatedConfig;
-	expect(
-		(
-			await new PaasConfig(async () => JSON.stringify(publicConfig), {
-				GITHUB_CLIENT_ID: "id",
-				GITHUB_CLIENT_SECRET: "secret",
-			}).load()
-		).auth,
-	).toBeUndefined();
-});
-
-test("session and TLS environment values override YAML before validation", async () => {
-	const value = {
-		...authenticatedConfig,
-		auth: { ...authenticatedConfig.auth, session: { ...authenticatedConfig.auth.session, signingKey: "" } },
-		tls: { acme: { email: "" }, dns: { provider: "digitalocean", credentials: { apiToken: "" } } },
-	};
-	const loaded = await new PaasConfig(async () => JSON.stringify(value), {
-		SESSION_SIGNING_KEY: "s".repeat(32),
-		DIGITALOCEAN_API_TOKEN: "local-token",
-		ACME_EMAIL: "local@example.test",
-	}).load();
-	expect(loaded.auth?.session.signingKey).toBe("s".repeat(32));
-	expect(loaded.tls).toEqual({
-		acme: { email: "local@example.test" },
-		dns: {
-			provider: "digitalocean",
-			credentials: { apiToken: "local-token" },
-			reconcileIngress: true,
-			reconcileTailscale: false,
-		},
-	});
-});
-
-test.each(["SESSION_SIGNING_KEY", "DIGITALOCEAN_API_TOKEN", "ACME_EMAIL"])(
-	"rejects an empty %s override without exposing it",
-	async (key) => {
-		await expect(
-			new PaasConfig(async () => JSON.stringify(authenticatedConfig), { [key]: "" }).load(),
-		).rejects.toThrow("Cannot load platform configuration");
-	},
-);
-
-test("accepts paired auth/TLS configuration and validates secrets without a configured callback", () => {
-	const value = authenticatedConfig;
-	expect(parseConfig(value).ingress.httpsPort).toBe(443);
-	for (const change of [
-		{ tls: undefined },
-		{ auth: undefined },
-		{ ingress: { baseDomain: "apps.example.com", httpsPort: 80 } },
-		{ auth: { ...value.auth, github: { ...value.auth.github, callbackUrl: "https://evil.test/callback" } } },
-		{ auth: { ...value.auth, session: { ...value.auth.session, signingKey: "short" } } },
-	]) {
-		expect(() => parseConfig({ ...value, ...change })).toThrow("Invalid platform configuration");
-	}
-});
-
 test("accepts a public ingress target outside the platform domain", () => {
 	const parseTarget = (publicIngressTarget: string) =>
 		parseConfig({
-			...authenticatedConfig,
-			tls: { ...authenticatedConfig.tls, dns: { ...authenticatedConfig.tls.dns, publicIngressTarget } },
-		}).tls?.dns.publicIngressTarget;
+			...minimumConfig,
+			dns: { ...minimumConfig.dns, publicIngressTarget },
+		}).dns.publicIngressTarget;
 	expect(parseTarget("Proxy.Example.NET.")).toBe("proxy.example.net");
 	expect(parseTarget("198.51.100.7")).toBe("198.51.100.7");
 	expect(parseTarget("2001:0DB8::7")).toBe("2001:db8::7");
 	for (const target of [
-		authenticatedConfig.ingress.baseDomain,
-		`auth.${authenticatedConfig.ingress.baseDomain}`,
+		minimumConfig.ingress.baseDomain,
+		`auth.internal.${minimumConfig.ingress.baseDomain}`,
 		"100.83.184.122",
+		"fd7a:115c:a1e0::7",
 		"https://proxy.example.net",
 	]) {
 		expect(() => parseTarget(target)).toThrow("Invalid platform configuration");

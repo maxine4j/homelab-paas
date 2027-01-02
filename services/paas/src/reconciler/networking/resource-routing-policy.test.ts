@@ -25,7 +25,7 @@ test("projects explicit effective policies with private ingress and the control-
 	expect(policy.webEndpoint({ ...web, primary: false, healthcheckUrl: null }, "10.0.0.2")).toEqual({
 		address: "10.0.0.2",
 		port: 8080,
-		network: "internet" as const,
+		network: "tailscale" as const,
 		auth: true,
 		primary: false,
 		healthcheckPath: undefined,
@@ -34,7 +34,7 @@ test("projects explicit effective policies with private ingress and the control-
 		address: "127.0.0.1",
 		port: 8081,
 		static: true,
-		network: "internet" as const,
+		network: "tailscale" as const,
 		auth: true,
 		primary: true,
 	});
