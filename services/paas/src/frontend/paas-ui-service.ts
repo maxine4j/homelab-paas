@@ -11,6 +11,7 @@ import type {
 	UiRevisionMetadata,
 	UiIngressHost,
 } from "@homelab-paas/shared-contracts";
+import { defaultIngressNetwork } from "@homelab-paas/shared-contracts";
 
 import type { IPaasConfig } from "../config/paas-config.ts";
 import type { IDockerLogService } from "../docker/docker-log-service.ts";
@@ -353,8 +354,8 @@ export class PaasUiService implements IPaasUiService, IPaasUiLogService {
 				const resource = resources[observed.resourceId];
 				if (resource?.type !== "web" && resource?.type !== "static") continue;
 				const desired = {
-					network: resource.ingress.network,
-					auth: resource.ingress.auth,
+					network: resource.ingress?.network ?? defaultIngressNetwork,
+					auth: resource.ingress?.auth ?? true,
 				};
 				const [hostname, alias] = resourceHostnames(
 					`${observed.resourceId}.${serviceId}`,
