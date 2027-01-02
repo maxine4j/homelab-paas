@@ -9,20 +9,28 @@ test("preformatted inspection content keeps long lines in horizontal scroll area
 		await expect(blocks.first()).toBeVisible();
 		for (const width of [320, 390, 1280]) {
 			await page.setViewportSize({ width, height: 900 });
-			for (const block of await blocks.all()) {
-				const layout = await block.evaluate((element) => {
-					const original = element.textContent;
-					element.textContent = "short\n  indented";
-					const shortHeight = element.scrollHeight;
-					element.textContent = `${"long value ".repeat(1000)}${"x".repeat(1000)}\n  indented`;
-					const longHeight = element.scrollHeight;
-					const overflows = element.scrollWidth > element.clientWidth;
-					element.scrollLeft = 100;
-					const scrolls = element.scrollLeft > 0;
-					const pageFits = document.documentElement.scrollWidth <= window.innerWidth;
-					element.textContent = original;
-					return { shortHeight, longHeight, overflows, scrolls, pageFits };
-				});
+			// Resolve and measure the current blocks together because live updates can replace them.
+			const layouts = await page.evaluate(
+				(selector) =>
+					Array.from(document.querySelectorAll<HTMLElement>(selector), (element) => {
+						const original = [...element.childNodes];
+						const originalScrollLeft = element.scrollLeft;
+						element.textContent = "short\n  indented";
+						const shortHeight = element.scrollHeight;
+						element.textContent = `${"long value ".repeat(1000)}${"x".repeat(1000)}\n  indented`;
+						const longHeight = element.scrollHeight;
+						const overflows = element.scrollWidth > element.clientWidth;
+						element.scrollLeft = 100;
+						const scrolls = element.scrollLeft > 0;
+						const pageFits = document.documentElement.scrollWidth <= window.innerWidth;
+						element.replaceChildren(...original);
+						element.scrollLeft = originalScrollLeft;
+						return { shortHeight, longHeight, overflows, scrolls, pageFits };
+					}),
+				selector,
+			);
+			expect(layouts.length).toBeGreaterThan(0);
+			for (const layout of layouts) {
 				expect.soft(layout.longHeight).toBe(layout.shortHeight);
 				expect.soft(layout.overflows).toBe(true);
 				expect.soft(layout.scrolls).toBe(true);
@@ -39,8 +47,6 @@ test("preformatted inspection content keeps long lines in horizontal scroll area
 	await checkBlocks(".inspection-panel pre");
 	await page.goto(env.url("", "/#/services/public/resources/app/logs"));
 	await expect(page.getByLabel("Container logs", { exact: true })).toContainText("Listening on");
-	await page.getByRole("button", { name: "Pause follow", exact: true }).click();
-	await expect(page.getByRole("button", { name: "Resume follow", exact: true })).toBeVisible();
 	await checkBlocks('[aria-label="Container logs"] pre.log-plain');
 	await env.git.commit({ "public.sd.yaml": "version: 999\n" });
 	await page.goto(env.url("", "/#/services/public/events"));
