@@ -31,7 +31,7 @@ export class CachedPaasUiService implements IPaasUiService, IUiStateCache {
 	private readonly log = createLogger(CachedPaasUiService.name);
 	private readonly services = new Map<string, SnapshotEntry<UiService>>();
 	private readonly resources = new Map<string, SnapshotEntry<UiResource>>();
-	private configuration: string | undefined;
+	private configuration: { signature: string; services: string[] } | undefined;
 	private refreshing: Promise<void> = Promise.resolve();
 
 	constructor(
@@ -108,8 +108,20 @@ export class CachedPaasUiService implements IPaasUiService, IUiStateCache {
 		return pending;
 	}
 
+	synchronizeConfiguration(): void {
+		const services = this.config.getServices();
+		const signature = JSON.stringify([services, this.config.getIngressConfig()]);
+		if (this.configuration?.signature === signature) return;
+		for (const id of this.configuration?.services ?? []) {
+			if (!Object.hasOwn(services, id)) this.history.forget(id);
+		}
+		this.configuration = { signature, services: Object.keys(services) };
+		this.services.clear();
+		this.resources.clear();
+	}
+
 	private async refreshSnapshots(onlyServiceId?: string): Promise<void> {
-		this.synchronize();
+		this.synchronizeConfiguration();
 		const serviceIds = Object.keys(this.config.getServices()).filter(
 			(id) => onlyServiceId === undefined || id === onlyServiceId,
 		);
@@ -117,6 +129,7 @@ export class CachedPaasUiService implements IPaasUiService, IUiStateCache {
 			serviceIds.map(async (serviceId) => {
 				const service = this.entry(this.services, serviceId, () => this.observe(serviceId));
 				const changed = await this.refreshEntry(serviceId, service);
+				if (this.services.get(serviceId) !== service) return;
 				const resourcesChanged = await Promise.all(
 					[...this.resources]
 						.filter(([key]) => JSON.parse(key)[0] === serviceId)
@@ -142,10 +155,13 @@ export class CachedPaasUiService implements IPaasUiService, IUiStateCache {
 	}
 
 	private async observe(serviceId: string): Promise<UiService> {
+		this.assertService(serviceId);
+		const configuration = this.configuration;
 		try {
-			return await this.history.observe(await this.ui.getService(serviceId, true));
+			const service = await this.ui.getService(serviceId, true);
+			return this.configuration === configuration ? await this.history.observe(service) : service;
 		} catch (error) {
-			this.history.interrupt(serviceId);
+			if (this.configuration === configuration) await this.history.interrupt(serviceId);
 			throw error;
 		}
 	}
@@ -156,10 +172,10 @@ export class CachedPaasUiService implements IPaasUiService, IUiStateCache {
 	}
 
 	private async read<T>(cache: Map<string, SnapshotEntry<T>>, key: string, load: () => Promise<T>): Promise<T> {
-		this.synchronize();
+		this.synchronizeConfiguration();
 		const entry = this.entry(cache, key, load);
 		if (!entry.result) await this.load(entry).catch(() => {});
-		this.synchronize();
+		this.synchronizeConfiguration();
 		if (cache.get(key) !== entry) return this.read(cache, key, load);
 		if (!entry.result) throw new PaasUiError("unavailable");
 		if ("error" in entry.result) throw entry.result.error;
@@ -196,15 +212,10 @@ export class CachedPaasUiService implements IPaasUiService, IUiStateCache {
 		return pending;
 	}
 
-	private synchronize(): void {
-		const configuration = JSON.stringify([this.config.getServices(), this.config.getIngressConfig()]);
-		if (this.configuration === configuration) return;
-		this.configuration = configuration;
-		this.services.clear();
-		this.resources.clear();
-	}
-
 	private assertService(serviceId: string): void {
-		if (!Object.hasOwn(this.config.getServices(), serviceId)) throw new PaasUiError("not-found");
+		if (!Object.hasOwn(this.config.getServices(), serviceId)) {
+			this.synchronizeConfiguration();
+			throw new PaasUiError("not-found");
+		}
 	}
 }

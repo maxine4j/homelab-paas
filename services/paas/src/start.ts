@@ -542,6 +542,11 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		new HealthHistoryService(new HealthHistoryStore(state), Date.now),
 		inspection,
 	);
+	lifecycle.registerShutdownHandler(
+		changes.subscribe(({ desiredInputs }) => {
+			if (desiredInputs) uiService.synchronizeConfiguration();
+		}),
+	);
 	serviceSnapshots = () => uiService.listServices();
 	const managementState = new ManagementStateTask(health, uiService);
 	const orphanCleanup = new OrphanCleanup(config, docker, scheduler, changes, nanoid);
