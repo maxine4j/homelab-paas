@@ -3,11 +3,13 @@ import { describe, expect, it } from "vitest";
 import { DockerEventClient } from "./docker-event-client.ts";
 
 describe("DockerEventClient", () => {
-	it("frames split UTF-8/JSON lines and drops exec noise before returning domain hints", async () => {
+	it("skips actorless Docker prune and exec events before validating reconciliation hints", async () => {
 		let path = "";
 		const bytes = Buffer.from(
 			[
 				JSON.stringify({ Type: "container", Action: "exec_start", Actor: { ID: "noise", Attributes: {} } }),
+				JSON.stringify({ Type: "container", Action: "prune", Actor: { ID: "", Attributes: {} } }),
+				JSON.stringify({ Type: "network", Action: "prune", Actor: { ID: "", Attributes: {} } }),
 				JSON.stringify({ Type: "container", Action: "die", Actor: { ID: "id", Attributes: { name: "é" } } }),
 			].join("\n") + "\n",
 		);
@@ -27,7 +29,12 @@ describe("DockerEventClient", () => {
 	});
 
 	it("rejects malformed, oversized and incomplete frames without retaining raw payloads", async () => {
-		for (const body of ["secret-value\n", "x".repeat(262145), '{"Type":']) {
+		for (const body of [
+			"secret-value\n",
+			"x".repeat(262145),
+			'{"Type":',
+			JSON.stringify({ Type: "container", Action: "start", Actor: { ID: "" } }) + "\n",
+		]) {
 			const client = new DockerEventClient({
 				stream: async () =>
 					(async function* () {

@@ -36,11 +36,12 @@ export class DockerEventClient implements IDockerEventClient {
 					if (!line.trim()) continue;
 					const event = eventSchema.parse(JSON.parse(line));
 					if (!this.relevant(event.Type, event.Action)) continue;
+					const actor = actorSchema.parse(event.Actor);
 					yield {
 						type: event.Type,
 						action: event.Action,
-						id: event.Actor.ID,
-						attributes: event.Actor.Attributes,
+						id: actor.ID,
+						attributes: actor.Attributes,
 					};
 				}
 				if (pending.length > 262144) throw new Error();
@@ -76,5 +77,6 @@ export class DockerEventClient implements IDockerEventClient {
 const eventSchema = z.object({
 	Type: z.enum(["container", "network"]),
 	Action: z.string(),
-	Actor: z.object({ ID: z.string().min(1), Attributes: z.record(z.string(), z.string()).default({}) }),
+	Actor: z.unknown(),
 });
+const actorSchema = z.object({ ID: z.string().min(1), Attributes: z.record(z.string(), z.string()).default({}) });
