@@ -39,6 +39,31 @@ test("drops infrastructure errors that could carry enrollment input", async () =
 	});
 	await expect(client.exec("gateway", ["enroll"], sentinel)).rejects.toEqual(new DockerClientError("unavailable"));
 });
+
+test("bounds all exec stages by one shared deadline", async () => {
+	let now = 0;
+	const budgets: (number | undefined)[] = [];
+	const client = new DockerClient(
+		{
+			async request(method, _path, _body, timeoutMs) {
+				budgets.push(timeoutMs);
+				if (method === "POST") {
+					now += 200;
+					return { status: 201, body: JSON.stringify({ Id: "probe" }) };
+				}
+				return { status: 200, body: JSON.stringify({ Running: false, ExitCode: 0 }) };
+			},
+			async execStream(_path, _stdin, timeoutMs) {
+				budgets.push(timeoutMs);
+				now += 350;
+				return new Uint8Array();
+			},
+		},
+		() => now,
+	);
+	expect(await client.exec("control-plane", ["probe"], undefined, 1000)).toEqual({ exitCode: 0, output: "" });
+	expect(budgets).toEqual([1000, 800, 450]);
+});
 const controlPlaneInspect = {
 	Id: "b".repeat(64),
 	Name: "/bootstrap-paas-1",

@@ -79,7 +79,7 @@ export class UpdateLauncher implements IUpdateLauncher {
 		private readonly now: () => number,
 	) {}
 
-	async launch(image: string, track: UiPaasReleaseTrack = "stable"): Promise<{ attemptId: string }> {
+	async launch(image: string, track: UiPaasReleaseTrack = "latest"): Promise<{ attemptId: string }> {
 		try {
 			return await this.serialize(async () => {
 				const { admission, attemptId: blockedId } = await this.inspectAdmission();

@@ -9,7 +9,7 @@ const priorId = "b".repeat(64);
 const helperId = "c".repeat(64);
 const oldImage = "sha256:" + "d".repeat(64);
 const newImage = "sha256:" + "e".repeat(64);
-const pin = "ghcr.io/example/paas:v1";
+const pin = "ghcr.io/example/paas@sha256:" + "f".repeat(64);
 const time = "2026-01-01T00:00:00.000Z";
 const reservation = { attemptId: "attempt", priorId, clusterId: "test", helperHostname: helperId.slice(0, 12) };
 

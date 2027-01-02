@@ -7,7 +7,7 @@ interface IHealthInspection {
 }
 
 export interface IContainerHealth {
-	/** Waits for a successful Docker probe in the first 60 seconds of this start. */
+	/** Requires both the process health check and private management HTTPS within 60 seconds of this start. */
 	wait(id: string, imageId: string): Promise<"health-failed" | "health-timeout" | undefined>;
 }
 
@@ -19,11 +19,13 @@ export class ContainerHealth implements IContainerHealth {
 		private readonly docker: IHealthInspection,
 		private readonly now: () => number,
 		private readonly sleep: ISleep,
+		private readonly verifyManagement: (id: string, timeoutMs: number) => Promise<boolean>,
 	) {}
 
 	async wait(id: string, imageId: string): Promise<"health-failed" | "health-timeout" | undefined> {
 		let startedAt: string | undefined;
 		let deadline: number | undefined;
+		let managementVerified = false;
 		while (true) {
 			const remaining = deadline === undefined ? pollMs : deadline - this.now();
 			if (remaining <= 0) return "health-timeout";
@@ -40,14 +42,17 @@ export class ContainerHealth implements IContainerHealth {
 			if (start === undefined) return "health-failed";
 			const cutoff = start + BigInt(windowMs) * 1_000_000n;
 			deadline ??= Number((cutoff + 999_999n) / 1_000_000n);
-			if (
+			const healthy =
 				container.health?.status === "healthy"
 				&& container.health.probes.some(({ completedAt, exitCode }) => {
 					const end = this.nanoseconds(completedAt);
 					return exitCode === 0 && end !== undefined && end >= start && end < cutoff;
-				})
-			) {
-				return undefined;
+				});
+			const managementBudget = deadline - this.now();
+			if (healthy && managementBudget > 0) {
+				if (managementVerified) return undefined;
+				managementVerified = await this.verifyManagement(id, managementBudget).catch(() => false);
+				if (managementVerified) continue;
 			}
 			const timeLeft = deadline - this.now();
 			if (timeLeft <= 0) return "health-timeout";
@@ -60,7 +65,7 @@ export class ContainerHealth implements IContainerHealth {
 	}
 
 	private nanoseconds(timestamp: string): bigint | undefined {
-		const millis = Date.parse(timestamp);
+		const millis = Date.parse(timestamp.replace(/\.\d+/, ""));
 		if (!Number.isFinite(millis)) return undefined;
 		const fraction = /\.(\d+)/.exec(timestamp)?.[1] ?? "";
 		return BigInt(millis) * 1_000_000n + BigInt(fraction.padEnd(9, "0").slice(3, 9));

@@ -34,13 +34,17 @@ const printIdentity = ({ clusterId, hostname, setupStatus }: BootstrapIdentity):
 	process.stdout.write(`${clusterId}\t${hostname}\t${setupStatus}\n`);
 };
 
-const printProgress = async (): Promise<void> => {
+const readProgress = async (): Promise<z.infer<typeof statusSchema>> => {
 	const response = await fetch("http://127.0.0.1:8080/_paas/bootstrap-status", {
 		signal: AbortSignal.timeout(8000),
 		redirect: "error",
 	});
 	if (!response.ok) throw new Error("Bootstrap status unavailable");
-	const { gateway, envoy, tls, dns, management } = statusSchema.parse(await response.json());
+	return statusSchema.parse(await response.json());
+};
+
+const printProgress = async (): Promise<void> => {
+	const { gateway, envoy, tls, dns, management } = await readProgress();
 	process.stdout.write(
 		[gateway.state, gateway.reason, envoy.ready, tls.ready, dns.code, management.ready].join("\t") + "\n",
 	);
@@ -68,6 +72,9 @@ try {
 		case "progress":
 			await printProgress();
 			break;
+		case "verify-management":
+			process.exitCode = (await readProgress()).management.ready ? 0 : 1;
+			break;
 		default:
 			throw new Error("Unknown bootstrap operation");
 	}
@@ -76,7 +83,7 @@ try {
 	const message =
 		mode === "initialize"
 			? "Appliance initialization failed. Check the base domain, DigitalOcean token and private installation files."
-			: mode === "progress"
+			: mode === "progress" || mode === "verify-management"
 				? "Control-plane bootstrap status is unavailable."
 				: "Cannot read appliance setup state. Check the configuration, initialization record and authentication database.";
 	process.stderr.write(`${message}\n`);

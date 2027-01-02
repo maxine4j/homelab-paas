@@ -10,7 +10,7 @@ const priorId = "b".repeat(64);
 const helperId = "c".repeat(64);
 const oldImage = "sha256:" + "d".repeat(64);
 const helperName = "paas-test-control-plane-updater";
-const pin = "ghcr.io/example/paas:v1.0.0";
+const pin = "ghcr.io/example/paas@" + oldImage;
 const time = "2026-01-01T00:00:00.000Z";
 const selected: UiPaasVersions = {
 	installed: { version: "v1.0.0" },

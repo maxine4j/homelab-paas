@@ -19,7 +19,7 @@ export class VersionDiscovery implements IVersionDiscovery {
 		private readonly buildRevision: string,
 	) {}
 
-	discover(track: UiPaasReleaseTrack = "stable"): Promise<UiPaasVersions> {
+	discover(track: UiPaasReleaseTrack = "latest"): Promise<UiPaasVersions> {
 		const active = this.pending.get(track);
 		if (active) return active;
 		const pending = this.read(track).finally(() => {
@@ -60,7 +60,9 @@ export class VersionDiscovery implements IVersionDiscovery {
 			return {
 				installed,
 				status: !version
-					? "comparison-unavailable"
+					? installed.revision
+						? "update-available"
+						: "comparison-unavailable"
 					: this.compare(candidate.version, version) > 0
 						? "update-available"
 						: "up-to-date",

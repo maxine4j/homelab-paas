@@ -4,9 +4,6 @@ import { updateDirectory } from "../store/platform-paths.ts";
 import type * as files from "../util/file.ts";
 import { type BootstrapSnapshot, updateImagePattern } from "./types.ts";
 
-const literalPin =
-	/^(?:[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]+)?\/)?(?:[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*\/)*[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})$/;
-
 export class BootstrapStoreError extends Error {
 	constructor(
 		readonly code: "unsupported" | "unavailable" | "changed" | "write-failed",
@@ -60,7 +57,7 @@ export class BootstrapStore implements IBootstrapStore {
 
 	private readPin(bytes: Uint8Array): string {
 		const image = Buffer.from(bytes).toString("utf8").replace(/\n$/, "");
-		if (!literalPin.test(image) || /\s/.test(image)) throw new BootstrapStoreError("unsupported");
+		if (!updateImagePattern.test(image) || /\s/.test(image)) throw new BootstrapStoreError("unsupported");
 		return image;
 	}
 

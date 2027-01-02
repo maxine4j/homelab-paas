@@ -47,7 +47,15 @@ try {
 		},
 		new UpdateStore(files),
 		new BootstrapStore(files),
-		new ContainerHealth(docker, Date.now, sleep),
+		new ContainerHealth(docker, Date.now, sleep, async (id, timeoutMs) => {
+			const { exitCode } = await docker.exec(
+				id,
+				["node", "dist/bootstrap/install-main.js", "verify-management"],
+				undefined,
+				Math.min(8_000, timeoutMs),
+			);
+			return exitCode === 0;
+		}),
 		Date.now,
 		sleep,
 	);
