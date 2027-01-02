@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 
-import { readFile } from "../../src/util/file.ts";
+import { lstat, readFile, rm } from "../../src/util/file.ts";
 import prepareImages from "../image-setup.ts";
 import { ContainerEnvironment } from "../util/container-environment.ts";
 import { captureDiagnostics } from "../util/diagnostics.ts";
@@ -77,6 +77,24 @@ test.skipIf(process.env["PAAS_TEST_TAILSCALE_GATEWAY"] !== "1")(
 			await env.docker(["restart", env.controller]);
 			await waitFor("session after controller restart", admin);
 			expect(await identity()).toEqual(original);
+
+			// Simulate a host boot with persistent Docker objects and an empty /run.
+			await env.docker(["stop", "--time", "5", env.controller]);
+			await env.docker(["stop", "--time", "5", env.envoy, gateway]);
+			const runtime = `${env.directory}/run`;
+			await rm(runtime, { recursive: true });
+			await env.docker(["start", env.controller]);
+			await waitFor("management after loss of runtime mounts", admin, 90_000);
+			for (const path of [runtime, `${runtime}/envoy-admin`, `${runtime}/static-ingress`]) {
+				const info = await lstat(path);
+				expect(info.isDirectory()).toBe(true);
+				expect(info.mode & 0o777).toBe(0o700);
+			}
+			expect((await lstat(`${runtime}/envoy-admin/admin.sock`)).isSocket()).toBe(true);
+			expect(await identity()).toEqual(original);
+			// A failed probe before the public relay starts must not leave Envoy idle for a minute.
+			await env.waitReady("public", "v1", 20_000);
+			expect(await env.workloadIds("public")).toEqual(workload);
 		} finally {
 			try {
 				await captureDiagnostics(env);

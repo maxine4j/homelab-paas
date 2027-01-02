@@ -312,18 +312,22 @@ export class ContainerEnvironment {
 			: undefined;
 	}
 
-	async waitReady(service: string, version: string): Promise<void> {
-		await waitFor(`${service} serving ${version} through trusted HTTPS`, async () => {
-			const response = await this.request(
-				this.url(service, "/version"),
-				service === "public" ? "" : this.publicCookie,
-			);
-			return (
-				response.status === 200
-				&& (await response.json()).version === version
-				&& (await this.checkpoint(service))?.phase === "ready"
-			);
-		});
+	async waitReady(service: string, version: string, timeoutMs?: number): Promise<void> {
+		await waitFor(
+			`${service} serving ${version} through trusted HTTPS`,
+			async () => {
+				const response = await this.request(
+					this.url(service, "/version"),
+					service === "public" ? "" : this.publicCookie,
+				);
+				return (
+					response.status === 200
+					&& (await response.json()).version === version
+					&& (await this.checkpoint(service))?.phase === "ready"
+				);
+			},
+			timeoutMs,
+		);
 	}
 
 	/** Verify the CA and original DNS hostname while connecting to loopback ingress. */
