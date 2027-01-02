@@ -302,11 +302,13 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 	}
 
 	private async apply(routes: Record<string, Endpoint>, verify?: boolean): Promise<void> {
-		this.confirmedRoutes = Object.fromEntries(Object.entries(this.confirmedRoutes ?? {}).flatMap(([id, old]) => {
-			const next = routes[id];
-			if (!next || routeBinding(id, old) !== routeBinding(id, next)) return [];
-			return [[id, { ...old, primary: old.primary && next.primary }]];
-		}));
+		this.confirmedRoutes = Object.fromEntries(
+			Object.entries(this.confirmedRoutes ?? {}).flatMap(([id, old]) => {
+				const next = routes[id];
+				if (!next || routeBinding(id, old) !== routeBinding(id, next)) return [];
+				return [[id, { ...old, primary: old.primary && next.primary }]];
+			}),
+		);
 		if (this.platform) await this.applyPlatform(routes, verify);
 		else if (this.gatewayAddress !== undefined)
 			await this.envoy.configureRoutes(routes, verify, this.gatewayAddress, this.gatewayReady);
@@ -360,8 +362,7 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 		const oldAlias =
 			endpoint.primary
 			&& Object.entries(routes).some(
-				([key, old]) =>
-					old.network === "internet" && (key.endsWith(`.${service}`) && old.primary),
+				([key, old]) => old.network === "internet" && key.endsWith(`.${service}`) && old.primary,
 			);
 		if (this.ingressPolicies.has(service) && !oldAlias && routes[id]?.network !== "internet") return;
 		await this.endpoints.beginCutover(service, [resource], endpoint.primary === true);

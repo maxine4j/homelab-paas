@@ -25,7 +25,6 @@ test("expands domain environment values from the primary resource network", asyn
 	expect((await f.inputs.read("demo")).resources.at(0)?.[1]).toMatchObject({
 		env: [{ name: "URL", value: "https://demo.public.example.test/" }],
 	});
-
 });
 
 const fixture = () => {

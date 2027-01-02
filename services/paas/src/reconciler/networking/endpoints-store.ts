@@ -50,11 +50,7 @@ export class EndpointsStore implements IEndpointsStore {
 		const [resource, owner] = serviceId.split(".") as [string, string];
 		if (!endpoint) return this.withdrawResources(owner, [resource]);
 		await this.updateService(owner, ({ routes, cutover }) => {
-			if (
-				cutover
-				&& (cutover.resources.includes(serviceId)
-					|| (cutover.alias && endpoint.primary))
-			)
+			if (cutover && (cutover.resources.includes(serviceId) || (cutover.alias && endpoint.primary)))
 				throw new Error("Ingress cutover is pending");
 			if (endpoint.primary) {
 				for (const [key, value] of Object.entries(routes)) {
@@ -67,7 +63,10 @@ export class EndpointsStore implements IEndpointsStore {
 	}
 
 	async withdrawResources(serviceId: string, resourceIds: readonly string[]): Promise<void> {
-		if (!serviceIdSchema.safeParse(serviceId).success || resourceIds.some((id) => !resourceIdSchema.safeParse(id).success))
+		if (
+			!serviceIdSchema.safeParse(serviceId).success
+			|| resourceIds.some((id) => !resourceIdSchema.safeParse(id).success)
+		)
 			throw new Error("Invalid reconciliation service identity");
 		if (!resourceIds.length) return;
 		await this.updateService(serviceId, ({ routes, cutover }) => {
@@ -143,7 +142,8 @@ export class EndpointsStore implements IEndpointsStore {
 	private async readService(service: string): Promise<ServiceRoutes> {
 		if (!serviceIdSchema.safeParse(service).success) throw new Error("Invalid route owner");
 		const value = await this.store.get(`${service}.routes`);
-		const { routes, cutover } = value === undefined ? { routes: {}, cutover: undefined } : snapshotSchema.parse(value);
+		const { routes, cutover } =
+			value === undefined ? { routes: {}, cutover: undefined } : snapshotSchema.parse(value);
 		if (
 			[...Object.keys(routes), ...(cutover?.resources ?? [])].some((route) => route.split(".").at(-1) !== service)
 		)
@@ -153,7 +153,11 @@ export class EndpointsStore implements IEndpointsStore {
 }
 const routeId = z.string().refine((value) => {
 	const parts = value.split(".");
-	return parts.length === 2 && resourceIdSchema.safeParse(parts[0]).success && serviceIdSchema.safeParse(parts[1]).success;
+	return (
+		parts.length === 2
+		&& resourceIdSchema.safeParse(parts[0]).success
+		&& serviceIdSchema.safeParse(parts[1]).success
+	);
 });
 const routesSchema = z.record(
 	routeId,

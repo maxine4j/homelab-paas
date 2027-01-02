@@ -102,7 +102,9 @@ export class ContainerEnvironment {
 		this.ca = tls.ca;
 		this.caPath = tls.caPath;
 		await seedTls(`${this.directory}/var/platform/tls/ingress`, tls, ingressTlsDirectory);
-		await this.prepareAuth(mode === "setup");
+		const auth = new AuthStore(`${this.directory}/var/platform/auth/auth.sqlite`, this.domain);
+		await auth.initializeFresh();
+		auth.close();
 		let gateway = this.gateway;
 		const pending = `${this.directory}/var/platform/tailscale/node/fixture-pending-approval`;
 		if (mode === "approval") {
@@ -207,6 +209,7 @@ export class ContainerEnvironment {
 			"management through Tailscale",
 			async () => (await this.request(this.url("", "/auth/status"))).ok,
 		);
+		await this.prepareAuth(mode === "setup");
 		await this.waitReady("public", "v1");
 		for (const service of ["private", "second"])
 			await waitFor(
@@ -223,7 +226,7 @@ export class ContainerEnvironment {
 
 	private async prepareAuth(setup: boolean): Promise<void> {
 		const store = new AuthStore(`${this.directory}/var/platform/auth/auth.sqlite`, this.domain);
-		await store.initializeFresh();
+		await store.open();
 		try {
 			this.setupCode = store.issueSetupCode()!.code;
 			if (setup) return;

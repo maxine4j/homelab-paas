@@ -568,7 +568,7 @@ test("web inspection exposes resource URLs and only the primary service alias", 
 });
 
 test("projects confirmed resource and alias ownership independently from configured ingress", async () => {
-	const internet = { network: "internet", auth: false, address: "10.0.0.2", port: 80 } as const;
+	const internet = { network: "internet", auth: false, address: "10.0.0.2", port: 80, primary: false } as const;
 	const tailnet = { ...internet, network: "tailscale", auth: true, static: true } as const;
 	let routes: Record<string, Endpoint> | undefined = {
 		"app.demo": { ...internet, primary: true },

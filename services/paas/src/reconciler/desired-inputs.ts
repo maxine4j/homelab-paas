@@ -231,10 +231,7 @@ export class DesiredInputs implements IDesiredInputs {
 	}
 
 	private namespace(serviceId: string): string {
-		return this.hash([
-			this.config.getServices()[serviceId],
-			this.config.getIngressConfig(),
-		]);
+		return this.hash([this.config.getServices()[serviceId], this.config.getIngressConfig()]);
 	}
 
 	private hash(value: unknown): string {

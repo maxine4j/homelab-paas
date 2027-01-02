@@ -23,11 +23,7 @@ export const boundEndpoint = (
 	return entry;
 };
 
-export const workloadHostId = (
-	host: string,
-	baseDomain: string,
-	network: Endpoint["network"],
-): string | undefined => {
+export const workloadHostId = (host: string, baseDomain: string, network: Endpoint["network"]): string | undefined => {
 	const portSuffix = `:${INGRESS_HTTPS_PORT}`;
 	const hostname = host.endsWith(portSuffix) ? host.slice(0, -portSuffix.length) : host;
 	const domainSuffix = `.${ingressDomain(baseDomain, network)}`;
@@ -36,7 +32,9 @@ export const workloadHostId = (
 	const parts = identity.split("--");
 	if (parts.length === 1) return serviceIdSchema.safeParse(identity).success ? identity : undefined;
 	const [resource, service] = parts;
-	return parts.length === 2 && resourceIdSchema.safeParse(resource).success && serviceIdSchema.safeParse(service).success
+	return parts.length === 2
+		&& resourceIdSchema.safeParse(resource).success
+		&& serviceIdSchema.safeParse(service).success
 		? `${resource}.${service}`
 		: undefined;
 };
