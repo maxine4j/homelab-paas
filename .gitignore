@@ -1,3 +1,6 @@
+# Python installer tests
+__pycache__/
+
 # Logs
 logs
 *.log

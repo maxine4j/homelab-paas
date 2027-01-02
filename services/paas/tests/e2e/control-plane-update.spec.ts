@@ -113,7 +113,7 @@ test("a single updater replaces the control plane while Envoy and workloads keep
 		const bootstrap = (await readFile(fixture.bootstrapPath))!;
 		const prior = await inspect(await containerId("paas"));
 		expect(prior.Image).toBe(fixture.previousImageId);
-		expect(bootstrap).toBe(`${prior.Image}\n`);
+		expect(bootstrap).toBe(`${fixture.previousPin}\n`);
 		const name = (await env.docker(["inspect", "--format", "{{.Name}}", prior.Id])).trim().slice(1);
 		const envoy = await containerId("envoy");
 		const originalWorkloads = await workloads();

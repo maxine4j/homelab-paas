@@ -192,12 +192,13 @@ jobs:
               run: |
                   set -o pipefail
                   docker pull envoyproxy/envoy:v1.37.0
+                  docker pull registry:2
                   docker pull headscale/headscale:0.28.0
                   gateway=tailscale/tailscale:v1.94.2@sha256:95e528798bebe75f39b10e74e7051cf51188ee615934f232ba7ad06a3390ffa1
                   docker pull "$gateway"
                   docker tag "$gateway" homelab-paas/test-gateway:ci
                   docker save "$PAAS_IMAGE" "$TEST_SERVICE_IMAGE" homelab-paas/playwright:ci envoyproxy/envoy:v1.37.0 \
-                      headscale/headscale:0.28.0 homelab-paas/test-gateway:ci \
+                      headscale/headscale:0.28.0 registry:2 homelab-paas/test-gateway:ci \
                       | zstd -T0 -3 -o "$RUNNER_TEMP/e2e-images.tar.zst"
             - name: Share E2E images
               id: archive

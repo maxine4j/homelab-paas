@@ -19,6 +19,7 @@ const workload = process.env["TEST_SERVICE_IMAGE"] ?? "homelab-paas/test-service
 const browser = process.env["PLAYWRIGHT_IMAGE"] ?? "homelab-paas/playwright:ci";
 const envoy = "envoyproxy/envoy:v1.37.0";
 const tailscale = "tailscale/tailscale:v1.94.2@sha256:95e528798bebe75f39b10e74e7051cf51188ee615934f232ba7ad06a3390ffa1";
+const registry = "registry:2";
 const headscale = "headscale/headscale:0.28.0";
 const gateway = mode === "all" || (mode === "integration" && args.some((arg) => arg.includes("tailscale-gateway")));
 const needsImages = mode !== "integration" || gateway;
@@ -51,7 +52,7 @@ const run = (args, quiet = false) =>
 // Stream exact existing image layers into the private Engine. No test/publication rebuild.
 const loadImages = (gatewayId) =>
 	new Promise((resolve, reject) => {
-		const save = spawn("docker", ["save", paas, workload, browser, envoy, headscale, gatewayId], {
+		const save = spawn("docker", ["save", paas, workload, browser, envoy, headscale, registry, gatewayId], {
 			cwd: root,
 			stdio: ["ignore", "pipe", "inherit"],
 			signal: abort.signal,
@@ -120,7 +121,7 @@ try {
 	if (archive) {
 		await run(["exec", id, "docker", "load", "--input", mountedArchive]);
 	} else if (needsImages) {
-		for (const ref of [envoy, headscale, tailscale]) {
+		for (const ref of [envoy, headscale, registry, tailscale]) {
 			try {
 				await run(["image", "inspect", ref], true);
 			} catch {

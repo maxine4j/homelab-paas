@@ -26,6 +26,7 @@ const registryTrust = `/etc/docker/certs.d/${registryHost}`;
 interface UpdateFixture {
 	image: string;
 	previousImageId: string;
+	previousPin: string;
 	replacementImageId: string;
 	registry: string;
 	bootstrapPath: string;
@@ -514,7 +515,7 @@ export class ContainerEnvironment {
 		);
 
 		const base = `${this.cluster}-paas-base:fixture`;
-		const previous = `${this.cluster}-paas:previous`;
+		const previous = `${registryHost}/fixture/${this.cluster}:previous`;
 		const candidate = `${registryHost}/fixture/${this.cluster}:replacement`;
 		await this.docker(["tag", this.paasImage, base]);
 		for (const [tag, version, target] of [
@@ -542,16 +543,20 @@ export class ContainerEnvironment {
 			this.docker(args),
 		).resolve([previous, candidate]);
 		if (!previousImageId || !replacementImageId) throw new Error("Both fixture images must be built");
-		const push = await this.docker(["push", candidate]);
-		const digest = /digest: (sha256:[a-f0-9]{64})/.exec(push)?.at(1);
-		if (!digest) throw new Error("The fixture registry did not report a manifest digest");
-		const image = `${candidate.split(":").at(0)}@${digest}`;
+		const publish = async (tag: string) => {
+			const push = await this.docker(["push", tag]);
+			const digest = /digest: (sha256:[a-f0-9]{64})/.exec(push)?.at(1);
+			if (!digest) throw new Error("The fixture registry did not report a manifest digest");
+			return `${tag.split(":").at(0)}@${digest}`;
+		};
+		const previousPin = await publish(previous);
+		const image = await publish(candidate);
 		await this.docker(["image", "rm", replacementImageId]);
 
 		await writeFile(join(this.directory, "etc/update-candidate"), image, { mode: 0o600 });
 		await mkdir(join(this.directory, "var/platform/update"), { recursive: true, mode: 0o700 });
 		const bootstrapPath = join(this.directory, "var/platform/update/image");
-		await writeFile(bootstrapPath, `${previousImageId}\n`, { mode: 0o600 });
-		return { image, previousImageId, replacementImageId, registry, bootstrapPath };
+		await writeFile(bootstrapPath, `${previousPin}\n`, { mode: 0o600 });
+		return { image, previousPin, previousImageId, replacementImageId, registry, bootstrapPath };
 	}
 }
