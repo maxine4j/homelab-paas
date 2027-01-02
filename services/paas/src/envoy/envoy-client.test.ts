@@ -129,6 +129,35 @@ test("publishes deterministic discovery versions and confirms clusters before li
 	expect(f.files.get("cds.yaml")?.version_info).toBe(previous);
 });
 
+test("confirms an empty LDS publication from Envoy's versionless listener dump", async () => {
+	const f = fixture();
+	const read = f.transport.readConfigDump.bind(f.transport);
+	f.transport.readConfigDump = async () => {
+		const response = await read();
+		const dump = JSON.parse(response.body);
+		dump.configs[1] = { "@type": "type.googleapis.com/envoy.admin.v3.ListenersConfigDump" };
+		return { ...response, body: JSON.stringify(dump) };
+	};
+	await f.client.apply({ ...configuration, listeners: [] });
+	expect(f.calls).toEqual(["cds.yaml", "dump", "lds.yaml", "dump"]);
+	await expect(f.client.apply(configuration)).rejects.toThrow(EnvoyClientError);
+});
+
+test.each(["active_state", "warming_state"])("rejects empty LDS confirmation while a listener has %s", async (state) => {
+	const f = fixture();
+	const read = f.transport.readConfigDump.bind(f.transport);
+	f.transport.readConfigDump = async () => {
+		const response = await read();
+		const dump = JSON.parse(response.body);
+		dump.configs[1] = {
+			"@type": "type.googleapis.com/envoy.admin.v3.ListenersConfigDump",
+			dynamic_listeners: [{ name: "old", [state]: { listener: { name: "old" } } }],
+		};
+		return { ...response, body: JSON.stringify(dump) };
+	};
+	await expect(f.client.apply({ ...configuration, listeners: [] })).rejects.toThrow(EnvoyClientError);
+});
+
 test("three stable passes reuse only confirmed acceptance without YAML writes or admin reads", async () => {
 	const f = fixture();
 	await f.client.apply(configuration);

@@ -180,8 +180,11 @@ export class EnvoyClient implements IEnvoyClient {
 			);
 		}
 		const config = listenersSchema.parse(value);
+		// Envoy omits the LDS version from a listener dump with no dynamic listeners.
+		const hasVersion = config.version_info === version || (names.length === 0 && config.version_info === "");
 		return (
-			config.version_info === version
+			hasVersion
+			&& (names.length > 0 || config.static_listeners.length === 0)
 			&& config.dynamic_listeners.every((listener) => listener.warming_state === undefined)
 			&& JSON.stringify(
 				config.dynamic_listeners
@@ -241,6 +244,7 @@ const clustersSchema = z.object({
 });
 const listenersSchema = z.object({
 	version_info: z.string().default(""),
+	static_listeners: z.array(z.unknown()).default([]),
 	dynamic_listeners: z
 		.array(
 			z.object({
