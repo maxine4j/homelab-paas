@@ -1,15 +1,15 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { UiPaasUpdateAttempt, UiPaasVersions } from "@homelab-paas/shared-contracts";
+import type { UiPaasUpdateAttempt, UiPaasVersions, UiTailscaleStatus } from "@homelab-paas/shared-contracts";
 import Koa from "koa";
 import { expect, test, vi } from "vitest";
 
 import { ConfigEditError } from "../config/paas-config.ts";
 import { SecretEditError } from "../config/secret-store.ts";
 import { GitRefreshError } from "../git/git-refresh-service.ts";
+import type { IAuthService } from "../ingress/auth/auth-service.ts";
 import { RedeployError, ServiceLifecycleError } from "../reconciler/reconciler-service.ts";
-import type { ITailscaleManagement } from "../tailscale/tailscale-reconciler.ts";
 import { UpdateLaunchError } from "../update/update-launcher.ts";
 import { UpdateStore, type IUpdateStore } from "../update/update-store.ts";
 import * as files from "../util/file.ts";
@@ -18,6 +18,9 @@ import { startTestApi } from "../util/test/router.ts";
 import { createPaasUiRouter } from "./paas-ui-router.ts";
 import { PaasUiError, type IPaasUiService } from "./paas-ui-service.ts";
 
+const token = "a".repeat(43);
+const cookie = `__Host-paas_management=${token}`;
+
 const updatePath = "/api/ui/cluster/update";
 const updateOrigin = "https://management.example.test:8443";
 const updateImage = `ghcr.io/example/paas@sha256:${"a".repeat(64)}`;
@@ -25,9 +28,9 @@ const updateHeaders = { origin: updateOrigin, "x-paas-update": "1", "content-typ
 const updateBody = JSON.stringify({ image: updateImage });
 
 const fixture = async (
-	authenticated: boolean | "unconfigured" = true,
+	authenticated = true,
 	updateStatus?: IUpdateStore["readLatest"],
-	tailscale?: ITailscaleManagement,
+	tailscale?: { getStatus(): UiTailscaleStatus },
 ) => {
 	const calls: unknown[] = [];
 	const updateConfig = vi.fn(async (_update: unknown) => ({ config: {}, revision: "saved", fields: [] }));
@@ -65,8 +68,15 @@ const fixture = async (
 			return { containerId: args[2], content: "hello", tail: 200 };
 		},
 	};
-	const verifyManagementSession = vi.fn(() =>
-		authenticated === true ? { userId: "owner", canEnrollPasskeys: false } : undefined,
+	const verifyManagementSession = vi.fn<IAuthService["verifyManagementSession"]>(() =>
+		authenticated
+			? {
+					id: "session",
+					user: { id: "user", username: "owner", email: "owner@example.test", role: "admin" },
+					audience: "management",
+					expiresAt: 1000,
+				}
+			: undefined,
 	);
 	const refreshOne = vi.fn(async (_id: string) => {});
 	const refreshAll = vi.fn(async () => [
@@ -100,25 +110,21 @@ const fixture = async (
 	const router = createPaasUiRouter(
 		service,
 		{ refreshOne, refreshAll },
-		authenticated === "unconfigured" ? undefined : { verifyManagementSession },
-		updateStatus ? () => updateOrigin : tailscale ? () => fixtureOrigin : undefined,
+		{ verifyManagementSession },
+		() => (updateStatus ? updateOrigin : fixtureOrigin),
 		{
 			redeploy,
 		},
 		secrets,
 		{ pause, resume },
-		undefined,
 		{ discover },
 		{ launch, readLatest, history, release },
 		tailscale,
-		undefined,
-		undefined,
-		async ({ revision, authKey }, allowed) =>
-			revision === "revision" && allowed() && Boolean(tailscale?.requestRecovery(authKey)),
 	);
 	const responseClosed = Promise.withResolvers<void>();
 	const requestHandled = Promise.withResolvers<void>();
 	const app = new Koa().use(async (context, next) => {
+		if (updateStatus) context.req.headers.host = new URL(updateOrigin).host;
 		if (context.path !== updatePath || context.method !== "POST") return next();
 		context.res.once("close", () => responseClosed.resolve());
 		try {
@@ -150,55 +156,34 @@ const fixture = async (
 	};
 };
 
-test("Tailscale status and recovery require an authenticated session and recovery requires same-origin JSON", async () => {
-	const authKey = "recovery-sentinel";
-	const getStatus = vi.fn<ITailscaleManagement["getStatus"]>(() => ({
-		state: "recovery-required",
-		reason: "identity-lost",
-		addresses: [],
-		forwardingReady: false,
+test("Tailscale status is read-only and requires an authenticated session", async () => {
+	const getStatus = vi.fn<() => UiTailscaleStatus>(() => ({
+		state: "enrolled",
+		reason: "ready",
+		addresses: ["100.64.0.1"],
+		forwardingReady: true,
 	}));
-	const requestRecovery = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
-	const tailscale = { getStatus, requestRecovery };
-	const unauthenticated = await fixture("unconfigured", undefined, tailscale);
-	const authenticated = await fixture(true, undefined, tailscale);
+	const unauthenticated = await fixture(false, undefined, { getStatus });
+	const authenticated = await fixture(true, undefined, { getStatus });
 	const path = "/api/ui/cluster/tailscale";
-	const post = (
-		origin: string,
-		headers: Record<string, string>,
-		body = JSON.stringify({ revision: "revision", authKey }),
-	) => fetch(`${origin}${path}/re-enroll`, { method: "POST", headers, body });
-	const validHeaders = { origin: authenticated.origin, "x-paas-config": "1", "content-type": "application/json" };
-	const logs = captureLogs();
 	try {
 		expect((await fetch(unauthenticated.origin + path)).status).toBe(401);
-		expect((await post(unauthenticated.origin, validHeaders)).status).toBe(401);
-		expect((await post(authenticated.origin, { ...validHeaders, origin: "https://other.test" })).status).toBe(403);
-		expect((await post(authenticated.origin, { ...validHeaders, "x-paas-config": "" })).status).toBe(403);
-		expect((await post(authenticated.origin, { ...validHeaders, "content-type": "text/plain" })).status).toBe(415);
-		expect((await post(authenticated.origin, validHeaders, `{"authKey":"${authKey}`)).status).toBe(400);
-		expect(requestRecovery).not.toHaveBeenCalled();
-		const accepted = await post(authenticated.origin, validHeaders);
-		expect(accepted.status).toBe(202);
-		expect((await accepted.text()).includes(authKey)).toBe(false);
-		expect(requestRecovery).toHaveBeenCalledWith(authKey);
-		expect((await post(authenticated.origin, validHeaders)).status).toBe(409);
+		expect(getStatus).not.toHaveBeenCalled();
 		expect(await (await fetch(authenticated.origin + path)).json()).toEqual(getStatus());
-		expect(logs.lines.join("").includes(authKey)).toBe(false);
+		expect((await fetch(authenticated.origin + path + "/re-enroll", { method: "POST" })).status).toBe(404);
 	} finally {
-		logs.restore();
 		await unauthenticated.close();
 		await authenticated.close();
 	}
 });
 
-test.each([false, "unconfigured"] as const)("update requires a management session (%s)", async (authenticated) => {
-	const f = await fixture(authenticated, async () => undefined);
+test("update requires a management session", async () => {
+	const f = await fixture(false, async () => undefined);
 	try {
 		const path = f.origin + updatePath;
 		for (const response of [
 			await fetch(path),
-			await fetch(`${path}/history`),
+			await fetch(path + "/history"),
 			await fetch(path, { method: "POST", headers: updateHeaders, body: updateBody }),
 		]) {
 			expect(response.status).toBe(401);
@@ -255,7 +240,7 @@ test("update maps admission failures to safe responses", async () => {
 			expect(response.status).toBe(status);
 			expect(response.headers.get("cache-control")).toBe("no-store");
 			expect(await response.text()).not.toContain("private Docker error");
-			expect(f.launch).toHaveBeenLastCalledWith(image, "stable");
+			expect(f.launch).toHaveBeenLastCalledWith(image, "latest");
 		}
 		expect(f.discover).not.toHaveBeenCalled();
 	} finally {
@@ -387,9 +372,9 @@ test.each([true, false])(
 			expect(f.discover).toHaveBeenCalledTimes(authenticated ? 1 : 0);
 			if (authenticated) {
 				expect(data).toMatchObject({ status: "image-unpublished", installed: { version: "v1.0.0" } });
-				expect(f.discover).toHaveBeenLastCalledWith("stable");
-				expect((await fetch(`${f.origin}/api/ui/cluster/versions?track=latest`)).status).toBe(200);
 				expect(f.discover).toHaveBeenLastCalledWith("latest");
+				expect((await fetch(`${f.origin}/api/ui/cluster/versions?track=stable`)).status).toBe(200);
+				expect(f.discover).toHaveBeenLastCalledWith("stable");
 				expect((await fetch(`${f.origin}/api/ui/cluster/versions?track=invalid`)).status).toBe(400);
 				expect(f.discover).toHaveBeenCalledTimes(2);
 			}
@@ -686,15 +671,15 @@ test("UI authentication fails closed before reading cluster data", async () => {
 	const f = await fixture(false);
 	try {
 		const response = await fetch(`${f.origin}/api/ui/services/demo`, {
-			headers: { cookie: "__Secure-paas_session=session" },
+			headers: { cookie },
 		});
 		expect(response.status).toBe(401);
-		expect(f.verifyManagementSession).toHaveBeenCalledWith("session");
+		expect(f.verifyManagementSession).toHaveBeenCalledWith(token);
 		expect(f.calls).toEqual([]);
 		await response.body?.cancel();
 		f.verifyManagementSession.mockClear();
 		const duplicate = await fetch(`${f.origin}/api/ui/cluster`, {
-			headers: { cookie: "__Secure-paas_session=session; __Secure-paas_session=other" },
+			headers: { cookie: `${cookie}; __Host-paas_management=other` },
 		});
 		expect(duplicate.status).toBe(401);
 		expect(f.verifyManagementSession).toHaveBeenCalledWith(undefined);

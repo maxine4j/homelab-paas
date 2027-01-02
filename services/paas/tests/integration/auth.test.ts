@@ -1,204 +1,201 @@
-import { once } from "node:events";
+import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import Koa from "koa";
 import { expect, test } from "vitest";
 
-import { createAuthRouter, createAuthorizationRouter } from "../../src/ingress/auth/auth-router.ts";
-import { AuthenticationError, AuthService } from "../../src/ingress/auth/auth-service.ts";
-import { JwtClient } from "../../src/ingress/auth/jwt-client.ts";
-import { GitHubOauth2Provider } from "../../src/ingress/auth/oauth-provider/github.ts";
-import { EndpointsStore } from "../../src/reconciler/networking/endpoints-store.ts";
-import { InMemoryKeyValueStore } from "../../src/store/in-memory-store.ts";
-import { testConfig } from "../../src/util/test/config.ts";
-import { MockGitHub } from "../mocks/github.ts";
+import { createAuthRouter } from "../../src/ingress/auth/auth-router.ts";
+import { AuthService } from "../../src/ingress/auth/auth-service.ts";
+import { AuthStore } from "../../src/ingress/auth/auth-store.ts";
+import { createAuthorizationRouter } from "../../src/ingress/auth/authorization-router.ts";
+import { PasskeyAttempts } from "../../src/ingress/auth/passkey-attempts.ts";
+import { PasskeyAuthentication } from "../../src/ingress/auth/passkey-authentication.ts";
+import { PasskeyLoginRateLimit } from "../../src/ingress/auth/passkey-login-rate-limit.ts";
+import { PasskeyRegistration } from "../../src/ingress/auth/passkey-registration.ts";
+import { PasskeyWebAuthn } from "../../src/ingress/auth/passkey-webauthn.ts";
+import type { AuthAudience, AuthScope } from "../../src/ingress/auth/types.ts";
+import { routeBinding, routeBindingHeader } from "../../src/reconciler/networking/route-binding.ts";
+import type { Endpoint } from "../../src/reconciler/networking/types.ts";
+import { mkdtemp, rm } from "../../src/util/file.ts";
+import { startTestApi } from "../../src/util/test/router.ts";
 import { requestHttp } from "../util/http-server.ts";
 
-test("real OAuth composition enforces state, provider protocol, allowlist and cookie boundaries", async () => {
-	const github = new MockGitHub();
-	await github.server.listen();
-	const config = testConfig({
-		services: {
-			demo: { remote: "repo", descriptorPath: "demo.sd.yaml" },
-			other: { remote: "repo", descriptorPath: "other.sd.yaml" },
+const baseDomain = "example.test";
+const scopes = {
+	management: { origin: "https://paas.internal.example.test", audience: "management" },
+	internal: { origin: "https://auth.internal.example.test", audience: "internal" },
+	public: { origin: "https://auth.public.example.test", audience: "public" },
+} satisfies Record<AuthAudience, AuthScope>;
+const appHost = "demo.public.example.test";
+const target = `https://${appHost}/original?q=one%20two`;
+const id = "Y3JlZGVudGlhbA";
+const endpoint = {
+	address: "127.0.0.1",
+	port: 8080,
+	network: "internet",
+	auth: true,
+	primary: true,
+} satisfies Endpoint;
+const routeId = "web.demo";
+const clientData = (challenge: string) => Buffer.from(JSON.stringify({ challenge })).toString("base64url");
+const currentCookie = (response: Response) => {
+	const cookie = response.headers.getSetCookie().at(0)?.split(";").at(0);
+	if (!cookie) throw new Error("Missing authentication cookie");
+	return cookie;
+};
+
+test("setup, passkey sign-in and workload authorization share a store with isolated sessions", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "integration-auth-"));
+	const now = () => 100;
+	const store = new AuthStore(join(directory, "auth", "auth.sqlite"), baseDomain, now);
+	await store.initializeFresh();
+	const code = store.issueSetupCode()!;
+	const auth = new AuthService(store);
+	const adapter = new PasskeyWebAuthn();
+	const nonce = () => randomBytes(32).toString("base64url");
+	const userHandle = randomBytes(32);
+	let currentEndpoint: Endpoint | undefined = endpoint;
+	const validReturn = (value: unknown) => (value === target && currentEndpoint?.auth ? value : undefined);
+	const routes = createAuthRouter({
+		baseDomain,
+		scope: (req) => Object.values(scopes).find((scope) => new URL(scope.origin).host === req.headers.host),
+		validWorkloadReturn: (value, audience) => (audience === "public" ? validReturn(value) : undefined),
+		sessions: auth,
+		store,
+		login: new PasskeyAuthentication(
+			baseDomain,
+			store,
+			{
+				generateAuthentication: (rpId) => adapter.generateAuthentication(rpId),
+				parseAssertion: (body) => adapter.parseAssertion(body),
+				verifyAuthentication: async () => 0,
+			},
+			new PasskeyAttempts(now),
+			new PasskeyLoginRateLimit(now),
+			nonce,
+		),
+		registration: new PasskeyRegistration(
+			baseDomain,
+			store,
+			{
+				generateRegistration: (input) => adapter.generateRegistration(input),
+				verifyRegistration: async () => ({ id, publicKey: Uint8Array.of(1), counter: 0 }),
+			},
+			new PasskeyAttempts(now),
+			new PasskeyAttempts(now),
+			nonce,
+			() => userHandle,
+		),
+		frontend: { resolve: async () => ({ kind: "file", path: "login.html", content: Buffer.from("Login") }) },
+		now,
+	});
+	const checks = createAuthorizationRouter({
+		network: "internet",
+		endpoints: {
+			getAll: async (): Promise<Record<string, Endpoint>> =>
+				currentEndpoint ? { [routeId]: currentEndpoint } : {},
 		},
-		auth: {
-			...testConfig().getAuthConfig()!,
-			github: { clientId: "test-client", clientSecret: "test-secret", allowedUsers: ["Alice"] },
-		},
+		sessions: auth,
+		workloadId: (host) => (host === appHost ? "demo" : undefined),
+		authOrigin: () => scopes.public.origin,
+		validReturn,
 	});
-	const allowedUsers = config.getAuthConfig()!.github.allowedUsers;
-	let now = Date.now();
-	const tokens = new JwtClient(config, () => now);
-	const state = new InMemoryKeyValueStore<unknown>();
-	const endpoints = new EndpointsStore(state, async () => ["demo", "other"]);
-	await endpoints.set("demo", {
-		address: "127.0.0.1",
-		port: 8080,
-		network: "internet" as const,
-		auth: true,
-		healthcheckPath: "/health",
-	});
-	await endpoints.set("other", {
-		address: "127.0.0.1",
-		port: 8080,
-		network: "internet" as const,
-		auth: false,
-		healthcheckPath: "/health",
-	});
-	const auth = new AuthService(
-		new GitHubOauth2Provider(config, fetch, github.endpoints()),
-		tokens,
-		config,
-		() => "browser-nonce",
-		endpoints,
-	);
-	const server = new Koa()
-		.use(createAuthRouter(auth, config).routes())
-		.use(createAuthorizationRouter(config, auth.authorize.bind(auth), "internet", auth).routes())
-		.listen(0, "127.0.0.1");
-	await once(server, "listening");
-	const address = server.address();
-	if (!address || typeof address === "string") throw new Error("Missing listener");
-	const request = (path: string, host = "auth.example.test", cookie = "") =>
-		requestHttp(`http://127.0.0.1:${address.port}${path}`, {
-			host,
-			cookie,
-			"x-paas-route-binding":
-				host === "other.example.test" ? "other;v2-internet-anonymous-web" : "demo;v2-internet-session-web",
-		});
-	const target = "https://demo.example.test/original?q=one%20two";
-	const login = async () => {
-		const response = await request(`/oauth/github/login?redirect_uri=${encodeURIComponent(target)}`);
-		expect(response.status).toBe(302);
-		expect(response.headers.get("set-cookie")).toContain(
-			"__Host-paas_oauth=browser-nonce; Path=/; HttpOnly; Secure; SameSite=Lax",
+	const api = await startTestApi(new Koa().use(routes.routes()).use(checks.routes()));
+	const post = (audience: AuthAudience, path: string, body: unknown, cookie = "") => {
+		const { origin } = scopes[audience];
+		return requestHttp(
+			`${api.origin}${path}`,
+			{
+				host: new URL(origin).host,
+				origin,
+				cookie,
+				"content-type": "application/json",
+				"x-paas-passkey-client-address": "192.0.2.1",
+			},
+			JSON.stringify(body),
 		);
-		const authorization = await fetch(response.headers.get("location")!, { redirect: "manual" });
-		return new URL(authorization.headers.get("location")!);
 	};
+	const check = (cookie = "", binding = routeBinding(routeId, endpoint)) =>
+		requestHttp(`${api.origin}/auth/check/original?q=one%20two`, {
+			host: appHost,
+			cookie,
+			[routeBindingHeader]: binding,
+			"x-webauth-user": "caller-supplied",
+		});
 	try {
-		const signIn = await request("/auth/check/original?q=one%20two", "demo.example.test");
-		expect(signIn.status).toBe(302);
-		expect(signIn.headers.get("location")).toBe(
-			`https://auth.example.test/auth/login?redirect_uri=${encodeURIComponent(target)}`,
-		);
-		const callback = await login();
-		const response = await request(
-			callback.pathname + callback.search,
-			"auth.example.test",
-			"__Host-paas_oauth=browser-nonce",
-		);
-		expect(response.status).toBe(302);
-		expect(response.headers.get("location")).toBe(target);
-		const cookies = response.headers.getSetCookie();
-		expect(cookies).toContainEqual(
-			expect.stringContaining("Domain=example.test; Path=/; HttpOnly; Secure; SameSite=Lax"),
-		);
-		expect(cookies).toContainEqual(expect.stringContaining("Max-Age=0"));
-		const session = cookies
-			.find((c) => c.startsWith("__Secure-paas_session="))!
-			.split(";")
-			.at(0)!;
-		expect(github.server.requests.map((r) => [r.method, r.url.pathname])).toEqual([
-			["GET", "/authorize"],
-			["POST", "/token"],
-			["GET", "/user"],
-			["GET", "/user/emails"],
-		]);
-		expect(JSON.parse(github.server.requests.at(1)!.body)).toEqual({
-			client_id: "test-client",
-			client_secret: "test-secret",
-			code: callback.searchParams.get("code"),
-			redirect_uri: "https://auth.example.test/auth/callback",
-		});
-		const allowed = await request(
-			"/auth/check/original?q=1",
-			"demo.example.test",
-			`${session}; __Host-paas_oauth=nonce; __Host-paas_passkey=attempt; app=yes`,
-		);
+		const signedOut = await check();
+		expect(signedOut.status).toBe(302);
+		const loginUrl = new URL(signedOut.headers.get("location")!);
+		expect(loginUrl.origin).toBe(scopes.public.origin);
+		expect(loginUrl.searchParams.get("redirect_uri")).toBe(target);
+		const profile = { code: code.code, username: "alice", email: "alice@example.test" };
+		expect((await post("public", "/auth/setup/options", profile)).status).toBe(404);
+		const setup = await post("management", "/auth/setup/options", profile);
+		expect(setup.status).toBe(200);
+		const setupCookie = currentCookie(setup);
+		const options = await setup.json();
+		const attestation = {
+			id,
+			rawId: id,
+			type: "public-key",
+			clientExtensionResults: {},
+			response: { clientDataJSON: clientData(options.challenge), attestationObject: "YXR0" },
+		};
+		expect((await post("management", "/auth/setup/verify", attestation)).status).toBe(400);
+		const enrolled = await post("management", "/auth/setup/verify", attestation, setupCookie);
+		expect(enrolled.status).toBe(204);
+		const managementCookie = currentCookie(enrolled);
+		expect(enrolled.headers.get("set-cookie")).not.toContain("Domain=");
+		expect(store.issueSetupCode()).toBeUndefined();
+		expect((await post("management", "/auth/setup/verify", attestation, setupCookie)).status).toBe(400);
+		expect((await check(managementCookie)).status).toBe(302);
+		const login = await post("public", "/auth/passkey/options", { redirectUri: target });
+		expect(login.status).toBe(200);
+		const loginCookie = currentCookie(login);
+		const assertion = {
+			id,
+			rawId: id,
+			type: "public-key",
+			response: {
+				clientDataJSON: clientData((await login.json()).challenge),
+				authenticatorData: "YXV0aA",
+				signature: "c2ln",
+				userHandle: userHandle.toString("base64url"),
+			},
+		};
+		expect((await post("internal", "/auth/passkey/verify", assertion, loginCookie)).status).toBe(400);
+		const signedIn = await post("public", "/auth/passkey/verify", assertion, loginCookie);
+		expect(signedIn.status).toBe(200);
+		expect(await signedIn.json()).toEqual({ redirectUri: target });
+		const publicCookie = currentCookie(signedIn);
+		expect(signedIn.headers.get("set-cookie")).toContain("Domain=public.example.test;");
+		const allowed = await check(`${publicCookie}; ${managementCookie}; ${loginCookie}; app=retained`);
 		expect(allowed.status).toBe(200);
-		expect(allowed.headers.get("cookie")).toBe("app=yes");
-		expect(allowed.headers.get("x-webauth-user")).toBe("Alice");
+		expect(allowed.headers.get("cookie")).toBe("app=retained");
+		expect(allowed.headers.get("x-webauth-user")).toBe("alice");
 		expect(allowed.headers.get("x-webauth-email")).toBe("alice@example.test");
-		expect(allowed.headers.get("x-webauth-fullname")).toBe("Alice Smith");
-		const publicResponse = await request("/auth/check/", "other.example.test", session);
-		for (const header of ["x-webauth-user", "x-webauth-email", "x-webauth-fullname"])
-			expect(publicResponse.headers.get(header)).toBeNull();
-		expect((await request("/auth/check/", "example.test", session)).headers.get("cookie")).toBe(session);
-		const githubSession = session.slice("__Secure-paas_session=".length);
-		expect(tokens.verify(githubSession, "session")).toMatchObject({
-			userId: "Alice",
-			provider: "github",
-			sessionId: "browser-nonce",
-		});
-		expect(auth.verifyEnrollmentSession(githubSession)).toEqual({ userId: "Alice", sessionId: "browser-nonce" });
-		const passkey = auth.issuePasskeySession("Alice");
-		expect(tokens.verify(passkey, "session")).toMatchObject({ userId: "Alice", provider: "passkey" });
-		expect(auth.verifyEnrollmentSession(passkey)).toBeUndefined();
-		const passkeyRequest = await request("/auth/check/", "demo.example.test", `__Secure-paas_session=${passkey}`);
-		expect(passkeyRequest.status).toBe(200);
-		expect(passkeyRequest.headers.get("x-webauth-user")).toBe("Alice");
-		expect(passkeyRequest.headers.has("x-webauth-email")).toBe(false);
-		expect(passkeyRequest.headers.has("x-webauth-fullname")).toBe(false);
-		expect(github.server.requests).toHaveLength(4);
-		allowedUsers.splice(0, allowedUsers.length, "Bob");
-		expect(auth.verifyEnrollmentSession(githubSession)).toBeUndefined();
-		expect(auth.verifyAuthCookie(passkey)).toBeUndefined();
-		expect(() => auth.issuePasskeySession("Alice")).toThrow(AuthenticationError);
-		allowedUsers.splice(0, allowedUsers.length, "Alice");
-		for (const cookie of [
-			"",
-			`${session}; ${session}`,
-			"__Secure-paas_session=tampered",
-			`__Secure-paas_session=${tokens.issue({ userId: "Mallory" }, "session")}`,
-		])
-			expect((await request("/auth/check/", "demo.example.test", cookie)).status).toBe(302);
-		now += 3601_000;
-		expect((await request("/auth/check/", "demo.example.test", session)).status).toBe(302);
-		for (const nonce of [
-			"",
-			"__Host-paas_oauth=wrong",
-			"__Host-paas_oauth=browser-nonce; __Host-paas_oauth=browser-nonce",
-		]) {
-			const attempt = await login();
-			expect((await request(attempt.pathname + attempt.search, "auth.example.test", nonce)).status).toBe(403);
-		}
-		expect(
-			(
-				await request(
-					"/auth/callback?code=code&state=tampered",
-					"auth.example.test",
-					"__Host-paas_oauth=browser-nonce",
-				)
-			).status,
-		).toBe(403);
-		expect((await request("/oauth/github/login?redirect_uri=https://evil.test/")).status).toBe(400);
-		github.user = "Mallory";
-		const denied = await login();
-		expect(
-			(await request(denied.pathname + denied.search, "auth.example.test", "__Host-paas_oauth=browser-nonce"))
-				.status,
-		).toBe(403);
-		github.user = "Alice";
-		for (const failure of ["failToken", "failProfile"] as const) {
-			github[failure] = true;
-			const attempt = await login();
-			expect(
-				(
-					await request(
-						attempt.pathname + attempt.search,
-						"auth.example.test",
-						"__Host-paas_oauth=browser-nonce",
-					)
-				).status,
-			).toBe(403);
-			github[failure] = false;
-		}
-		expect((await request("/auth/check/", "other.example.test")).status).toBe(200);
-		await state.set("other.routes", "corrupt");
-		expect((await request("/auth/check/", "other.example.test")).status).toBe(503);
+		const account = (cookie: string) =>
+			requestHttp(`${api.origin}/api/ui/account`, {
+				host: new URL(scopes.management.origin).host,
+				cookie,
+			});
+		expect((await account(publicCookie.replace("__Secure-paas_public", "__Host-paas_management"))).status).toBe(
+			401,
+		);
+		expect((await account(managementCookie)).status).toBe(200);
+		currentEndpoint = { ...endpoint, auth: false };
+		expect((await check(publicCookie)).status).toBe(403);
+		const anonymous = await check(publicCookie, routeBinding(routeId, currentEndpoint));
+		expect(anonymous.status).toBe(200);
+		expect(anonymous.headers.get("x-webauth-user")).toBeNull();
+		currentEndpoint = endpoint;
+		expect((await post("public", "/auth/logout", {}, publicCookie)).status).toBe(204);
+		expect((await check(publicCookie)).status).toBe(302);
+		expect((await account(managementCookie)).status).toBe(200);
 	} finally {
-		await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
-		await github.server.close();
+		await api.close();
+		store.close();
+		await rm(directory, { recursive: true, force: true });
 	}
 });

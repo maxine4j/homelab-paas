@@ -122,7 +122,7 @@ const signedAssertion = (
 		rpId,
 		origin: authOrigin,
 		challenge,
-		credential: { id: response.id, publicKey: coseKey, counter: 0, githubUsername: "Alice", userHandle },
+		credential: { id: response.id, publicKey: coseKey, counter: 0 },
 		assertion: {
 			id: response.id,
 			rawId: response.id,

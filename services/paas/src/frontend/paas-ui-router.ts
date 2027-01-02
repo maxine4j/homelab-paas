@@ -1,20 +1,14 @@
-import {
-	ingressNetworkSchema,
-	uiPaasReleaseTracks,
-	type UiGitRefresh,
-	type UiTailscaleStatus,
-	type UiTailscaleRecoveryRequest,
-} from "@homelab-paas/shared-contracts";
+import { uiPaasReleaseTracks, type UiGitRefresh, type UiTailscaleStatus } from "@homelab-paas/shared-contracts";
 import { bodyParser } from "@koa/bodyparser";
 import Router from "@koa/router";
-import type { Context, Middleware } from "koa";
 import { z } from "zod";
 
 import { ConfigEditError } from "../config/paas-config.ts";
 import { SecretEditError } from "../config/secret-store.ts";
 import type { IServiceSecrets } from "../config/service-secrets.ts";
 import { GitRefreshError, type IGitRefreshService } from "../git/git-refresh-service.ts";
-import type { ManagementSession } from "../ingress/auth/types.ts";
+import type { IAuthService } from "../ingress/auth/auth-service.ts";
+import { readSessionCookie } from "../ingress/auth/session-cookie.ts";
 import {
 	RedeployError,
 	ServiceLifecycleError,
@@ -25,17 +19,10 @@ import type { IVersionDiscovery } from "../releases/version-discovery.ts";
 import { UpdateLaunchError, type IUpdateLauncher } from "../update/update-launcher.ts";
 import type { IUpdateStore } from "../update/update-store.ts";
 import { logger } from "../util/logger.ts";
-import type { IManagementCutover } from "./management-cutover.ts";
 import { PaasUiError, type IPaasUiService } from "./paas-ui-service.ts";
-import {
-	createPasskeyEnrollmentRouter,
-	readManagementSessionCookie,
-	type PasskeyEnrollmentDependencies,
-} from "./passkey-enrollment-router.ts";
-import type { ManagementRequestState } from "./types.ts";
 
 interface ManagementSessionVerifier {
-	verifyManagementSession(token: string | undefined): ManagementSession | undefined;
+	verifyManagementSession: IAuthService["verifyManagementSession"];
 }
 
 class UiRequestError extends Error {
@@ -49,56 +36,42 @@ class UiRequestError extends Error {
 }
 
 const updatePath = "/cluster/update";
-const releaseTrack = z.enum(uiPaasReleaseTracks).default("stable");
+const releaseTrack = z.enum(uiPaasReleaseTracks).default("latest");
 const updateRequest = z.strictObject({ image: z.string().regex(/^\S+$/), track: releaseTrack });
 const invalidUpdateRequest = "Invalid control-plane update request";
-const revision = z.string().min(1).max(128);
-const authKey = z
-	.string()
-	.max(1024)
-	.regex(/^\S+$/)
-	.refine((key) => key !== "[redacted]" && !/\p{Cc}/u.test(key));
-const gatewayRequests = {
-	enable: z.strictObject({ revision }),
-	enroll: z.strictObject({ revision, authKey }),
-	"re-enroll": z.strictObject({ revision, authKey }),
-};
 const updateLaunchStatus = { active: 409, "recovery-required": 409, ineligible: 409, unavailable: 503 } as const;
 
-/** Management API; configured sessions are verified even behind Envoy. */
+/** Management API. Independently verifies the admin session and management authority. */
 export const createPaasUiRouter = (
 	service: IPaasUiService,
 	gitRefresh: IGitRefreshService,
-	sessions?: ManagementSessionVerifier,
-	managementOrigin?: () => string,
+	sessions: ManagementSessionVerifier,
+	managementOrigin: () => string,
 	redeploy?: IServiceRedeployer,
 	secrets?: IServiceSecrets,
 	lifecycle?: IServiceLifecycle,
-	passkeys?: PasskeyEnrollmentDependencies,
 	versions?: IVersionDiscovery,
 	update?: Pick<IUpdateLauncher, "launch" | "history"> & Pick<IUpdateStore, "readLatest" | "release">,
 	tailscale?: { getStatus(): UiTailscaleStatus },
-	enrollment?: (revision: string, authKey: string | undefined, allowed: () => boolean) => Promise<void>,
-	cutover?: IManagementCutover,
-	recover?: (request: UiTailscaleRecoveryRequest, allowed: () => boolean) => Promise<boolean>,
-): Router<ManagementRequestState> => {
-	const router = new Router<ManagementRequestState>({ prefix: "/api/ui" });
+): Router => {
+	const router = new Router({ prefix: "/api/ui" });
 	router.use(async (context, next) => {
 		context.set("cache-control", "no-store");
 		try {
-			if (sessions) {
-				const session = sessions.verifyManagementSession(readManagementSessionCookie(context));
-				if (!session) {
-					context.status = 401;
-					context.body = { message: "A platform session is required" };
-					return;
-				}
-				context.state.managementSession = session;
+			const origin = managementOrigin();
+			if (!origin || context.get("host") !== new URL(origin).host) {
+				context.status = 403;
+				return;
+			}
+			const session = sessions.verifyManagementSession(readSessionCookie(context.headers.cookie, "management"));
+			if (!session || session.user.role !== "admin" || session.audience !== "management") {
+				context.status = 401;
+				context.body = { message: "A platform session is required" };
+				return;
 			}
 			await next();
 		} catch (error) {
-			if (/^\/api\/ui\/cluster\/(?:tailscale|management-cutover|config)(?:\/|$)/.test(context.path))
-				logger.error("Cluster configuration request failed");
+			if (context.path === "/api/ui/cluster/config") logger.error("Cluster configuration request failed");
 			else logger.error({ err: error }, "Management API request failed");
 			if (error instanceof UpdateLaunchError) {
 				context.status = updateLaunchStatus[error.code];
@@ -148,13 +121,9 @@ export const createPaasUiRouter = (
 			};
 		}
 	});
-	router.use(createPasskeyEnrollmentRouter(managementOrigin, passkeys).routes());
 	for (const action of ["pause", "resume"] as const) {
 		router.post(`/services/:serviceId/${action}`, async (context) => {
-			if (
-				context.get("origin") !== (managementOrigin?.() ?? `${context.protocol}://${context.host}`)
-				|| context.get("x-paas-lifecycle") !== "1"
-			) {
+			if (context.get("origin") !== managementOrigin() || context.get("x-paas-lifecycle") !== "1") {
 				context.status = 403;
 				context.body = { message: "Pause and resume require a same-origin request" };
 				return;
@@ -168,101 +137,15 @@ export const createPaasUiRouter = (
 		if (!secrets) throw new SecretEditError("unavailable");
 		context.body = await secrets.read(context.params["serviceId"]!);
 	});
-	const currentSession = (context: Context) =>
-		sessions?.verifyManagementSession(readManagementSessionCookie(context));
-	const guardedWrite: Middleware<ManagementRequestState> = async (context, next) => {
-		if (!context.state.managementSession) {
-			context.status = 401;
-			return;
-		}
-		const origin = managementOrigin?.();
-		if (!origin || context.get("origin") !== origin || context.get("x-paas-config") !== "1") {
-			context.status = 403;
-			return;
-		}
-		if (!context.is("application/json")) {
-			context.status = 415;
-			return;
-		}
-		await next();
-	};
-	const smallJson = bodyParser({
-		enableTypes: ["json"],
-		jsonLimit: "4kb",
-		onError(error) {
-			throw new UiRequestError("status" in error && error.status === 413 ? 413 : 400);
-		},
-	});
 	if (tailscale) {
-		const path = "/cluster/tailscale";
-		router.get(path, (context) => {
-			if (!context.state.managementSession) {
-				context.status = 401;
-				return;
-			}
+		router.get("/cluster/tailscale", (context) => {
 			context.body = tailscale.getStatus();
-		});
-		router.post(`${path}/re-enroll`, guardedWrite, smallJson, async (context) => {
-			const request = gatewayRequests["re-enroll"].safeParse(context.request.body);
-			if (!request.success) throw new UiRequestError(400);
-			const allowed = () => Boolean(currentSession(context)) && context.get("origin") === managementOrigin?.();
-			if (!allowed()) {
-				context.status = 403;
-				return;
-			}
-			if (!recover) throw new ConfigEditError("unavailable");
-			context.status = (await recover(request.data, allowed)) ? 202 : 409;
-		});
-		for (const action of ["enable", "enroll"] as const) {
-			router.post(`${path}/${action}`, guardedWrite, smallJson, async (context) => {
-				const request = gatewayRequests[action].safeParse(context.request.body);
-				if (!request.success) throw new UiRequestError(400);
-				if (!enrollment) throw new ConfigEditError("unavailable");
-				const key =
-					"authKey" in request.data && typeof request.data.authKey === "string"
-						? request.data.authKey
-						: undefined;
-				await enrollment(
-					request.data.revision,
-					key,
-					() => Boolean(currentSession(context)) && context.get("origin") === managementOrigin?.(),
-				);
-				context.status = 202;
-			});
-		}
-	}
-	if (cutover) {
-		router.post("/cluster/management-cutover/prepare", guardedWrite, smallJson, (context) => {
-			const request = z.strictObject({ revision, network: ingressNetworkSchema }).safeParse(context.request.body);
-			if (!request.success) throw new UiRequestError(400);
-			const session = currentSession(context);
-			if (!session || context.get("origin") !== managementOrigin?.()) {
-				context.status = 403;
-				return;
-			}
-			context.body = cutover.prepare(session, request.data.revision, request.data.network);
-		});
-		router.post("/cluster/management-cutover/apply", guardedWrite, smallJson, async (context) => {
-			const request = z.strictObject({ attemptId: z.string().min(1).max(128) }).safeParse(context.request.body);
-			if (!request.success) throw new UiRequestError(400);
-			const handedOff = Promise.withResolvers<void>();
-			context.res.once("finish", handedOff.resolve);
-			context.res.once("close", handedOff.resolve);
-			await cutover.apply(
-				request.data.attemptId,
-				() => (context.get("origin") === managementOrigin?.() ? currentSession(context) : undefined),
-				() => (context.res.destroyed || context.res.writableFinished ? Promise.resolve() : handedOff.promise),
-			);
-			context.status = 202;
 		});
 	}
 	router.put(
 		"/services/:serviceId/secrets",
 		async (context, next) => {
-			if (
-				context.get("origin") !== (managementOrigin?.() ?? `${context.protocol}://${context.host}`)
-				|| context.get("x-paas-secrets") !== "1"
-			) {
+			if (context.get("origin") !== managementOrigin() || context.get("x-paas-secrets") !== "1") {
 				context.status = 403;
 				context.body = { message: "Secret edits require a same-origin request" };
 				return;
@@ -305,10 +188,7 @@ export const createPaasUiRouter = (
 		},
 	);
 	router.post("/services/:serviceId/redeploy", async (context) => {
-		if (
-			context.get("origin") !== (managementOrigin?.() ?? `${context.protocol}://${context.host}`)
-			|| context.get("x-paas-redeploy") !== "1"
-		) {
+		if (context.get("origin") !== managementOrigin() || context.get("x-paas-redeploy") !== "1") {
 			context.status = 403;
 			context.body = { message: "Redeploy requires a same-origin request" };
 			return;
@@ -319,10 +199,7 @@ export const createPaasUiRouter = (
 	});
 	for (const path of ["/services/refresh", "/services/:serviceId/refresh"]) {
 		router.post(path, async (context) => {
-			if (
-				context.get("origin") !== (managementOrigin?.() ?? `${context.protocol}://${context.host}`)
-				|| context.get("x-paas-refresh") !== "1"
-			) {
+			if (context.get("origin") !== managementOrigin() || context.get("x-paas-refresh") !== "1") {
 				context.status = 403;
 				context.body = { message: "Git refresh requires a same-origin request" };
 				return;
@@ -347,14 +224,6 @@ export const createPaasUiRouter = (
 		});
 	}
 	if (update) {
-		router.use([updatePath, `${updatePath}/history`], async (context, next) => {
-			if (!context.state.managementSession) {
-				context.status = 401;
-				context.body = { message: "A platform session is required" };
-				return;
-			}
-			await next();
-		});
 		router.get(updatePath, async (context) => {
 			const attempt = await update.readLatest();
 			// Koa treats a null body as no content.
@@ -367,7 +236,7 @@ export const createPaasUiRouter = (
 		router.post(
 			updatePath,
 			async (context, next) => {
-				const origin = managementOrigin?.();
+				const origin = managementOrigin();
 				if (!origin || context.get("origin") !== origin || context.get("x-paas-update") !== "1") {
 					context.status = 403;
 					context.body = { message: "Control-plane updates require a same-origin request" };
@@ -403,10 +272,7 @@ export const createPaasUiRouter = (
 	router.put(
 		"/cluster/config",
 		async (context, next) => {
-			if (
-				context.get("origin") !== (managementOrigin?.() ?? `${context.protocol}://${context.host}`)
-				|| context.get("x-paas-config") !== "1"
-			) {
+			if (context.get("origin") !== managementOrigin() || context.get("x-paas-config") !== "1") {
 				context.status = 403;
 				context.body = { message: "Configuration edits require a same-origin request" };
 				return;

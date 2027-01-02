@@ -4,9 +4,9 @@ import { createServer, request as httpRequest } from "node:http";
 import type { CapturedRequest, MockHandler } from "./types.ts";
 
 /** Node's HTTP adapter permits the explicit Host needed for virtual-host routing tests. */
-export const requestHttp = (url: string, headers: Record<string, string>): Promise<Response> =>
+export const requestHttp = (url: string, headers: Record<string, string>, body?: string): Promise<Response> =>
 	new Promise((resolve, reject) => {
-		const req = httpRequest(url, { headers, timeout: 5000 }, (res) => {
+		const req = httpRequest(url, { method: body === undefined ? "GET" : "POST", headers, timeout: 5000 }, (res) => {
 			const chunks: Buffer[] = [];
 			res.on("data", (chunk: Buffer) => chunks.push(chunk));
 			res.on("error", reject);
@@ -15,12 +15,13 @@ export const requestHttp = (url: string, headers: Record<string, string>): Promi
 				for (const [key, value] of Object.entries(res.headers))
 					for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value])
 						responseHeaders.append(key, item);
-				resolve(new Response(Buffer.concat(chunks), { status: res.statusCode, headers: responseHeaders }));
+				const responseBody = chunks.length ? Buffer.concat(chunks) : null;
+				resolve(new Response(responseBody, { status: res.statusCode, headers: responseHeaders }));
 			});
 		});
 		req.on("timeout", () => req.destroy(new Error("HTTP observation timed out")));
 		req.on("error", reject);
-		req.end();
+		req.end(body);
 	});
 
 /** Small protocol listener: unexpected requests and handler failures fail teardown. */

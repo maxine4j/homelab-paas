@@ -24,7 +24,6 @@
 		"@prometheus-io/client": "0.16.1",
 		"@simplewebauthn/server": "13.3.0",
 		"acme-client": "5.4.0",
-		"jsonwebtoken": "9.0.3",
 		"koa": "3.2.1",
 		"koa-pino-logger": "5.0.0",
 		"nanoid": "6.0.2",
@@ -35,7 +34,6 @@
 	},
 	"devDependencies": {
 		"@playwright/test": "1.64.1",
-		"@types/jsonwebtoken": "9.0.10",
 		"@types/koa": "3.0.3",
 		"@types/koa-pino-logger": "3.0.5",
 		"@types/ws": "8.18.1"

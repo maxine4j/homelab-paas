@@ -36,16 +36,11 @@ import { CachedPaasUiService } from "./frontend/cached-paas-ui-service.ts";
 import { createFrontendRouter } from "./frontend/frontend-router.ts";
 import { FrontendService } from "./frontend/frontend-service.ts";
 import { DirectoryUiFiles } from "./frontend/frontend-store.ts";
-import { ManagementCutover } from "./frontend/management-cutover.ts";
-import { createManagementProbeRouter } from "./frontend/management-probe-router.ts";
+import { createManagementGuard } from "./frontend/management-guard.ts";
 import { ManagementRefreshService } from "./frontend/management-refresh-service.ts";
 import { ManagementStateTask } from "./frontend/management-state-task.ts";
 import { createPaasUiRouter } from "./frontend/paas-ui-router.ts";
 import { PaasUiService, type IPaasUiService } from "./frontend/paas-ui-service.ts";
-import {
-	readManagementSessionCookie,
-	type PasskeyEnrollmentDependencies,
-} from "./frontend/passkey-enrollment-router.ts";
 import { UiLiveService } from "./frontend/ui-live-service.ts";
 import { UiWebSocket } from "./frontend/ui-websocket.ts";
 import { GitClient } from "./git/git-client.ts";
@@ -55,16 +50,16 @@ import { NodeGitTransport } from "./git/git-transport.ts";
 import { HealthHistoryService } from "./health/health-history-service.ts";
 import { HealthHistoryStore } from "./health/health-history-store.ts";
 import { ResourceHealthService } from "./health/resource-health-service.ts";
-import { createAuthorizationRouter, createAuthRouter } from "./ingress/auth/auth-router.ts";
-import { AuthService, authorizeWorkload } from "./ingress/auth/auth-service.ts";
-import { JwtClient } from "./ingress/auth/jwt-client.ts";
-import { GitHubOauth2Provider } from "./ingress/auth/oauth-provider/github.ts";
+import { createAuthRouter } from "./ingress/auth/auth-router.ts";
+import { AuthService } from "./ingress/auth/auth-service.ts";
+import { AuthStore } from "./ingress/auth/auth-store.ts";
+import { createAuthorizationRouter } from "./ingress/auth/authorization-router.ts";
 import { PasskeyAttempts } from "./ingress/auth/passkey-attempts.ts";
-import { PasskeyAuthentication, type IPasskeyAuthentication } from "./ingress/auth/passkey-authentication.ts";
+import { PasskeyAuthentication } from "./ingress/auth/passkey-authentication.ts";
 import { PasskeyLoginRateLimit } from "./ingress/auth/passkey-login-rate-limit.ts";
 import { PasskeyRegistration } from "./ingress/auth/passkey-registration.ts";
-import { PasskeyStore } from "./ingress/auth/passkey-store.ts";
 import { PasskeyWebAuthn } from "./ingress/auth/passkey-webauthn.ts";
+import type { AuthScope } from "./ingress/auth/types.ts";
 import { DigitalOceanIngressDnsClient } from "./ingress/dns/digitalocean-ingress-dns-client.ts";
 import { IngressDnsPolicy } from "./ingress/dns/ingress-dns-policy.ts";
 import { IngressDnsReconciler } from "./ingress/dns/ingress-dns-reconciler.ts";
@@ -81,7 +76,6 @@ import { ingressCertificateDomains, TlsCertProvisionService } from "./ingress/tl
 import { TlsCertRenewalTask } from "./ingress/tls/cert-renewal-task.ts";
 import { FileCertificateStore } from "./ingress/tls/certificate-store.ts";
 import { DigitalOceanDnsAcmeChallengeProvider } from "./ingress/tls/dns-challenge/digitalocean-dns-challenge-provider.ts";
-import type { PlatformAuthority } from "./ingress/types.ts";
 import { createDiscoveryRouter } from "./metrics/discovery-router.ts";
 import { createMetricsMiddleware, createMetricsRouter } from "./metrics/metrics-router.ts";
 import { MetricsService } from "./metrics/metrics-service.ts";
@@ -100,6 +94,7 @@ import { EventDiagnostics } from "./reconciler/event-diagnostics.ts";
 import { EndpointsStore } from "./reconciler/networking/endpoints-store.ts";
 import { NetworkingService } from "./reconciler/networking/networking-service.ts";
 import { ResourceRoutingPolicy } from "./reconciler/networking/resource-routing-policy.ts";
+import { workloadHostId } from "./reconciler/networking/route-binding.ts";
 import { OrphanCleanup } from "./reconciler/orphan-cleanup.ts";
 import { ReconcilerService } from "./reconciler/reconciler-service.ts";
 import { ReconciliationScheduler } from "./reconciler/reconciliation-scheduler.ts";
@@ -171,6 +166,10 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		);
 	const storage = new InternalStorage(staticFiles);
 	await storage.initialize();
+	const { baseDomain } = config.getIngressConfig();
+	const authStore = new AuthStore(authDatabasePath, baseDomain);
+	await authStore.open();
+	lifecycle.registerShutdownHandler(() => authStore.close());
 	const discoveryTokenPath = `${platformDirectory}/metrics-discovery.token`;
 	let discoveryToken = await readFile(discoveryTokenPath);
 	if (discoveryToken === undefined) {
@@ -280,13 +279,10 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	const platformAdmission = new PlatformAdmission();
 	const selectPlatform = (routes: Parameters<typeof selectPlatformIngress>[1]) =>
 		selectPlatformIngress(config, routes);
-	const secureIngress = Boolean(config.getTlsConfig());
-	const networking = new NetworkingService(
-		endpoints,
-		envoy,
-		dnsHint,
-		secureIngress ? { admission: platformAdmission, select: selectPlatform } : undefined,
-	);
+	const networking = new NetworkingService(endpoints, envoy, dnsHint, {
+		admission: platformAdmission,
+		select: selectPlatform,
+	});
 	const gatewayDocker = new TailscaleDocker(
 		dockerClient,
 		hostPaths,
@@ -429,120 +425,89 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	};
 	const platformHttp = new PlatformHttp(platformAdmission);
 	const platform = () => platformAdmission.current();
-	const cutover = new ManagementCutover(config, networking, platform, Date.now, nanoid);
-	let sessions: AuthService | undefined;
-	const app = new Koa().use(createMetricsMiddleware(metrics, Date.now)).use(createRequestLogger());
-	if (secureIngress)
-		app.use(platformHttp.middleware()).use((ctx, next) => {
-			if (platformHttp.management(ctx.req) && !sessions?.verifyAuthCookie(readManagementSessionCookie(ctx))) {
-				ctx.status = 401;
-				return;
-			}
-			return next();
-		});
-	app.use((ctx, next) => {
-		// Reject checks from stale listeners before the frontend can serve a fallback response.
-		if (/^\/auth\/check(?:\/|$)/.test(ctx.path)) {
-			ctx.status = 403;
-			return;
-		}
-		return next();
-	}).use(createHealthCheckRouter().routes());
+	const sessions = new AuthService(authStore);
+	const app = new Koa()
+		.use(createMetricsMiddleware(metrics, Date.now))
+		.use(createRequestLogger())
+		.use(platformHttp.middleware());
 	app.on("error", (err) => logger.error({ err }, "HTTP request failed"));
 	const frontend = new FrontendService(
 		new DirectoryUiFiles(fileURLToPath(new URL("../../paas-ui/dist", import.meta.url)), lstat, readFileBytes),
 	);
-	const managementOrigin = (): string =>
-		secureIngress ? (platform().management?.origin ?? "") : selectPlatform({}).management!.origin;
-	const certificates = new FileCertificateStore(ingressTlsDirectory, readFile, secureWrite);
-	let renewal: TlsCertRenewalTask | undefined;
-	let passkeyEnrollment: PasskeyEnrollmentDependencies | undefined;
-	let authAuthority: (() => string) | undefined;
-	if (config.getAuthConfig() && config.getTlsConfig()) {
-		const nonce = () => randomBytes(32).toString("base64url");
-		const revisions = new WeakMap<PlatformAuthority, string>();
-		const authIngress = () => {
-			const host = platform().auth;
-			if (!host) return undefined;
-			const revision = revisions.get(host) ?? nanoid();
-			revisions.set(host, revision);
-			return { origin: host.origin, revision };
-		};
-		const auth = new AuthService(
-			new GitHubOauth2Provider(config, fetch, options.githubEndpoints),
-			new JwtClient(config, Date.now),
-			config,
-			nonce,
-			endpoints,
-			authIngress,
-		);
-		sessions = auth;
-		const { baseDomain } = config.getIngressConfig();
-		authAuthority = () => platform().auth?.authority ?? "";
-		const passkeyStore = new PasskeyStore(authDatabasePath);
-		const credentials = await passkeyStore.initialize().then(
-			() => passkeyStore,
-			(err: unknown) => {
-				logger.error({ err }, "Could not initialize passkey storage");
-				return undefined;
-			},
-		);
-		let passkeys: IPasskeyAuthentication | undefined;
-		if (credentials) {
-			lifecycle.registerShutdownHandler(() => credentials.close());
-			const webauthn = new PasskeyWebAuthn();
-			passkeyEnrollment = {
-				sessions: auth,
-				credentials,
-				authOrigin: () => platform().auth?.origin,
-				registration: new PasskeyRegistration(
-					{ rpId: baseDomain, origin: selectPlatform({}).management!.origin },
-					auth,
-					credentials,
-					webauthn,
-					new PasskeyAttempts(Date.now),
-					managementOrigin,
-				),
-			};
-			passkeys = new PasskeyAuthentication(
-				{ rpId: baseDomain, origin: "" },
-				auth,
-				credentials,
-				webauthn,
-				new PasskeyAttempts(Date.now),
-				new PasskeyLoginRateLimit(Date.now),
-				nonce,
-				authIngress,
-			);
-		}
-		const publicAuthRoutes = createAuthRouter(auth, config, {
-			frontend,
-			passkeys,
-			platform,
-			validTarget: (value) => validIngressReturn(value, config, platform(), networking.getLoginRoutes()),
-		}).routes();
-		app.use(publicAuthRoutes);
-		const provisioner = new TlsCertProvisionService(
-			config,
-			new AcmeClient(
-				new DigitalOceanDnsAcmeChallengeProvider(config, options.dnsRequest ?? fetch),
-				new AcmeAccountStore(
-					new FileSystemKeyValueStore<string>(tlsDirectory, readFile, secureWrite, remove, {
-						extension: "pem",
-						serialize: (value) => value,
-						deserialize: (value) => value,
-					}),
-				),
-				acme,
+	const managementOrigin = (): string => platform().management?.origin ?? "";
+	const nonce = () => randomBytes(32).toString("base64url");
+	const webauthn = new PasskeyWebAuthn();
+	const authRouter = createAuthRouter({
+		baseDomain,
+		scope: (request): AuthScope | undefined => {
+			const authority = platformHttp.authority(request);
+			if (!authority) return undefined;
+			const audience =
+				authority === platform().management
+					? "management"
+					: authority.network === "tailscale"
+						? "internal"
+						: "public";
+			return { origin: authority.origin, audience };
+		},
+		validWorkloadReturn: (value, audience) =>
+			validIngressReturn(
+				value,
+				config,
+				audience === "internal" ? "tailscale" : "internet",
+				networking.getLoginRoutes(),
 			),
-		);
-		renewal = new TlsCertRenewalTask(
-			provisioner,
-			certificates,
-			() => new Date(),
-			() => provisioner.requiredDomains(),
-		);
-	}
+		sessions,
+		store: authStore,
+		login: new PasskeyAuthentication(
+			baseDomain,
+			authStore,
+			webauthn,
+			new PasskeyAttempts(Date.now),
+			new PasskeyLoginRateLimit(Date.now),
+			nonce,
+		),
+		registration: new PasskeyRegistration(
+			baseDomain,
+			authStore,
+			webauthn,
+			new PasskeyAttempts(Date.now),
+			new PasskeyAttempts(Date.now),
+			nonce,
+			() => randomBytes(32),
+		),
+		frontend,
+		now: Date.now,
+	});
+	app.use(authRouter.routes()).use(authRouter.allowedMethods());
+	app.use(
+		createManagementGuard(
+			(request) => platformHttp.management(request)?.origin,
+			sessions,
+			(path) => path.startsWith("/auth-assets/"),
+		),
+	);
+	const certificates = new FileCertificateStore(ingressTlsDirectory, readFile, secureWrite);
+	const provisioner = new TlsCertProvisionService(
+		config,
+		new AcmeClient(
+			new DigitalOceanDnsAcmeChallengeProvider(config, options.dnsRequest ?? fetch),
+			new AcmeAccountStore(
+				new FileSystemKeyValueStore<string>(tlsDirectory, readFile, secureWrite, remove, {
+					extension: "pem",
+					serialize: (value) => value,
+					deserialize: (value) => value,
+				}),
+			),
+			acme,
+		),
+	);
+	const renewal = new TlsCertRenewalTask(
+		provisioner,
+		certificates,
+		() => new Date(),
+		() => provisioner.requiredDomains(),
+	);
 	const inspection = new PaasUiService(
 		routing,
 		new ResourceStatusService(specification, environment, staticStore, dashboards),
@@ -561,7 +526,8 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 				Object.entries(confirmed.routes).filter(
 					([, endpoint]) =>
 						(endpoint.network === "internet" || confirmed.gatewayReady)
-						&& (!endpoint.auth || !secureIngress || platform().auth),
+						&& (!endpoint.auth
+							|| (endpoint.network === "tailscale" ? platform().internalAuth : platform().publicAuth)),
 				),
 			);
 		},
@@ -653,7 +619,6 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		scheduler,
 		secrets,
 		gitRefresh,
-		passkeyEnrollment,
 		versions,
 		{
 			launch: (image, track) => updateLauncher.launch(image, track),
@@ -662,55 +627,14 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			release: (attemptId) => updateStore.release(attemptId),
 		},
 		{
-			getStatus: () => {
-				const { baseDomain, management } = config.getIngressConfig();
-				const dns = config.getTlsConfig()?.dns;
-				const { management: active, auth } = platform();
-				const route =
-					active?.network === management.network
-						? "confirmed"
-						: active || networking.isPlatformCutoverPending()
-							? "pending"
-							: "unavailable";
-				return {
-					...tailscale.getStatus(),
-					revision: config.getRevision(),
-					management: {
-						requested: management.network,
-						route,
-						active: active && { origin: active.origin, network: active.network },
-						auth: auth && { origin: auth.origin, network: auth.network },
-					},
-					dns:
-						dns?.reconcileTailscale || dns?.reconcileIngress
-							? ingressDns.getStatus(baseDomain)
-							: { code: "manual", hostname: baseDomain },
-				};
-			},
+			getStatus: () => ({
+				...tailscale.getStatus(),
+				dns: ingressDns.getStatus(baseDomain),
+			}),
 		},
-		(revision, key, allowed) =>
-			config.saveTailscaleEnrollment(
-				revision,
-				key,
-				() =>
-					allowed()
-					&& (key === undefined ? tailscale.getStatus().state === "disabled" : tailscale.canEnroll()),
-			),
-		secureIngress ? cutover : undefined,
-		({ revision, authKey }, allowed) =>
-			config.admitTailscaleRecovery(revision, () => allowed() && tailscale.requestRecovery(authKey)),
 	);
-	if (secureIngress)
-		app.use(
-			createManagementProbeRouter(
-				platformHttp,
-				platform,
-				(token) => sessions?.verifyManagementSession(token),
-				cutover,
-			).routes(),
-		);
 	app.use(ui.routes()).use(ui.allowedMethods());
-	app.use(createFrontendRouter(frontend, authAuthority).routes());
+	app.use(createFrontendRouter(frontend).routes());
 	let workloadIngressReady = false;
 	for (const network of ["internet", "tailscale"] as const) {
 		const effectiveEndpoints = {
@@ -725,16 +649,18 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			.use(createMetricsMiddleware(metrics, Date.now))
 			.use(createRequestLogger())
 			.use(
-				createAuthorizationRouter(
-					config,
-					(id, token, binding) =>
-						authorizeWorkload(effectiveEndpoints, network, id, binding, () =>
-							sessions?.verifyAuthCookie(token),
-						),
+				createAuthorizationRouter({
 					network,
+					endpoints: effectiveEndpoints,
 					sessions,
-					secureIngress ? platform : undefined,
-				).routes(),
+					workloadId: (host) => {
+						const id = workloadHostId(host, baseDomain, network);
+						return id && Object.hasOwn(config.getServices(), id.split(".").at(-1)!) ? id : undefined;
+					},
+					authOrigin: () =>
+						(network === "tailscale" ? platform().internalAuth : platform().publicAuth)?.origin,
+					validReturn: (value) => validIngressReturn(value, config, network, networking.getLoginRoutes()),
+				}).routes(),
 			);
 		const staticApp = new Koa()
 			.use(createRequestLogger())
@@ -754,19 +680,10 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			await chmod(path, 0o600);
 		}
 	}
-	const live = new UiWebSocket(
-		new UiLiveService(uiService, inspection, changes),
-		managementOrigin,
-		sessions,
-		sleep,
-		secureIngress
-			? {
-					allowed: (request) => platformHttp.management(request) !== undefined,
-					retain: (request, terminate) =>
-						platformAdmission.retain(platformHttp.management(request)!, terminate),
-				}
-			: undefined,
-	);
+	const live = new UiWebSocket(new UiLiveService(uiService, inspection, changes), managementOrigin, sessions, sleep, {
+		allowed: (request) => platformHttp.management(request) !== undefined,
+		retain: (request, terminate) => platformAdmission.retain(platformHttp.management(request)!, terminate),
+	});
 	for (const network of ["internet", "tailscale"] as const) {
 		const path = platformSocket(network);
 		const privateServer = app.listen(path);
@@ -783,9 +700,8 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		await chmod(path, 0o600);
 	}
 	let envoyIdentity = await envoyDocker?.ensure();
-	const tcpApp = secureIngress ? new Koa().use(createHealthCheckRouter().routes()) : app;
+	const tcpApp = new Koa().use(createHealthCheckRouter().routes());
 	const server = tcpApp.listen(8080, "0.0.0.0");
-	if (!secureIngress) live.attach(server);
 	lifecycle.registerShutdownHandler(
 		() =>
 			new Promise<void>((resolve, reject) =>
