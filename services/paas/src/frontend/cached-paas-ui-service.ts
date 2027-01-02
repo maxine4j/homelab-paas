@@ -197,12 +197,7 @@ export class CachedPaasUiService implements IPaasUiService, IUiStateCache {
 	}
 
 	private synchronize(): void {
-		const configuration = JSON.stringify([
-			this.config.getServices(),
-			this.config.getIngressConfig(),
-			this.config.getAuthConfig(),
-			this.config.getTlsConfig(),
-		]);
+		const configuration = JSON.stringify([this.config.getServices(), this.config.getIngressConfig()]);
 		if (this.configuration === configuration) return;
 		this.configuration = configuration;
 		this.services.clear();

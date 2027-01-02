@@ -16,6 +16,7 @@ import type { IPaasConfig } from "../config/paas-config.ts";
 import type { IDockerLogService } from "../docker/docker-log-service.ts";
 import type { IGitRevisionService } from "../git/git-service.ts";
 import type { IResourceHealthReader } from "../health/resource-health-service.ts";
+import { resourceHostnames, serviceHostname } from "../ingress/ingress-hostnames.ts";
 import type { IResourceRoutingPolicy } from "../reconciler/networking/resource-routing-policy.ts";
 import type { Endpoint } from "../reconciler/networking/types.ts";
 import type { IServiceEventStore } from "../reconciler/service-event-store.ts";
@@ -84,26 +85,24 @@ export class PaasUiService implements IPaasUiService, IPaasUiLogService {
 	observeIngress(serviceId: string, resource: UiResource): UiResource {
 		if (!resource.ingressHosts || !this.confirmedIngress) return resource;
 		const routes = this.confirmedIngress();
-		const { baseDomain, httpsPort } = this.config.getIngressConfig();
+		const { baseDomain } = this.config.getIngressConfig();
 		const identity = `${resource.resourceId}.${serviceId}`;
 		const endpoint = routes?.[identity];
 		const alias = endpoint?.primary === true;
 		const hosts: UiIngressHost[] = resource.ingressHosts.filter((host) => host.kind !== "primary" || host.desired);
-		if (alias && !hosts.some(({ kind }) => kind === "primary"))
-			hosts.push({ kind: "primary", hostname: `${serviceId}.${baseDomain}` });
+		if (endpoint && alias && !hosts.some(({ kind }) => kind === "primary"))
+			hosts.push({ kind: "primary", hostname: serviceHostname(serviceId, baseDomain, endpoint.network) });
 		const ingressHosts = hosts.map((host): UiIngressHost => {
-			const active =
-				endpoint && (host.kind === "resource" || alias)
-					? {
-							network: endpoint.network,
-							auth: endpoint.auth,
-							url:
-								endpoint.network === "tailscale"
-									? `https://${host.hostname}`
-									: this.ingressUrl(host.kind === "primary" ? serviceId : identity),
-						}
-					: undefined;
-			return { ...host, active: endpoint?.network === "tailscale" && !httpsPort ? undefined : active };
+			if (!endpoint || (host.kind === "primary" && !alias)) return { ...host, active: undefined };
+			const hostname =
+				host.kind === "primary"
+					? serviceHostname(serviceId, baseDomain, endpoint.network)
+					: resourceHostnames(identity, endpoint, baseDomain)[0];
+			return {
+				...host,
+				hostname,
+				active: { network: endpoint.network, auth: endpoint.auth, url: `https://${hostname}` },
+			};
 		});
 		return {
 			...resource,
@@ -290,13 +289,7 @@ export class PaasUiService implements IPaasUiService, IPaasUiLogService {
 			]);
 			const resources = file?.descriptor.resources ?? {};
 			const primary = this.routing.primaryResource(resources);
-			const internetResources = new Set(
-				Object.entries(resources).flatMap(([id, resource]) =>
-					(resource.type === "web" || resource.type === "static") && resource.ingress?.network !== "tailscale"
-						? [id]
-						: [],
-				),
-			);
+			const { baseDomain } = this.config.getIngressConfig();
 			const secrets = this.secrets(file?.descriptor);
 			const metadata = includeRevisionMetadata
 				? await this.revisionMetadata(
@@ -339,11 +332,6 @@ export class PaasUiService implements IPaasUiService, IPaasUiLogService {
 									containers.filter((container) => container.resourceId === resourceId),
 								)
 							: "Unknown",
-					url: internetResources.has(resourceId) ? this.ingressUrl(`${resourceId}.${serviceId}`) : undefined,
-					primaryUrl:
-						resourceId === primary && internetResources.has(resourceId)
-							? this.ingressUrl(serviceId)
-							: undefined,
 					type: resources[resourceId]?.type ?? "unknown",
 					config: resources[resourceId] ? this.config.sanitize(resources[resourceId]) : undefined,
 					configYaml: resources[resourceId]
@@ -361,24 +349,23 @@ export class PaasUiService implements IPaasUiService, IPaasUiLogService {
 				})),
 			);
 
-			if (this.confirmedIngress) {
-				const { baseDomain } = this.config.getIngressConfig();
-				for (const observed of observedResources) {
-					const resource = resources[observed.resourceId];
-					if (resource?.type !== "web" && resource?.type !== "static") continue;
-					const desired = {
-						network: resource.ingress?.network ?? "internet",
-						auth: resource.ingress?.auth ?? true,
-					} as const;
-					observed.ingressHosts = [
-						{ kind: "resource", hostname: `${observed.resourceId}.${serviceId}.${baseDomain}`, desired },
-					];
-					if (observed.resourceId === primary)
-						observed.ingressHosts.push({
-							kind: "primary",
-							hostname: `${serviceId}.${baseDomain}`,
-							desired,
-						});
+			for (const observed of observedResources) {
+				const resource = resources[observed.resourceId];
+				if (resource?.type !== "web" && resource?.type !== "static") continue;
+				const desired = {
+					network: resource.ingress.network,
+					auth: resource.ingress.auth,
+				};
+				const [hostname, alias] = resourceHostnames(
+					`${observed.resourceId}.${serviceId}`,
+					{ network: desired.network, primary: observed.resourceId === primary },
+					baseDomain,
+				);
+				observed.ingressHosts = [{ kind: "resource", hostname, desired }];
+				if (alias) observed.ingressHosts.push({ kind: "primary", hostname: alias, desired });
+				if (!this.confirmedIngress) {
+					observed.url = `https://${hostname}`;
+					if (alias) observed.primaryUrl = `https://${alias}`;
 				}
 			}
 			return this.observeServiceIngress({
@@ -394,8 +381,7 @@ export class PaasUiService implements IPaasUiService, IPaasUiLogService {
 					file?.descriptor.metadata.description === undefined
 						? undefined
 						: this.config.redact(file.descriptor.metadata.description, secrets),
-				primaryUrl:
-					primary !== undefined && internetResources.has(primary) ? this.ingressUrl(serviceId) : undefined,
+				primaryUrl: observedResources.find((resource) => resource.primaryUrl)?.primaryUrl,
 				desiredRevision: file?.revision ?? state?.desiredRevision,
 				activeRevision: state?.activeRevision,
 				failures: state?.failures,
@@ -445,13 +431,6 @@ export class PaasUiService implements IPaasUiService, IPaasUiLogService {
 
 	private assertService(serviceId: string): void {
 		if (!Object.hasOwn(this.config.getServices(), serviceId)) throw new PaasUiError("not-found");
-	}
-
-	private ingressUrl(identity: string): string {
-		const { baseDomain, httpPort, httpsPort } = this.config.getIngressConfig();
-		const secure = httpsPort !== undefined;
-		const port = httpsPort ?? httpPort;
-		return `${secure ? "https" : "http"}://${identity}.${baseDomain}${port === (secure ? 443 : 80) ? "" : `:${port}`}`;
 	}
 
 	private async descriptor(
