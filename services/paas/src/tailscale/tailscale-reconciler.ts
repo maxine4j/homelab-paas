@@ -105,7 +105,15 @@ export class TailscaleReconciler implements ITailscaleManagement {
 		const previousAddresses = [...this.status.addresses].sort().join(",");
 		const observedAt = new Date(this.clock()).toISOString();
 		try {
-			const { gateway, ...observed } = await this.enrollment.observe();
+			const { gateway, ...observed } = await this.enrollment.observe(() => {
+				this.status = {
+					state: "enrolling",
+					reason: "enrollment-unsettled",
+					addresses: [],
+					forwardingReady: false,
+					observedAt,
+				};
+			});
 			let forwardingReady = false;
 			await this.networking.setGatewayAddress(
 				gateway?.envoyAddress,
