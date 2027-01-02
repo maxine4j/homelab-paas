@@ -371,7 +371,14 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	const deploymentContainers = new DeploymentContainers(docker, probe, sleep);
 	const deployment = new DeploymentService(
 		[
-			new RecreateDeploymentStrategy(routing, docker, networking, deploymentContainers),
+			new RecreateDeploymentStrategy(
+				routing,
+				docker,
+				networking,
+				deploymentContainers,
+				() => nanoid(10),
+				specification,
+			),
 			new SurgeDeploymentStrategy(routing, docker, networking, deploymentContainers, () => nanoid(10)),
 			...(["recreate", "surge"] as const).map(
 				(name) =>

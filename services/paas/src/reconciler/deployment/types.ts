@@ -6,6 +6,7 @@ export type DeploymentWebResource = Omit<WebResource, "env"> & {
 };
 
 export interface DeploymentRequest {
+	force?: boolean;
 	serviceId: string;
 	resourceId: string;
 	revision: string;
