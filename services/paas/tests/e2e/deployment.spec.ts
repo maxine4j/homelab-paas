@@ -75,11 +75,17 @@ test("failed recreate keeps its stopped predecessor through startup cleanup unti
 		expect((await env.checkpoint("public"))?.activeRevision).toBe(active);
 	};
 	await assertRetained();
-	await env.docker(["restart", env.controller]);
-	const started = (await env.docker(["inspect", "-f", "{{.State.StartedAt}}", env.controller])).trim();
-	await waitFor("Docker cleanup on the restarted control plane", async () =>
-		(await env.docker(["logs", "--since", started, env.controller])).includes("Docker cleanup completed"),
-	);
+	const unrelated = (await env.docker(["create", "--network", "none", env.image])).trim();
+	try {
+		await env.docker(["restart", env.controller]);
+		const started = (await env.docker(["inspect", "-f", "{{.State.StartedAt}}", env.controller])).trim();
+		await waitFor("Docker cleanup on the restarted control plane", async () =>
+			(await env.docker(["logs", "--since", started, env.controller])).includes("Docker cleanup completed"),
+		);
+		expect((await env.docker(["inspect", "-f", "{{.State.Status}}", unrelated])).trim()).toBe("created");
+	} finally {
+		await env.docker(["rm", unrelated]);
+	}
 	await assertRetained();
 	const recovered = await env.update("public", "v3");
 	await env.waitReady("public", "v3");
