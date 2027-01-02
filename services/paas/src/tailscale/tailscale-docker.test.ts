@@ -93,15 +93,14 @@ const setup = () => {
 		}),
 		exec: vi.fn(),
 	} satisfies ConstructorParameters<typeof TailscaleDocker>[0];
-	const adapter = new TailscaleDocker(
-		client,
-		{ resolve: async (path) => path.replace("/local/state", "/host/state") },
-		"test",
-		"/local/state",
+	const resolveAll = vi.fn(async (paths: readonly string[]) =>
+		paths.map((path) => path.replace("/local/state", "/host/state")),
 	);
+	const adapter = new TailscaleDocker(client, { resolveAll }, "test", "/local/state");
 	return {
 		adapter,
 		client,
+		resolveAll,
 		mutations,
 		registry,
 		add,
@@ -202,6 +201,28 @@ test("reports foreign attachments including stopped containers", async () => {
 	add("foreign", "other", foreign);
 	await expect(adapter.ensure()).rejects.toBeInstanceOf(UnsafeTailscaleTopology);
 	expect(mutations).toEqual(["stop:gateway", "remove:gateway"]);
+});
+
+test("inspects each stopped peer once per pass and re-observes it for unexpected attachments", async () => {
+	const { adapter, client, add, container, resolveAll } = setup();
+	const foreign = container("foreign", "unmanaged", false);
+	add("foreign", "other", foreign);
+	await adapter.ensure();
+	expect(client.inspectContainer.mock.calls.filter(([id]) => id === "foreign")).toEqual([["foreign"]]);
+	expect(resolveAll).toHaveBeenCalledExactlyOnceWith(["/local/state/node", "/local/state/forward"]);
+
+	client.inspectContainer.mockClear();
+	client.inspectNetwork.mockClear();
+	resolveAll.mockClear();
+	await adapter.ensure();
+	expect(client.inspectContainer.mock.calls.filter(([id]) => id === "foreign")).toEqual([["foreign"]]);
+	expect(client.inspectNetwork.mock.calls).toEqual([[egress], [link], [egress], [link]]);
+	expect(resolveAll).toHaveBeenCalledTimes(1);
+
+	client.inspectContainer.mockClear();
+	foreign.networks[link] = { address: "", aliases: [] };
+	await expect(adapter.ensure()).rejects.toMatchObject({ reason: "unexpected-attachment" });
+	expect(client.inspectContainer.mock.calls.filter(([id]) => id === "foreign")).toEqual([["foreign"]]);
 });
 
 test("repairs a failed secondary attachment without opening another state writer", async () => {

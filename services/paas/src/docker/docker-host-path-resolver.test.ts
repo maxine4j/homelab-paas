@@ -8,7 +8,7 @@ const fixture = () => {
 	const listContainers = vi.fn(async (): Promise<DockerContainer[]> => [
 		{ id: "controller", names: [], imageId: "image", state: "running", labels },
 	]);
-	const inspectContainer = vi.fn(async (): Promise<DockerContainerDetails | null> => ({
+	const inspectContainer = vi.fn(async (_id?: string): Promise<DockerContainerDetails | null> => ({
 		id: "controller",
 		imageId: "image",
 		running: true,
@@ -29,6 +29,29 @@ test("resolves the actual host path using this cluster's running control-plane b
 	expect(await f.resolver.resolve("/etc/paas/env/demo.env")).toBe("/srv/config/env/demo.env");
 	expect(f.listContainers).toHaveBeenCalledWith({ all: false, labels: f.labels });
 	expect(f.inspectContainer).toHaveBeenCalledWith("controller");
+});
+
+test("resolves a batch against one control-plane inspection and observes replacement on the next batch", async () => {
+	const f = fixture();
+	const paths = ["/etc/paas/env/demo.env", "/etc/paas", "/run/paas"];
+	expect(await f.resolver.resolveAll(paths)).toEqual(["/srv/config/env/demo.env", "/srv/config", undefined]);
+	expect(f.listContainers).toHaveBeenCalledTimes(1);
+	expect(f.inspectContainer).toHaveBeenCalledTimes(1);
+
+	f.listContainers.mockResolvedValue([
+		{ id: "replacement", names: [], imageId: "image", state: "running", labels: f.labels },
+	]);
+	f.inspectContainer.mockResolvedValue({
+		id: "replacement",
+		imageId: "image",
+		running: true,
+		labels: f.labels,
+		networks: {},
+		mounts: [{ type: "bind", source: "/new/config", destination: "/etc/paas" }],
+	});
+	expect(await f.resolver.resolveAll(paths)).toEqual(["/new/config/env/demo.env", "/new/config", undefined]);
+	expect(f.listContainers).toHaveBeenCalledTimes(2);
+	expect(f.inspectContainer.mock.calls).toEqual([["controller"], ["replacement"]]);
 });
 
 test("prefers the most specific mount and does not mistake a named volume or prefix for a bind", async () => {

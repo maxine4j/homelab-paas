@@ -64,8 +64,9 @@ export class ReconciliationScheduler implements IReconciliationScheduler {
 		if (this.unsubscribe || this.stopped) return;
 		this.unsubscribe = this.changes?.subscribe((change) => {
 			if (!change.desiredInputs) return;
-			for (const id of change.serviceId ? [change.serviceId] : Object.keys(this.config.getServices()))
-				void this.refreshInputs(id);
+			const services = this.config.getServices();
+			for (const id of this.forced.keys()) if (!Object.hasOwn(services, id)) this.settleRemoved(id);
+			for (const id of change.serviceId ? [change.serviceId] : Object.keys(services)) void this.refreshInputs(id);
 		});
 	}
 
@@ -191,11 +192,11 @@ export class ReconciliationScheduler implements IReconciliationScheduler {
 	private async drain(): Promise<void> {
 		while (this.dirty.size && !this.stopped) {
 			const serviceId = this.dirty.values().next().value!;
-			this.dirty.delete(serviceId);
 			if (!Object.hasOwn(this.config.getServices(), serviceId)) {
-				this.deadlines.delete(serviceId);
+				this.settleRemoved(serviceId);
 				continue;
 			}
+			this.dirty.delete(serviceId);
 			const waiters = this.forced.get(serviceId);
 			this.forced.delete(serviceId);
 			if (!waiters && (this.deadlines.get(serviceId) ?? 0) > this.now()) continue;
@@ -213,6 +214,14 @@ export class ReconciliationScheduler implements IReconciliationScheduler {
 				await this.recoverDeadline(serviceId, fallback);
 			});
 		}
+	}
+
+	private settleRemoved(serviceId: string): void {
+		this.dirty.delete(serviceId);
+		this.deadlines.delete(serviceId);
+		const waiters = this.forced.get(serviceId);
+		this.forced.delete(serviceId);
+		for (const waiter of waiters ?? []) waiter.resolve();
 	}
 
 	private async recoverDeadline(serviceId: string, fallback?: number): Promise<void> {
