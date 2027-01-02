@@ -21,7 +21,7 @@ export interface IDeploymentContainers {
 	removeStopped(serviceId: string, ids: string[], message: string): Promise<void>;
 	/** Attempt every retirement; removal follows successful graceful stop. Aggregate failures. */
 	retire(serviceId: string, ids: string[], timeoutSeconds: number, message: string): Promise<void>;
-	/** Clean failed candidates and rethrow the original failure, aggregating cleanup failures. */
+	/** Remove failed candidates, retain their images for retry and aggregate cleanup failures. */
 	cleanupFailed(
 		serviceId: string,
 		ids: string[],
@@ -123,7 +123,10 @@ export class DeploymentContainers implements IDeploymentContainers {
 		message: string,
 	): Promise<never> {
 		try {
-			await this.retire(serviceId, ids, timeoutSeconds, "Candidate cleanup failed");
+			await this.completeAll(ids, "Candidate cleanup failed", async (id) => {
+				await this.docker.stopServiceContainer(serviceId, id, timeoutSeconds);
+				await this.docker.removeServiceContainer(serviceId, id, "retain-image");
+			});
 		} catch (cleanupFailure) {
 			throw new AggregateError([failure, cleanupFailure], message);
 		}

@@ -901,13 +901,13 @@ test.each(["running", "exited", "created"])(
 	},
 );
 
-test("retains a resolved image needed by a replacement even before that container exists", async () => {
+test("retains a failed candidate image for the next attempt even when no container uses it", async () => {
 	const f = fixture({
 		async listContainers() {
 			return [];
 		},
 	});
-	await f.service.removeServiceContainer("demo", "c", "sha256:a");
+	await f.service.removeServiceContainer("demo", "c", "retain-image");
 	expect(f.calls.map(({ operation }) => operation)).toEqual(["inspectContainer", "removeContainer"]);
 });
 

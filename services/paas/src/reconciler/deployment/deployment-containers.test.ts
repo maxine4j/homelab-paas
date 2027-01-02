@@ -139,7 +139,7 @@ test.each(["start", "inspect", "probe"] as const)("%s failure cleans only the fa
 	if (stage === "probe") f.probe.mockRejectedValue(failure);
 	await expect(f.containers.startReady(candidate)).rejects.toBe(failure);
 	expect(f.docker.stopServiceContainer).toHaveBeenCalledExactlyOnceWith("demo", "new", 60);
-	expect(f.docker.removeServiceContainer).toHaveBeenCalledExactlyOnceWith("demo", "new");
+	expect(f.docker.removeServiceContainer).toHaveBeenCalledExactlyOnceWith("demo", "new", "retain-image");
 });
 
 test.each([
@@ -168,7 +168,7 @@ test.each([
 		expect(f.sleep).toHaveBeenCalledTimes(29);
 		expect(f.sleep).toHaveBeenCalledWith(1000);
 		expect(f.probe).toHaveBeenCalledTimes(condition === "probe" ? 30 : 0);
-		expect(f.docker.removeServiceContainer).toHaveBeenCalledWith("demo", "new");
+		expect(f.docker.removeServiceContainer).toHaveBeenCalledWith("demo", "new", "retain-image");
 	},
 );
 

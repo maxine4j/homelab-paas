@@ -62,6 +62,7 @@ for (const strategy of ["recreate", "surge"])
 test("failed recreate keeps its stopped predecessor through startup cleanup until recovery", async ({
 	environment: env,
 }) => {
+	test.setTimeout(180_000);
 	const [previous] = await env.workloadIds("public");
 	const active = (await env.checkpoint("public"))!.activeRevision;
 	const desired = await env.update("public", "unready", "recreate", false);

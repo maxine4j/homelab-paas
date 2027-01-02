@@ -393,7 +393,7 @@ test("readiness exhaustion is bounded and never publishes an unready endpoint", 
 	expect(f.calls.filter((c) => c.action === "route").map((c) => c.args)).toEqual([["app.demo", undefined]]);
 	expect(f.calls.slice(-2)).toEqual([
 		{ action: "stop", args: ["demo", "new", 45] },
-		{ action: "remove", args: ["demo", "new"] },
+		{ action: "remove", args: ["demo", "new", "retain-image"] },
 	]);
 	expect(f.current.get("old")?.state).toBe("exited");
 });

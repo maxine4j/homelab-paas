@@ -295,7 +295,7 @@ test.each(["startServiceContainer", "inspectServiceContainer"] as const)(
 		await expect(f.strategy.deploy(request)).rejects.toThrow("failed");
 		expect(f.calls.filter((c) => ["stop", "remove"].includes(c.action))).toEqual([
 			{ action: "stop", args: ["demo", "new", 45] },
-			{ action: "remove", args: ["demo", "new"] },
+			{ action: "remove", args: ["demo", "new", "retain-image"] },
 		]);
 		expect(f.calls.some((c) => c.action === "route")).toBe(false);
 	},

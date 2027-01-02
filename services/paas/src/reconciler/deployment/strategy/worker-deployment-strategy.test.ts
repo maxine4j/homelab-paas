@@ -355,7 +355,7 @@ test.each(["stopServiceContainer", "removeServiceContainer"] as const)(
 			errors: [startup, expect.objectContaining({ errors: [cleanup] })],
 		});
 		expect(f.docker.stopServiceContainer).toHaveBeenCalledWith("demo", "new-2", 60);
-		expect(f.docker.removeServiceContainer).toHaveBeenCalledWith("demo", "new-2");
+		expect(f.docker.removeServiceContainer).toHaveBeenCalledWith("demo", "new-2", "retain-image");
 		expect(f.docker.stopServiceContainer).not.toHaveBeenCalledWith("demo", "old", expect.anything());
 	},
 );
@@ -371,7 +371,7 @@ test("failure to create the second replica cleans the earlier success and preser
 	).rejects.toBe(failure);
 	expect([...f.containers.keys()]).toEqual(["old"]);
 	expect(f.docker.stopServiceContainer).toHaveBeenCalledExactlyOnceWith("demo", "new-1", 60);
-	expect(f.docker.removeServiceContainer).toHaveBeenCalledExactlyOnceWith("demo", "new-1");
+	expect(f.docker.removeServiceContainer).toHaveBeenCalledExactlyOnceWith("demo", "new-1", "retain-image");
 });
 
 test("failed replica cleanup and prior-success cleanup both preserve their failures without duplicate retirement", async () => {
@@ -403,7 +403,7 @@ test("failed replica cleanup and prior-success cleanup both preserve their failu
 		["demo", "new-2", 60],
 		["demo", "new-1", 60],
 	]);
-	expect(f.docker.removeServiceContainer).toHaveBeenCalledExactlyOnceWith("demo", "new-1");
+	expect(f.docker.removeServiceContainer).toHaveBeenCalledExactlyOnceWith("demo", "new-1", "retain-image");
 	expect([...f.containers.keys()]).toEqual(["old", "new-1", "new-2"]);
 });
 

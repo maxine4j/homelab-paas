@@ -59,10 +59,10 @@ export interface IDockerService {
 	startServiceContainer(serviceId: string, containerId: string): Promise<void>;
 	stopServiceContainer(serviceId: string, containerId: string, timeoutSeconds: number): Promise<void>;
 	/** Removes the owned container, then its image unless still used anywhere on the host.
-	 * preserveImageId protects an imminent replacement before its container exists.
+	 * Retain failed candidates' images for deployment retries.
 	 * Missing images and deletion conflicts are harmless; other cleanup failures propagate.
 	 */
-	removeServiceContainer(serviceId: string, containerId: string, preserveImageId?: string): Promise<void>;
+	removeServiceContainer(serviceId: string, containerId: string, imagePolicy?: "retain-image"): Promise<void>;
 }
 
 export interface IDockerInfrastructure {
@@ -468,7 +468,7 @@ export class DockerService
 		}
 	}
 
-	async removeServiceContainer(serviceId: string, containerId: string, preserveImageId?: string): Promise<void> {
+	async removeServiceContainer(serviceId: string, containerId: string, imagePolicy?: "retain-image"): Promise<void> {
 		const container = await this.inspectServiceContainer(serviceId, containerId);
 		if (!container) return;
 		try {
@@ -476,7 +476,7 @@ export class DockerService
 		} catch (error) {
 			if (!(error instanceof DockerClientError && error.kind === "not-found")) throw error;
 		}
-		if (container.imageId === preserveImageId) return;
+		if (imagePolicy === "retain-image") return;
 		const remaining = await this.client.listContainers({ all: true });
 		if (remaining.some(({ imageId }) => imageId === container.imageId)) return;
 		try {
