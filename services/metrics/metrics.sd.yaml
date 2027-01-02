@@ -11,7 +11,7 @@ resources:
         metrics:
             port: 3000
         ingress:
-            network: internet
+            network: tailscale
             auth: true
             port: 3000
         volumes:
