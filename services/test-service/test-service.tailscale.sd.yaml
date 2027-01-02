@@ -1,0 +1,12 @@
+version: 1
+metadata:
+    serviceId: test-service-tailscale
+resources:
+    app:
+        type: web
+        image: ghcr.io/maxine4j/homelab-paas/test-service:latest
+        ingress:
+            network: tailscale
+            auth: true
+            port: 8080
+        healthcheckUrl: /health
