@@ -2,6 +2,7 @@ import type { PlatformConfig } from "../../src/config/types.ts";
 import { readFile } from "../../src/util/file.ts";
 import { parseYaml } from "../../src/util/yaml.ts";
 import { test, expect } from "../util/browser-fixtures.ts";
+import { waitFor } from "../util/wait.ts";
 
 test("browser edits configuration on the host and consumers immediately see saved settings", async ({
 	environment: env,
@@ -47,7 +48,10 @@ test("browser edits configuration on the host and consumers immediately see save
 	expect(JSON.stringify(snapshot)).not.toContain(env.config.dns.digitalOcean.apiToken);
 	// Reload from the saved host file, including across process recreation.
 	await env.docker(["restart", env.controller]);
-	await env.waitReady("public", "v1");
+	await waitFor(
+		"management ready after restart",
+		async () => (await env.request(env.url("", "/api/ui/cluster"), env.managementCookie)).ok,
+	);
 	await page.reload();
 	await expect(poll).toHaveValue("7");
 });

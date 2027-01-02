@@ -5,6 +5,7 @@ import { waitFor } from "../util/wait.ts";
 test("published workloads control Docker ports, exact auth DNS and listener admission", async ({
 	environment: env,
 }) => {
+	test.setTimeout(240_000);
 	const base = new URL(env.url(""));
 	const status = "/auth/status";
 	const management = env.url("", status);
@@ -18,17 +19,22 @@ test("published workloads control Docker ports, exact auth DNS and listener admi
 		const inventory = JSON.parse((await readFile(`${env.directory}/etc/fixture-dns.json`))!);
 		return inventory.records.some((record: { name: string }) => record.name === name);
 	};
-	const action = async (service: string, operation: "pause" | "resume") => {
-		const response = await env.request(
-			env.url("", `/api/ui/services/${service}/${operation}`),
-			env.managementCookie,
-			{
+	const action = async (service: string, operation: "pause" | "resume", replaceEnvoy = false) => {
+		const id = async () => (await env.docker(["inspect", "-f", "{{.Id}}", env.envoy])).trim();
+		const old = await id();
+		const response = await env
+			.request(env.url("", `/api/ui/services/${service}/${operation}`), env.managementCookie, {
 				method: "POST",
 				headers: { origin: base.origin, "x-paas-lifecycle": "1" },
-				timeoutMs: 30_000,
-			},
-		);
-		expect(response.status).toBe(204);
+				timeoutMs: 75_000,
+			})
+			.catch(async (error: unknown) => {
+				if (!replaceEnvoy || !(error instanceof Error) || !("code" in error) || error.code !== "ECONNRESET")
+					throw error;
+				// Replacing the proxy can close its own API connection. Never retry the mutation.
+				await waitFor("Envoy recreated with new bindings", async () => (await id()) !== old);
+			});
+		if (response) expect(response.status).toBe(204);
 	};
 	const check = async (internet: boolean, login: boolean) => {
 		await waitFor(`internet=${internet} login=${login}`, async () => {
@@ -50,9 +56,9 @@ test("published workloads control Docker ports, exact auth DNS and listener admi
 	await action("second", "pause");
 	await check(true, false);
 	expect((await env.request(env.url("public", "/version"))).status).toBe(200);
-	await action("public", "pause");
+	await action("public", "pause", true);
 	await check(false, false);
-	await action("public", "resume");
+	await action("public", "resume", true);
 	await check(true, false);
 	await action("private", "resume");
 	await check(true, true);

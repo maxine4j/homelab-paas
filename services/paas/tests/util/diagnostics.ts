@@ -61,7 +61,13 @@ export const captureDiagnostics = async (environment: ContainerEnvironment): Pro
 					.split("\n")
 					.filter(Boolean);
 				const logs: string[] = [];
-				for (const id of ids) logs.push(`${id}\n${await environment.docker(["logs", "--timestamps", id])}`);
+				for (const id of ids) {
+					// Enrollment uses the none driver, which correctly refuses log retrieval.
+					const content = await environment
+						.docker(["logs", "--timestamps", id])
+						.catch(() => "Logs unavailable");
+					logs.push(`${id}\n${content}`);
+				}
 				return logs.join("\n");
 			},
 		],
