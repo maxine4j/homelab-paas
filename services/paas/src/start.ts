@@ -78,6 +78,7 @@ import { InternetIngressProxy } from "./ingress/internet-ingress-proxy.ts";
 import { PlatformAdmission } from "./ingress/platform-admission.ts";
 import { PlatformHttp } from "./ingress/platform-http.ts";
 import { selectPlatformIngress, validIngressReturn } from "./ingress/platform-ingress.ts";
+import { hasPublishedInternetRoutes } from "./ingress/public-routing-intent.ts";
 import { AcmeAccountStore } from "./ingress/tls/acme-account-store.ts";
 import { AcmeClient } from "./ingress/tls/acme-client.ts";
 import { ingressCertificateDomains, TlsCertProvisionService } from "./ingress/tls/cert-provision-service.ts";
@@ -826,8 +827,13 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	lifecycle.registerShutdownHandler(() => live.close());
 	await once(server, "listening");
 	try {
-		await envoyDocker.ensure({ publicIngress: false });
-		confirmedPublicIngress = false;
+		const routes = await endpoints.getAll().catch((err: unknown) => {
+			logger.error({ err }, "Cannot read persisted routing intent; starting Envoy without public ports");
+			return {};
+		});
+		const publicIngress = hasPublishedInternetRoutes(routes, config.getServices());
+		await envoyDocker.ensure({ publicIngress });
+		confirmedPublicIngress = publicIngress;
 	} catch (err) {
 		logger.error({ err }, "Cannot start managed Envoy; reconciliation will retry");
 	}
