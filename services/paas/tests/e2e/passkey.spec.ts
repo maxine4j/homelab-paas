@@ -1,10 +1,36 @@
 import type { ServiceDescriptor } from "@homelab-paas/shared-contracts";
+import type { Page } from "@playwright/test";
 
 import { parseYaml, stringifyYaml } from "../../src/util/yaml.ts";
 import { test, expect } from "../util/browser-fixtures.ts";
 import { waitFor } from "../util/wait.ts";
 
 test.use({ onboarding: true });
+
+const signInToWorkload = async (page: Page, target: string) => {
+	const [navigation] = await Promise.all([
+		page.waitForResponse((response) => response.url() === target && response.request().isNavigationRequest(), {
+			timeout: 15_000,
+		}),
+		page.getByRole("button", { name: "Sign in with a passkey" }).click(),
+	]);
+	await expect(page).toHaveURL(target);
+	// Management and authentication can recover before Envoy's next workload health probe.
+	const response =
+		navigation.status() === 503
+			? await waitFor(
+					`authenticated workload at ${target}`,
+					async () => {
+						const result = await page.reload({ timeout: 5_000 });
+						return result !== null && result.status() !== 503 && result;
+					},
+					15_000,
+				)
+			: navigation;
+	expect(response.url()).toBe(target);
+	expect(response.status()).toBe(200);
+	return response.json();
+};
 
 test("one-time setup, passkey restart, separate workload sign-in and management logout", async ({
 	environment: env,
@@ -66,12 +92,7 @@ test("one-time setup, passkey restart, separate workload sign-in and management 
 		const login = new URL(page.url());
 		expect(login.origin).toBe(new URL(env.url("auth")).origin);
 		expect(login.searchParams.get("redirect_uri")).toBe(target);
-		const [identity] = await Promise.all([
-			page.waitForResponse((response) => response.url() === target && response.ok()),
-			page.getByRole("button", { name: "Sign in with a passkey" }).click(),
-		]);
-		await expect(page).toHaveURL(target);
-		expect(await identity.json()).toMatchObject({ user: "Alice", email: "alice@example.test" });
+		expect(await signInToWorkload(page, target)).toMatchObject({ user: "Alice", email: "alice@example.test" });
 		expect((await context.cookies(target)).filter((cookie) => cookie.name.startsWith("__"))).toMatchObject([
 			{
 				name: "__Secure-paas_public",
@@ -94,11 +115,7 @@ test("one-time setup, passkey restart, separate workload sign-in and management 
 		);
 		await page.goto(internal);
 		expect(new URL(page.url()).origin).toBe(new URL(env.url("auth", "/", "internal")).origin);
-		const [internalIdentity] = await Promise.all([
-			page.waitForResponse((response) => response.url() === internal && response.ok()),
-			page.getByRole("button", { name: "Sign in with a passkey" }).click(),
-		]);
-		expect(await internalIdentity.json()).toMatchObject({ user: "Alice", email: "alice@example.test" });
+		expect(await signInToWorkload(page, internal)).toMatchObject({ user: "Alice", email: "alice@example.test" });
 		expect((await context.cookies(internal)).filter((cookie) => cookie.name.startsWith("__"))).toMatchObject([
 			{
 				name: "__Secure-paas_internal",
