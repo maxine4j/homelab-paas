@@ -39,11 +39,11 @@ test("static and web resources share the primary URL and expose resource links",
 		}),
 	});
 	const snapshot = await f.service.getService("demo");
-	expect(snapshot.primaryUrl).toBe("http://demo.example.com");
+	expect(snapshot.primaryUrl).toBe("https://demo.internal.example.com");
 	expect(snapshot.resources.find((entry) => entry.resourceId === "app")?.primaryUrl).toBeUndefined();
 	expect(snapshot.resources.find((entry) => entry.resourceId === "site")).toMatchObject({
-		url: "http://site.demo.example.com",
-		primaryUrl: "http://demo.example.com",
+		url: "https://site--demo.internal.example.com",
+		primaryUrl: "https://demo.internal.example.com",
 		type: "static",
 		containers: [],
 	});
@@ -128,9 +128,8 @@ const fixture = (
 	confirmedIngress?: () => Readonly<Record<string, Endpoint>> | undefined,
 ) => {
 	const config = parseConfig({
-		version: 1,
-		metadata: { clusterId: "local" },
 		ingress: { baseDomain: "example.com" },
+		dns: { digitalOcean: { apiToken: "dns-canary" } },
 		git: { pollIntervalSeconds: 5, operationTimeoutSeconds: 60 },
 		reconciliation: { retryBackoffSeconds: 5, maxRetryBackoffSeconds: 60 },
 		services: { demo: { remote: "local", descriptorPath: "/repo/demo.yaml" } },
@@ -413,10 +412,10 @@ test("service list preserves deployment status when Git is unavailable", async (
 });
 
 test.each([
-	[{ app: descriptor.resources.app }, "http://demo.example.com"],
+	[{ app: descriptor.resources.app }, "https://demo.public.example.com"],
 	[
 		{ app: descriptor.resources.app, other: { ...descriptor.resources.app, primary: true } },
-		"http://demo.example.com",
+		"https://demo.public.example.com",
 	],
 	[{ db: descriptor.resources.db }, undefined],
 ])("service list supplies a redacted description and only a primary web link", async (resources, primaryUrl) => {
@@ -491,7 +490,7 @@ test("inspection resolves image tags from the fetched descriptor commit", async 
 	});
 	expect(await f.service.getResource("demo", "app")).toMatchObject({ config: { image: "app:abcdef0" } });
 	expect(await f.service.getResource("demo", "app")).toMatchObject({
-		config: { env: [{ name: "URL", value: "https://demo.example.com/app.demo.example.com" }] },
+		config: { env: [{ name: "URL", value: "https://demo.public.example.com/app--demo.public.example.com" }] },
 	});
 });
 
@@ -545,8 +544,8 @@ test("legacy diagnostic context is projected as bounded YAML without mutating st
 test("web inspection exposes resource URLs and only the primary service alias", async () => {
 	const f = fixture();
 	expect(await f.service.getResource("demo", "app")).toMatchObject({
-		url: "http://app.demo.example.com",
-		primaryUrl: "http://demo.example.com",
+		url: "https://app--demo.public.example.com",
+		primaryUrl: "https://demo.public.example.com",
 	});
 	f.fetchFile.mockResolvedValue({
 		revision: "multi",
@@ -559,11 +558,11 @@ test("web inspection exposes resource URLs and only the primary service alias", 
 			},
 		}),
 	});
-	expect(await f.service.getResource("demo", "app")).toMatchObject({ url: "http://app.demo.example.com" });
+	expect(await f.service.getResource("demo", "app")).toMatchObject({ url: "https://app--demo.public.example.com" });
 	expect((await f.service.getResource("demo", "app")).primaryUrl).toBeUndefined();
 	expect(await f.service.getResource("demo", "admin")).toMatchObject({
-		url: "http://admin.demo.example.com",
-		primaryUrl: "http://demo.example.com",
+		url: "https://admin--demo.public.example.com",
+		primaryUrl: "https://demo.public.example.com",
 	});
 	expect((await f.service.getResource("demo", "db")).url).toBeUndefined();
 });
@@ -576,7 +575,6 @@ test("projects confirmed resource and alias ownership independently from configu
 		"site.demo": tailnet,
 	};
 	const f = fixture("Healthy", false, undefined, () => routes);
-	f.platformConfig.getIngressConfig().httpsPort = 443;
 	f.fetchFile.mockResolvedValue({
 		revision: "new",
 		content: JSON.stringify({
@@ -590,14 +588,17 @@ test("projects confirmed resource and alias ownership independently from configu
 	const snapshot = await f.service.getService("demo");
 	const app = snapshot.resources.find((resource) => resource.resourceId === "app")!;
 	const site = snapshot.resources.find((resource) => resource.resourceId === "site")!;
-	expect(app.primaryUrl).toBe("https://demo.example.com");
+	expect(app.primaryUrl).toBe("https://demo.public.example.com");
 	expect(site.ingressHosts).toMatchObject([
-		{ kind: "resource", active: { network: "tailscale", auth: true, url: "https://site.demo.example.com" } },
+		{
+			kind: "resource",
+			active: { network: "tailscale", auth: true, url: "https://site--demo.internal.example.com" },
+		},
 		{ kind: "primary", desired: { network: "tailscale", auth: true } },
 	]);
 	routes = { "app.demo": internet, "site.demo": { ...tailnet, primary: true } };
 	expect(f.service.observeIngress("demo", app).primaryUrl).toBeUndefined();
-	expect(f.service.observeIngress("demo", site).primaryUrl).toBe("https://demo.example.com");
+	expect(f.service.observeIngress("demo", site).primaryUrl).toBe("https://demo.internal.example.com");
 	routes = { "app.demo": internet };
 	expect(f.service.observeIngress("demo", site).ingressHosts?.every(({ active }) => !active)).toBe(true);
 	routes = undefined;
@@ -630,13 +631,9 @@ test("descriptor fallback logs the original Git failure", async () => {
 
 test("cluster config is allowlisted and configured services include deployment summaries", async () => {
 	const f = fixture();
-	f.config.auth = {
-		github: { clientId: "id", clientSecret: "secret-canary", allowedUsers: ["owner"] },
-		session: { issuer: "i", audience: "a", signingKey: "key-canary", ttlSeconds: 100 },
-	};
 	const cluster = await f.service.getCluster();
-	expect(cluster.clusterId).toBe("local");
-	expect(JSON.stringify(cluster)).not.toMatch(/secret-canary|key-canary/);
+	expect(cluster.clusterId).toBe(f.config.metadata.clusterId);
+	expect(JSON.stringify(cluster)).not.toContain("dns-canary");
 	expect(await f.service.listServices()).toMatchObject([
 		{
 			serviceId: "demo",
