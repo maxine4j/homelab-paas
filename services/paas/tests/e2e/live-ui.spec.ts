@@ -38,6 +38,9 @@ test("preformatted inspection content keeps long lines in horizontal scroll area
 	await page.getByText("Live state JSON", { exact: true }).click();
 	await checkBlocks(".inspection-panel pre");
 	await page.goto(env.url("", "/#/services/public/resources/app/logs"));
+	await expect(page.getByLabel("Container logs", { exact: true })).toContainText("Listening on");
+	await page.getByRole("button", { name: "Pause follow", exact: true }).click();
+	await expect(page.getByRole("button", { name: "Resume follow", exact: true })).toBeVisible();
 	await checkBlocks('[aria-label="Container logs"] pre.log-plain');
 	await env.git.commit({ "public.sd.yaml": "version: 999\n" });
 	await page.goto(env.url("", "/#/services/public/events"));
