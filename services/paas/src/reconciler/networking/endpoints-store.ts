@@ -1,3 +1,4 @@
+import { ingressNetworkSchema, resourceIdSchema, serviceIdSchema } from "@homelab-paas/shared-contracts";
 import { z } from "zod";
 
 import type { KeyValueStore } from "../../store/types.ts";
@@ -14,7 +15,7 @@ export interface IEndpointsStore {
 	clearCutover(serviceId: string): Promise<void>;
 	/** Undefined withdraws one resource, or all routes when given a bare service identity. */
 	set(serviceId: string, endpoint: Endpoint | undefined): Promise<void>;
-	/** Atomically removes the selected resource endpoints, their primary markers and any unowned legacy alias. */
+	/** Atomically removes the selected resource endpoints and their aliases. */
 	withdrawResources(serviceId: string, resourceIds: readonly string[]): Promise<void>;
 }
 
@@ -32,7 +33,7 @@ export class EndpointsStore implements IEndpointsStore {
 			for (const service of await this.listServices()) {
 				if ((await this.state?.read(service))?.paused) continue;
 				const { routes: saved, cutover } = await this.readService(service);
-				Object.assign(routes, this.withoutRevoked(saved, this.unpersisted.get(service) ?? cutover, service));
+				Object.assign(routes, this.withoutRevoked(saved, this.unpersisted.get(service) ?? cutover));
 			}
 			return routes;
 		} catch (cause) {
@@ -41,23 +42,23 @@ export class EndpointsStore implements IEndpointsStore {
 	}
 
 	async set(serviceId: string, endpoint: Endpoint | undefined): Promise<void> {
-		if (!routeId.safeParse(serviceId).success) throw new Error("Invalid reconciliation service identity");
-		const owner = serviceId.split(".").at(-1)!;
-		const service = serviceId.split(".").at(1);
-		if (service && !endpoint) return this.withdrawResources(service, [serviceId.split(".")[0]!]);
+		if (!endpoint && serviceIdSchema.safeParse(serviceId).success) {
+			await this.updateService(serviceId, ({ cutover }) => ({ routes: {}, cutover }));
+			return;
+		}
+		if (!routeId.safeParse(serviceId).success) throw new Error("Invalid reconciliation route identity");
+		const [resource, owner] = serviceId.split(".") as [string, string];
+		if (!endpoint) return this.withdrawResources(owner, [resource]);
 		await this.updateService(owner, ({ routes, cutover }) => {
 			if (
-				endpoint
-				&& cutover
+				cutover
 				&& (cutover.resources.includes(serviceId)
-					|| (cutover.alias && (endpoint.primary || serviceId === owner)))
+					|| (cutover.alias && endpoint.primary))
 			)
 				throw new Error("Ingress cutover is pending");
-			if (!endpoint) return { routes: {}, cutover };
-			if (service && endpoint.primary) {
-				delete routes[service];
+			if (endpoint.primary) {
 				for (const [key, value] of Object.entries(routes)) {
-					if (key.split(".").at(1) === service && value.primary) routes[key] = { ...value, primary: false };
+					if (value.primary) routes[key] = { ...value, primary: false };
 				}
 			}
 			routes[serviceId] = endpoint;
@@ -66,12 +67,10 @@ export class EndpointsStore implements IEndpointsStore {
 	}
 
 	async withdrawResources(serviceId: string, resourceIds: readonly string[]): Promise<void> {
-		if (!id.safeParse(serviceId).success || resourceIds.some((resourceId) => !id.safeParse(resourceId).success))
+		if (!serviceIdSchema.safeParse(serviceId).success || resourceIds.some((id) => !resourceIdSchema.safeParse(id).success))
 			throw new Error("Invalid reconciliation service identity");
 		if (!resourceIds.length) return;
 		await this.updateService(serviceId, ({ routes, cutover }) => {
-			// Legacy routes have no resource identity.
-			delete routes[serviceId];
 			for (const resourceId of resourceIds) delete routes[`${resourceId}.${serviceId}`];
 			return { routes, cutover };
 		});
@@ -81,12 +80,10 @@ export class EndpointsStore implements IEndpointsStore {
 		const resources = resourceIds.map((id) => `${id}.${service}`);
 		const current = await this.readService(service);
 		const prior = this.unpersisted.get(service) ?? current.cutover;
-		const movingResources = resources.filter((id) => current.routes[id]?.network !== "tailscale");
+		const movingResources = resources.filter((id) => current.routes[id]?.network === "internet");
 		const movesAlias =
 			alias
-			&& !Object.entries(current.routes).some(
-				([id, endpoint]) => resources.includes(id) && endpoint.primary && endpoint.network === "tailscale",
-			);
+			&& Object.values(current.routes).some((endpoint) => endpoint.primary && endpoint.network === "internet");
 		if (!movingResources.length && !movesAlias && !prior) return;
 
 		const cutover = {
@@ -95,7 +92,7 @@ export class EndpointsStore implements IEndpointsStore {
 		};
 		this.unpersisted.set(service, cutover);
 		await this.updateService(service, ({ routes }) => ({
-			routes: this.withoutRevoked(routes, cutover, service),
+			routes: this.withoutRevoked(routes, cutover),
 			cutover,
 		}));
 		this.unpersisted.delete(service);
@@ -116,11 +113,11 @@ export class EndpointsStore implements IEndpointsStore {
 		await this.updateService(service, ({ routes }) => ({ routes, cutover: undefined }));
 	}
 
-	private withoutRevoked(routes: Record<string, Endpoint>, cutover: Cutover | undefined, service: string) {
+	private withoutRevoked(routes: Record<string, Endpoint>, cutover: Cutover | undefined) {
 		if (!cutover) return routes;
 		return Object.fromEntries(
 			Object.entries(routes).flatMap(([id, endpoint]) => {
-				if (cutover.resources.includes(id) || (cutover.alias && id === service)) return [];
+				if (cutover.resources.includes(id)) return [];
 				return [[id, cutover.alias && endpoint.primary ? { ...endpoint, primary: false } : endpoint]];
 			}),
 		);
@@ -137,19 +134,16 @@ export class EndpointsStore implements IEndpointsStore {
 		try {
 			const next = snapshotSchema.parse(update(current));
 			if (JSON.stringify(next) === previous) return;
-			await this.store.set(`${owner}.routes`, next.cutover ? next : next.routes);
+			await this.store.set(`${owner}.routes`, next);
 		} catch (cause) {
 			throw new Error("Cannot write reconciliation data; check platform state directory permissions", { cause });
 		}
 	}
 
 	private async readService(service: string): Promise<ServiceRoutes> {
-		if (!id.safeParse(service).success) throw new Error("Invalid route owner");
+		if (!serviceIdSchema.safeParse(service).success) throw new Error("Invalid route owner");
 		const value = await this.store.get(`${service}.routes`);
-		const snapshot = snapshotSchema.safeParse(value);
-		const { routes, cutover } = snapshot.success
-			? snapshot.data
-			: { routes: routesSchema.parse(value === undefined ? {} : value), cutover: undefined };
+		const { routes, cutover } = value === undefined ? { routes: {}, cutover: undefined } : snapshotSchema.parse(value);
 		if (
 			[...Object.keys(routes), ...(cutover?.resources ?? [])].some((route) => route.split(".").at(-1) !== service)
 		)
@@ -157,13 +151,9 @@ export class EndpointsStore implements IEndpointsStore {
 		return { routes, cutover };
 	}
 }
-const id = z
-	.string()
-	.regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/)
-	.max(63);
 const routeId = z.string().refine((value) => {
 	const parts = value.split(".");
-	return parts.length <= 2 && parts.every((part) => id.safeParse(part).success);
+	return parts.length === 2 && resourceIdSchema.safeParse(parts[0]).success && serviceIdSchema.safeParse(parts[1]).success;
 });
 const routesSchema = z.record(
 	routeId,
@@ -172,9 +162,9 @@ const routesSchema = z.record(
 		address: z.union([z.ipv4(), z.ipv6()]),
 		port: z.number().int().min(1).max(65535),
 		healthcheckPath: z.string().startsWith("/").nullish(),
-		network: z.enum(["internet", "tailscale"]),
+		network: ingressNetworkSchema,
 		auth: z.boolean(),
-		primary: z.boolean().optional(),
+		primary: z.boolean(),
 	}),
 );
 const cutoverSchema = z.strictObject({ resources: z.array(routeId), alias: z.boolean() });

@@ -5,7 +5,7 @@ import { testConfig } from "../util/test/config.ts";
 import { DesiredInputs } from "./desired-inputs.ts";
 import { ResourceRoutingPolicy } from "./networking/resource-routing-policy.ts";
 
-test("re-expands domain environment values after a base domain reload without a new commit", async () => {
+test("expands domain environment values from the primary resource network", async () => {
 	const f = fixture();
 	f.fetchFile.mockResolvedValue({
 		revision: "rev",
@@ -23,14 +23,9 @@ test("re-expands domain environment values after a base domain reload without a 
 		}),
 	});
 	expect((await f.inputs.read("demo")).resources.at(0)?.[1]).toMatchObject({
-		env: [{ name: "URL", value: "https://demo.example.test/" }],
+		env: [{ name: "URL", value: "https://demo.public.example.test/" }],
 	});
-	const ingress = f.config.getIngressConfig();
-	f.config.getIngressConfig = () => ({ ...ingress, baseDomain: "new.test" });
-	expect(await f.inputs.refresh("demo")).toBe(true);
-	expect((await f.inputs.read("demo")).resources.at(0)?.[1]).toMatchObject({
-		env: [{ name: "URL", value: "https://demo.new.test/" }],
-	});
+
 });
 
 const fixture = () => {
@@ -96,8 +91,6 @@ test("prepares static-only and mixed resources with a shared primary and no work
 		["site", { primary: true }],
 		["app", { primary: false }],
 	]);
-	f.config.getAuthConfig = () => undefined;
-	await expect(f.inputs.refresh("demo")).resolves.toBe(true);
 });
 
 test("passes validated raw tailnet and primary policy to withdrawal before expansion and secrets", async () => {
@@ -156,8 +149,6 @@ test("isolates source/credential namespaces even at identical commit and content
 	f.sources.demo.remote = "https://another/repository";
 	expect(await f.inputs.refresh("demo")).toBe(true);
 	expect(f.decode).toHaveBeenCalledTimes(3);
-	f.config.getAuthConfig = () => undefined;
-	expect(await f.inputs.refresh("demo")).toBe(true);
 });
 
 test("invalid/missing secrets discard stale success until a new refresh or retry succeeds", async () => {
@@ -237,30 +228,4 @@ test("passes dashboards through without secret resolution and supports dashboard
 	const resources = (await f.inputs.read("demo")).resources;
 	expect(resources[0]).toEqual(["overview", overview]);
 	expect(resources[1]?.[1]).toMatchObject({ env: [{ name: "TOKEN", value: "secret-one" }] });
-});
-
-test("excludes an ineligible ingress resource from secret resolution while preparing its sibling", async () => {
-	const f = fixture();
-	f.config.getAuthConfig = () => undefined;
-	f.config.getTlsConfig = () => undefined;
-	f.fetchFile.mockResolvedValue({
-		revision: "rev",
-		content: JSON.stringify({
-			version: 1,
-			metadata: { serviceId: "demo" },
-			resources: {
-				app: { type: "web", primary: true, image: "app:1", ingress: { port: 80, auth: false } },
-				blocked: {
-					type: "web",
-					image: "app:1",
-					ingress: { port: 80, network: "tailscale" },
-					env: [{ name: "MISSING", secret: true }],
-				},
-			},
-		}),
-	});
-	const result = await f.inputs.read("demo");
-	expect(result.resources.map(([id]) => id)).toEqual(["app"]);
-	expect(result.blockedIngress).toEqual([["blocked", "Tailscale ingress requires TLS"]]);
-	expect(f.resolve).toHaveBeenCalledWith("demo", []);
 });

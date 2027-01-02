@@ -10,7 +10,7 @@ export interface IResourceRoutingPolicy {
 	webEndpoint(resource: WebResource, address: string): Endpoint;
 	/** Targets the control-plane static listener; callers publish the bundle first. */
 	staticEndpoint(resource: StaticResource): Endpoint;
-	/** Compares all route semantics, normalizing optional persisted defaults. */
+	/** Compares the published ingress and destination properties. */
 	matches(expected: Endpoint, actual: Endpoint | undefined): boolean;
 }
 
@@ -49,7 +49,7 @@ export class ResourceRoutingPolicy implements IResourceRoutingPolicy {
 			&& expected.port === actual.port
 			&& expected.network === actual.network
 			&& expected.auth === actual.auth
-			&& (expected.primary ?? true) === (actual.primary ?? true)
+			&& expected.primary === actual.primary
 			&& (expected.static ?? false) === (actual.static ?? false)
 			&& (expected.healthcheckPath ?? undefined) === (actual.healthcheckPath ?? undefined)
 		);

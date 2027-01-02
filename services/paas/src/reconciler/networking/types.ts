@@ -10,8 +10,8 @@ export interface Endpoint {
 	healthcheckPath?: string | null;
 	network: IngressNetwork;
 	auth: boolean;
-	/** Resource-scoped routes may also receive the service hostname. Legacy routes omit this. */
-	primary?: boolean;
+	/** The primary resource also serves the service hostname on this network. */
+	primary: boolean;
 }
 export interface RoutingSnapshot {
 	routes: Record<string, Endpoint>;

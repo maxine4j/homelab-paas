@@ -317,11 +317,10 @@ function fixture() {
 		},
 		now: () => time,
 	};
-	const createService = (services: Record<string, GitFileSource> = deps.services, privateIngressEnabled = false) => {
+	const createService = (services: Record<string, GitFileSource> = deps.services) => {
 		const config = testConfig({
 			services: services,
 			reconciliation: deps.retry,
-			auth: privateIngressEnabled ? testConfig().getAuthConfig() : undefined,
 		});
 		return new ReconcilerService(
 			config,
@@ -823,7 +822,7 @@ test.each([
 	expect(capture.lines.join("")).not.toContain("secret-value-canary");
 });
 
-test("accepts private ingress when platform authentication and TLS are enabled", async () => {
+test("reconciles web resources with the default authenticated tailnet policy", async () => {
 	const f = fixture();
 	f.fetchFile.mockResolvedValue({
 		revision: "private",
@@ -832,10 +831,10 @@ test("accepts private ingress when platform authentication and TLS are enabled",
 			resources: { app: { ...descriptor.resources.app, ingress: { port: 8080 } } },
 		}),
 	});
-	await f.createService(f.deps.services, true).reconcile();
+	await f.service.reconcile();
 	expect(f.reconcile).toHaveBeenCalledWith(
 		expect.objectContaining({
-			resource: expect.objectContaining({ ingress: { network: "internet", auth: true, port: 8080 } }),
+			resource: expect.objectContaining({ ingress: { network: "tailscale", auth: true, port: 8080 } }),
 		}),
 	);
 });

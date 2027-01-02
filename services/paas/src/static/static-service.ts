@@ -16,7 +16,7 @@ export class StaticService implements IStaticService {
 		private readonly config: IPaasConfig,
 		private readonly endpoints: { getAll: IEndpointsStore["getAll"] },
 		private readonly store: { read: IStaticStore["read"] },
-		private readonly network: IngressNetwork = "internet",
+		private readonly network: IngressNetwork,
 	) {}
 	async resolve(host: string, path: string, binding: string): Promise<FrontendResult> {
 		if (
@@ -26,9 +26,8 @@ export class StaticService implements IStaticService {
 			|| path.split("/").some((part) => part === "." || part === "..")
 		)
 			return { kind: "missing" };
-		const { baseDomain, httpsPort, httpPort } = this.config.getIngressConfig();
-		const port = this.network === "tailscale" ? 443 : (httpsPort ?? httpPort);
-		const id = workloadHostId(host, baseDomain, port, this.network === "tailscale" || httpsPort ? 443 : 80);
+		const { baseDomain } = this.config.getIngressConfig();
+		const id = workloadHostId(host, baseDomain, this.network);
 		if (!id || !binding) return { kind: "missing" };
 		const entry = boundEndpoint(await this.endpoints.getAll(), id, binding, this.network);
 		if (!entry?.[1].static) return { kind: "missing" };

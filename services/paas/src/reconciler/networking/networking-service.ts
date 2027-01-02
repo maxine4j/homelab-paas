@@ -31,7 +31,7 @@ export interface INetworkingService {
 	 */
 	routeTo(serviceId: string, endpoint: Endpoint): Promise<void>;
 	/** Stop assigning new requests before stopping containers. A bare service identity withdraws all its routes.
-	 * Resource withdrawal also removes unowned legacy service routes. Rejects with NetworkingError. */
+	 * Rejects with NetworkingError. */
 	withdraw(serviceId: string): Promise<void>;
 }
 
@@ -59,7 +59,6 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 	private gatewayReady = false;
 	private gatewayProbe: (() => Promise<boolean>) | undefined;
 	private confirmedPlatform: PlatformIngress | undefined;
-	private platformNeedsDrain = true;
 	private confirmedTailnet: Record<string, Endpoint> = {};
 	private confirmedRoutes: Record<string, Endpoint> | undefined;
 	private dnsRevision = 0;
@@ -82,36 +81,6 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 		return this.gatewayReady
 			? routes
 			: Object.fromEntries(Object.entries(routes).filter(([, route]) => route.network === "internet"));
-	}
-
-	isPlatformCutoverPending(): boolean {
-		return this.platform !== undefined && this.platformNeedsDrain;
-	}
-
-	/** Holds the routing queue until the accepting HTTP response has been handed off. */
-	applyManagementCutover(
-		target: Endpoint["network"],
-		save: () => Promise<void>,
-		handoff: () => Promise<void>,
-	): Promise<void> {
-		const accepted = Promise.withResolvers<void>();
-		const operation = this.pending.then(async () => {
-			try {
-				if (target === "tailscale" && (!this.gatewayReady || !(await this.gatewayProbe?.())))
-					throw new IngressCutoverError();
-				await save();
-			} catch (error) {
-				accepted.reject(error);
-				return;
-			}
-			accepted.resolve();
-			await handoff();
-			this.platformNeedsDrain = true;
-			this.platform?.admission.update({});
-			await this.publish(await this.endpoints.getAll(), true);
-		});
-		this.track(operation);
-		return accepted.promise;
 	}
 
 	getConfirmedDnsRoutes(): ConfirmedIngressRoutes | undefined {
@@ -246,7 +215,7 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 				try {
 					routes = await this.endpoints.getAll();
 				} catch (error) {
-					// A corrupt or obsolete snapshot cannot leave a legacy listener serving workloads.
+					// A corrupt snapshot cannot leave workloads available through a stale listener.
 					await this.apply({}, true);
 					throw error;
 				}
@@ -335,6 +304,11 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 	}
 
 	private async apply(routes: Record<string, Endpoint>, verify?: boolean): Promise<void> {
+		this.confirmedRoutes = Object.fromEntries(Object.entries(this.confirmedRoutes ?? {}).flatMap(([id, old]) => {
+			const next = routes[id];
+			if (!next || routeBinding(id, old) !== routeBinding(id, next)) return [];
+			return [[id, { ...old, primary: old.primary && next.primary }]];
+		}));
 		if (this.platform) await this.applyPlatform(routes, verify);
 		else if (this.gatewayAddress !== undefined)
 			await this.envoy.configureRoutes(routes, verify, this.gatewayAddress, this.gatewayReady);
@@ -347,64 +321,37 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 	}
 
 	private revokeTailnetPlatform(): void {
-		const current = this.platform?.admission.current();
-		const servingTailnet = current?.management?.network === "tailscale" || current?.auth?.network === "tailscale";
-		if (servingTailnet || current?.probe?.network === "tailscale") {
-			this.platformNeedsDrain ||= servingTailnet;
-			this.platform?.admission.update({
-				management: current.management?.network === "internet" ? current.management : undefined,
-				auth: current.auth?.network === "internet" ? current.auth : undefined,
-				probe: current.probe?.network === "internet" ? current.probe : undefined,
-			});
-		}
+		const admission = this.platform?.admission;
+		if (admission) admission.update({ publicAuth: admission.current().publicAuth });
 	}
 
 	private async applyPlatform(routes: Record<string, Endpoint>, verify = false): Promise<void> {
 		const { admission, select } = this.platform!;
 		const desired = select(routes);
 		const current = admission.current();
-		const available = (host: PlatformAuthority | undefined) =>
-			host?.network === "tailscale" && !this.gatewayReady ? undefined : host;
-		const same = (a: PlatformAuthority | undefined, b: PlatformAuthority | undefined) =>
-			a?.network === b?.network && a?.origin === b?.origin;
-		const management = available(desired.management);
-		const auth = available(desired.auth);
-		const probe = available(desired.probe);
-		const changed = this.platformNeedsDrain || !same(management, current.management) || !same(auth, current.auth);
+		const preserve = (next: PlatformAuthority | undefined, previous: PlatformAuthority | undefined) =>
+			next && previous && next.network === previous.network && next.authority === previous.authority
+				? previous
+				: undefined;
+		const available = {
+			management: this.gatewayReady ? desired.management : undefined,
+			internalAuth: this.gatewayReady ? desired.internalAuth : undefined,
+			publicAuth: desired.publicAuth,
+		};
 		const retained = {
-			management: same(management, current.management) ? current.management : undefined,
-			auth: same(auth, current.auth) ? current.auth : undefined,
-			probe: !changed && same(probe, current.probe) ? current.probe : undefined,
+			management: preserve(available.management, current.management),
+			internalAuth: preserve(available.internalAuth, current.internalAuth),
+			publicAuth: preserve(available.publicAuth, current.publicAuth),
+		};
+		const next = {
+			management: retained.management ?? available.management,
+			internalAuth: retained.internalAuth ?? available.internalAuth,
+			publicAuth: retained.publicAuth ?? available.publicAuth,
 		};
 		admission.update(retained);
-		try {
-			if (changed && this.envoy.waitForDrain) {
-				await this.envoy.configureRoutes(routes, true, this.gatewayAddress, this.gatewayReady, retained);
-				await this.envoy.waitForDrain();
-			} else if (changed) throw new IngressCutoverError();
-			const next = {
-				management: retained.management ?? management,
-				auth: retained.auth ?? auth,
-				probe: retained.probe ?? probe,
-			};
-			await this.envoy.configureRoutes(routes, verify || changed, this.gatewayAddress, this.gatewayReady, next);
-			const admitsTailnet = next.management?.network === "tailscale" || next.auth?.network === "tailscale";
-			if ((changed || verify) && admitsTailnet && !(await this.gatewayProbe?.())) {
-				this.gatewayReady = false;
-				this.revokeTailnetPlatform();
-				await this.envoy.configureRoutes(routes, true, this.gatewayAddress, false, admission.current());
-				throw new IngressCutoverError();
-			}
-			this.confirmedRoutes = structuredClone(routes);
-			admission.update(next);
-			this.confirmedPlatform = desired;
-			this.platformNeedsDrain = false;
-		} catch (error) {
-			admission.update({});
-			this.confirmedPlatform = undefined;
-			this.platformNeedsDrain = true;
-			throw error;
-		}
+		await this.envoy.configureRoutes(routes, verify, this.gatewayAddress, this.gatewayReady, next);
+		admission.update(next);
+		this.confirmedPlatform = desired;
 	}
 
 	private async ensureTailnetCutover(id: string, endpoint: Endpoint): Promise<void> {
@@ -416,7 +363,7 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 			endpoint.primary
 			&& Object.entries(routes).some(
 				([key, old]) =>
-					old.network === "internet" && (key === service || (key.endsWith(`.${service}`) && old.primary)),
+					old.network === "internet" && (key.endsWith(`.${service}`) && old.primary),
 			);
 		if (this.ingressPolicies.has(service) && !oldAlias && routes[id]?.network !== "internet") return;
 		await this.endpoints.beginCutover(service, [resource], endpoint.primary === true);
@@ -424,13 +371,14 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 	}
 
 	private admissible(id: string, endpoint: Endpoint): boolean {
-		const [resourceId, serviceId = resourceId] = id.split(".");
-		const policy = this.ingressPolicies.get(serviceId!);
+		const [resourceId, serviceId] = id.split(".");
+		if (!resourceId || !serviceId) return false;
+		const policy = this.ingressPolicies.get(serviceId);
 		if (!policy) return true;
-		const tailnet = policy.resourceIds.includes(resourceId!);
+		const tailnet = policy.resourceIds.includes(resourceId);
 		return (
 			endpoint.network === (tailnet ? "tailscale" : "internet")
-			&& !(endpoint.network === "internet" && policy.tailnetAlias && (endpoint.primary || id === serviceId))
+			&& !(endpoint.network === "internet" && policy.tailnetAlias && endpoint.primary)
 		);
 	}
 }

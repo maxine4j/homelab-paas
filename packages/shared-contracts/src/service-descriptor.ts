@@ -6,8 +6,8 @@ const id = z
 	.string()
 	.regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/)
 	.max(63);
-const resourceId = id.max(maxServiceResourceIdLength);
-export const serviceIdSchema = resourceId.refine((id) => id !== "paas" && id !== "auth");
+export const resourceIdSchema = id.max(maxServiceResourceIdLength);
+export const serviceIdSchema = resourceIdSchema.refine((id) => id !== "paas" && id !== "auth");
 const positive = z.number().int().positive();
 const name = z
 	.string()
@@ -213,7 +213,7 @@ export const serviceDescriptorSchema = z
 			description: z.string().optional(),
 			labels: z.record(z.string(), z.string()).optional(),
 		}),
-		resources: z.record(resourceId, resource).refine((resources) => {
+		resources: z.record(resourceIdSchema, resource).refine((resources) => {
 			const webs = Object.values(resources).filter(
 				(resource) => resource.type === "web" || resource.type === "static",
 			);

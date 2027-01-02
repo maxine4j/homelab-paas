@@ -4,6 +4,7 @@ export {
 	maxServiceResourceIdLength,
 	parseDescriptor,
 	primaryIngressResourceId,
+	resourceIdSchema,
 	serviceDescriptorSchema,
 	serviceIdSchema,
 } from "./service-descriptor.ts";

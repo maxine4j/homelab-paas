@@ -8,6 +8,7 @@ import type {
 	WorkerResource,
 	IngressNetwork,
 } from "@homelab-paas/shared-contracts";
+import { defaultIngressNetwork } from "@homelab-paas/shared-contracts";
 
 import type { IPaasConfig } from "../config/paas-config.ts";
 import type { IGitService } from "../git/git-service.ts";
@@ -153,20 +154,7 @@ export class DesiredInputs implements IDesiredInputs {
 				desired = { identity, resources: this.resources(descriptor) };
 				this.descriptors.set(serviceId, desired);
 			}
-			const blockedIngress: NonNullable<DesiredService["blockedIngress"]> = [];
-			const tls = Boolean(this.config.getTlsConfig());
-			const sessions = Boolean(tls && this.config.getAuthConfig());
-			const resources = desired.resources.filter(([id, resource]) => {
-				if (resource.type !== "web" && resource.type !== "static") return true;
-				const reason =
-					resource.ingress?.network === "tailscale" && !tls
-						? "Tailscale ingress requires TLS"
-						: resource.ingress?.auth !== false && !sessions
-							? "Authenticated ingress requires platform auth and TLS"
-							: undefined;
-				if (reason) blockedIngress.push([id, reason]);
-				return reason === undefined;
-			});
+			const resources = desired.resources;
 			stage = "secrets";
 			resourceId = resources.length === 1 ? resources.at(0)?.[0] : undefined;
 			const declared = new Map(
@@ -185,7 +173,6 @@ export class DesiredInputs implements IDesiredInputs {
 			return {
 				revision,
 				secrets: [...resolved.values()],
-				...(blockedIngress.length ? { blockedIngress } : {}),
 				resources: resources.map(([id, resource]) =>
 					resource.type === "static" || resource.type === "dashboard"
 						? [id, resource]
@@ -216,7 +203,7 @@ export class DesiredInputs implements IDesiredInputs {
 		const names = new Map<string, IngressNetwork>();
 		for (const [id, resource] of Object.entries(descriptor.resources)) {
 			if (resource.type !== "web" && resource.type !== "static") continue;
-			const network = resource.ingress?.network ?? "internet";
+			const network = resource.ingress?.network ?? defaultIngressNetwork;
 			names.set(`${id}.${serviceId}`, network);
 			if (id === primary) names.set(serviceId, network);
 			if (network === "tailscale") tailnet.push(id);
@@ -247,8 +234,6 @@ export class DesiredInputs implements IDesiredInputs {
 		return this.hash([
 			this.config.getServices()[serviceId],
 			this.config.getIngressConfig(),
-			this.config.getAuthConfig(),
-			Boolean(this.config.getTlsConfig()),
 		]);
 	}
 

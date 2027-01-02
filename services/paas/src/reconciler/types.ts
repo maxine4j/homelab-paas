@@ -7,7 +7,6 @@ export interface DesiredService {
 	revision: string;
 	resources: [string, DeploymentWebResource | DeploymentWorkerResource | StaticResource | DashboardResource][];
 	secrets: string[];
-	blockedIngress?: [resourceId: string, reason: string][];
 }
 
 export const serviceEventMessages = {

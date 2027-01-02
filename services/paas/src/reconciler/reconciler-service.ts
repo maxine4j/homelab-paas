@@ -289,14 +289,7 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 				});
 				message = serviceEventMessages.state;
 			} else if (charts.length) throw new Error("Dashboard reconciler is unavailable");
-			let ingressFailure = desired.blockedIngress?.at(0)?.[1];
-			if (desired.blockedIngress?.length) {
-				message = serviceEventMessages.ingress;
-				await this.ingress?.withdrawIngress(
-					serviceId,
-					desired.blockedIngress.map(([id]) => id),
-				);
-			}
+			let ingressFailure: string | undefined;
 			for (const [id, resource] of resources) {
 				if (
 					(resource.type === "web" || resource.type === "static")

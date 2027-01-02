@@ -1,3 +1,6 @@
+import { resourceIdSchema, serviceIdSchema } from "@homelab-paas/shared-contracts";
+
+import { INGRESS_HTTPS_PORT, ingressDomain } from "../../ingress/ingress-hostnames.ts";
 import type { Endpoint } from "./types.ts";
 
 export const routeBindingHeader = "x-paas-route-binding";
@@ -23,23 +26,17 @@ export const boundEndpoint = (
 export const workloadHostId = (
 	host: string,
 	baseDomain: string,
-	port: number,
-	defaultPort: number,
+	network: Endpoint["network"],
 ): string | undefined => {
-	const authority = host.toLowerCase();
-	const portSuffix = `:${port}`;
-	const hostname = authority.endsWith(portSuffix)
-		? authority.slice(0, -portSuffix.length)
-		: port === defaultPort
-			? authority
-			: undefined;
-	const domainSuffix = `.${baseDomain}`;
-	if (!hostname?.endsWith(domainSuffix)) return undefined;
+	const portSuffix = `:${INGRESS_HTTPS_PORT}`;
+	const hostname = host.endsWith(portSuffix) ? host.slice(0, -portSuffix.length) : host;
+	const domainSuffix = `.${ingressDomain(baseDomain, network)}`;
+	if (!hostname.endsWith(domainSuffix)) return undefined;
 	const identity = hostname.slice(0, -domainSuffix.length);
-	const parts = identity.split(".");
-	return identity !== "auth"
-		&& parts.length <= 2
-		&& parts.every((part) => /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(part))
-		? identity
+	const parts = identity.split("--");
+	if (parts.length === 1) return serviceIdSchema.safeParse(identity).success ? identity : undefined;
+	const [resource, service] = parts;
+	return parts.length === 2 && resourceIdSchema.safeParse(resource).success && serviceIdSchema.safeParse(service).success
+		? `${resource}.${service}`
 		: undefined;
 };
