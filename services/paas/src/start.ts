@@ -551,7 +551,13 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	);
 	serviceSnapshots = () => uiService.listServices();
 	const managementState = new ManagementStateTask(health, uiService);
-	const orphanCleanup = new OrphanCleanup(config, docker, scheduler, changes, nanoid);
+	const orphanCleanup = new OrphanCleanup(
+		config,
+		docker,
+		{ settle: () => scheduler.settle(), serialize: (operation) => reconciler.serialize(operation) },
+		changes,
+		nanoid,
+	);
 	orphanCleanup.initialize();
 	lifecycle.registerShutdownHandler(() => orphanCleanup.stop());
 	const audit = new DriftAudit(

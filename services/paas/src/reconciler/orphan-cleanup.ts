@@ -2,6 +2,7 @@ import type { IPaasConfig } from "../config/paas-config.ts";
 import type { IClusterWorkloads, IDockerService } from "../docker/docker-service.ts";
 import type { IChangeBus } from "../events/change-bus.ts";
 import { createLogger, withLogContext } from "../util/logger.ts";
+import type { IDeploymentQueue } from "./reconciler-service.ts";
 
 export interface IOrphanCleanup {
 	/** Observe accepted config removals; observational and service-scoped changes do not trigger scans. */
@@ -27,7 +28,7 @@ export class OrphanCleanup implements IOrphanCleanup {
 			stopServiceContainer: IDockerService["stopServiceContainer"];
 			removeServiceContainer: IDockerService["removeServiceContainer"];
 		},
-		private readonly scheduler: { settle(): Promise<void> },
+		private readonly scheduler: IDeploymentQueue & { settle(): Promise<void> },
 		private readonly changes: IChangeBus,
 		private readonly generateTaskId: () => string,
 	) {}
@@ -72,12 +73,16 @@ export class OrphanCleanup implements IOrphanCleanup {
 					const containers = await this.docker.listClusterWorkloads();
 					for (const { id, serviceId } of containers) {
 						if (this.stopped) break;
-						if (Object.hasOwn(this.config.getServices(), serviceId)) continue;
+						if (this.config.hasService(serviceId)) continue;
 						try {
-							await this.docker.stopServiceContainer(serviceId, id, 30);
-							if (Object.hasOwn(this.config.getServices(), serviceId)) continue;
-							await this.docker.removeServiceContainer(serviceId, id);
-							this.log.info({ serviceId, containerId: id }, "Removed orphaned service container");
+							// A new rollout can start after settle(). Its pulled image must survive until create.
+							await this.scheduler.serialize(async () => {
+								if (this.stopped || this.config.hasService(serviceId)) return;
+								await this.docker.stopServiceContainer(serviceId, id, 30);
+								if (this.config.hasService(serviceId)) return;
+								await this.docker.removeServiceContainer(serviceId, id);
+								this.log.info({ serviceId, containerId: id }, "Removed orphaned service container");
+							});
 						} catch (err) {
 							this.log.error(
 								{ err, serviceId, containerId: id },

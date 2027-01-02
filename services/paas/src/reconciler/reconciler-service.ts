@@ -25,8 +25,13 @@ import { serviceEventMessages } from "./types.ts";
 import type { IReconcilerService, IReconciliationStateStore, ReconciliationState } from "./types.ts";
 
 export interface IServiceRedeployer {
-	/** Serializes with reconciliation; validates inputs before forcing all workloads through their rollout strategy. Throws RedeployError. */
+	/** Removed while queued resolves as a no-op. Unknown at admission or failed rollout rejects with RedeployError. */
 	redeploy(serviceId: string): Promise<void>;
+}
+
+export interface IDeploymentQueue {
+	/** Runs one lifecycle operation exclusively with deployments. Never enqueue another operation from inside it. */
+	serialize(operation: () => Promise<void>): Promise<void>;
 }
 
 export interface IServiceLifecycle {
@@ -72,7 +77,7 @@ export class RedeployError extends Error {
 	}
 }
 
-export class ReconcilerService implements IReconcilerService, ITargetedReconciler, IServiceLifecycle {
+export class ReconcilerService implements IReconcilerService, ITargetedReconciler, IServiceLifecycle, IDeploymentQueue {
 	private readonly log = createLogger(ReconcilerService.name);
 	private pending: Promise<void> = Promise.resolve();
 
@@ -93,8 +98,14 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 		private readonly ingress?: IIngressWithdrawal,
 	) {}
 
+	serialize(operation: () => Promise<void>): Promise<void> {
+		const result = this.pending.then(operation);
+		this.pending = result.catch(() => {});
+		return result;
+	}
+
 	reconcile(): Promise<void> {
-		const operation = this.pending.then(async () => {
+		return this.serialize(async () => {
 			for (const [serviceId, source] of Object.entries(this.config.getServices())) {
 				try {
 					this.inputs.invalidate(serviceId);
@@ -104,14 +115,12 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 				}
 			}
 		});
-		this.pending = operation.catch(() => {});
-		return operation;
 	}
 
 	reconcileOne(serviceId: string, withdrawal?: DesiredInputError): Promise<void> {
-		const operation = this.pending.then(async () => {
-			const source = this.config.getServices()[serviceId];
-			if (!source || !Object.hasOwn(this.config.getServices(), serviceId)) return;
+		return this.serialize(async () => {
+			if (!this.config.hasService(serviceId)) return;
+			const source = this.config.getServices()[serviceId]!;
 			try {
 				await this.reconcileService(serviceId, source, false, withdrawal);
 			} catch (error) {
@@ -119,14 +128,19 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 				throw error;
 			}
 		});
-		this.pending = operation.catch(() => {});
-		return operation;
 	}
 
 	redeploy(serviceId: string): Promise<void> {
-		const operation = this.pending.then(async () => {
+		if (!this.config.hasService(serviceId)) return Promise.reject(new RedeployError("not-found"));
+		// The scheduler may already have dispatched this request behind a pause or orphan retirement.
+		let removed = false;
+		const unsubscribe = this.changes?.subscribe((change) => {
+			if (change.desiredInputs && !this.config.hasService(serviceId)) removed = true;
+		});
+		return this.serialize(async () => {
+			unsubscribe?.();
+			if (removed || !this.config.hasService(serviceId)) return;
 			const sources = this.config.getServices();
-			if (!Object.hasOwn(sources, serviceId)) throw new RedeployError("not-found");
 			if ((await this.state.read(serviceId))?.paused) throw new RedeployError("paused");
 			try {
 				this.inputs.invalidate(serviceId);
@@ -135,8 +149,6 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 				throw new RedeployError("unavailable", { cause });
 			}
 		});
-		this.pending = operation.catch(() => {});
-		return operation;
 	}
 
 	pause(serviceId: string): Promise<void> {
@@ -149,9 +161,8 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 
 	private setPaused(serviceId: string, paused: boolean): Promise<void> {
 		const action = paused ? "pause" : "resume";
-		const operation = this.pending.then(async () => {
-			if (!Object.hasOwn(this.config.getServices(), serviceId))
-				throw new ServiceLifecycleError("not-found", action);
+		return this.serialize(async () => {
+			if (!this.config.hasService(serviceId)) throw new ServiceLifecycleError("not-found", action);
 			try {
 				const previous = await this.state.read(serviceId);
 				// Before exposing routes again, finish any interrupted shutdown while pause still applies.
@@ -177,8 +188,6 @@ export class ReconcilerService implements IReconcilerService, ITargetedReconcile
 				throw new ServiceLifecycleError("unavailable", action, { cause });
 			}
 		});
-		this.pending = operation.catch(() => {});
-		return operation;
 	}
 
 	private async enforcePause(serviceId: string, previous: ReconciliationState): Promise<void> {

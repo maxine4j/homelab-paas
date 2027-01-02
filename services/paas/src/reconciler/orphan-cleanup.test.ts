@@ -17,7 +17,10 @@ const fixture = () => {
 		stopServiceContainer: vi.fn(async (_serviceId: string, _id: string, _timeout: number) => {}),
 		removeServiceContainer: vi.fn(async (_serviceId: string, _id: string) => {}),
 	};
-	const scheduler = { settle: vi.fn(async () => {}) };
+	const scheduler = {
+		settle: vi.fn(async () => {}),
+		serialize: vi.fn(async (operation: () => Promise<void>) => operation()),
+	};
 	const cleanup = new OrphanCleanup(config, docker, scheduler, changes, () => "cleanup-test");
 	return { config, changes, docker, scheduler, cleanup };
 };
@@ -36,6 +39,7 @@ test("waits for in-flight deployments before discovering and gracefully removing
 	expect(f.docker.listClusterWorkloads).not.toHaveBeenCalled();
 	release();
 	await work;
+	expect(f.scheduler.serialize).toHaveBeenCalledTimes(2);
 	expect(f.docker.stopServiceContainer.mock.calls).toEqual([
 		["deleted", "old", 30],
 		["deleted", "stopped", 30],
@@ -44,6 +48,17 @@ test("waits for in-flight deployments before discovering and gracefully removing
 		["deleted", "old"],
 		["deleted", "stopped"],
 	]);
+});
+
+test("skips a re-added workload while waiting for exclusive deployment access", async () => {
+	const f = fixture();
+	f.scheduler.serialize.mockImplementationOnce(async (operation) => {
+		f.config.getServices()["deleted"] = { remote: "repo", descriptorPath: "sd.yaml" };
+		await operation();
+	});
+	await f.cleanup.run();
+	expect(f.docker.stopServiceContainer).not.toHaveBeenCalled();
+	expect(f.docker.removeServiceContainer).not.toHaveBeenCalled();
 });
 
 test("cleanup failures do not prevent other retirements and are retried by the next scan", async () => {
