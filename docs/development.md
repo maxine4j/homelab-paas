@@ -45,7 +45,8 @@ Run from the repository root:
 | `pnpm test:containers`           | Run integration/E2E with a private Docker Engine in a disposable Linux container |
 | `pnpm build`                     | Build workspace packages                                                         |
 | `pnpm image`                     | Build the control-plane Docker image tagged `homelab-paas/paas:dev`              |
-| `pnpm dev:deploy`                | Build and launch a managed development cluster                                   |
+| `pnpm dev:deploy`                | Build or replace the control plane in a managed development cluster              |
+| `pnpm dev:down`                  | Remove this checkout's development cluster and its state                         |
 
 Run checks appropriate to the change. For code changes, use `pnpm check`, relevant tests, and `pnpm build` when build output or packaging is affected. For documentation-only changes, check formatting and relative links; application tests are unnecessary.
 
@@ -125,7 +126,7 @@ docker build -f services/paas/tests/fixtures/browser.Dockerfile --build-arg "PLA
 pnpm test:containers
 ```
 
-`PAAS_IMAGE`, `TEST_SERVICE_IMAGE` and `PLAYWRIGHT_IMAGE` can select existing images. Playwright resolves these references to immutable local image IDs before starting workers, including replacement workers after failures. Each test creates a unique cluster ID, bare Git remote, committed descriptors, configuration, restricted state and test CA under ignored `artifacts/`. Control-plane, workload and browser containers use image IDs directly under the [image resolution contract](reconciliation-and-deployments.md#container-updates-and-images). Absolute remote bind paths match inside the control-plane container. Fixtures are independent of `local/.env` and operator credentials. Tests poll observable routing/checkpoints with deadlines, without startup sleeps or blanket retries. Cluster mutations run serially; browser contexts and mocks are fresh per test.
+`PAAS_IMAGE`, `TEST_SERVICE_IMAGE` and `PLAYWRIGHT_IMAGE` can select existing images. Playwright resolves these references to immutable local image IDs before starting workers, including replacement workers after failures. Each test creates a unique cluster ID, bare Git remote, committed descriptors, configuration, restricted state and test CA under ignored `artifacts/`. Control-plane, workload and browser containers use image IDs directly under the [image resolution contract](reconciliation-and-deployments.md#container-updates-and-images). Absolute remote bind paths match inside the control-plane container. Fixtures use no operator credentials. Tests poll observable routing/checkpoints with deadlines, without startup sleeps or blanket retries. Cluster mutations run serially; browser contexts and mocks are fresh per test.
 
 Before starting the control plane, each cluster keeps its workload, control-plane, browser and Envoy images in use with labelled, network-isolated sleep containers. This protects local-only image bytes from the platform's [startup Docker cleanup](reconciliation-and-deployments.md#docker-disk-cleanup); tags can still be removed, so deployments and later tests use the resolved IDs. Cluster teardown removes these containers together with its workloads and leaves the shared test images available for later tests. Private-runner teardown removes the disposable Engine and all remaining images.
 
