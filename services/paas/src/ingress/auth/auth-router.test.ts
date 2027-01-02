@@ -62,6 +62,24 @@ test("forwards only the identity returned by private authorization, without refl
 	}
 });
 
+test("authorizes tailnet workload hosts on default HTTPS independently of the public port", async () => {
+	const config = testConfig({
+		ingress: { baseDomain: "example.test", httpPort: 8080, httpsPort: 9443 },
+		services: { demo: { remote: "local", descriptorPath: "/repo/demo.yaml" } },
+	});
+	const authorize = vi.fn<IAuthService["authorize"]>().mockResolvedValue("allowed");
+	const api = await startTestApi(new Koa().use(createAuthorizationRouter(config, authorize, "tailscale").routes()));
+	try {
+		const request = (host: string) => requestWithHost(`${api.origin}/auth/check/`, { host });
+		expect((await request("app.demo.example.test")).status).toBe(200);
+		expect((await request("app.demo.example.test:8443")).status).toBe(403);
+		expect((await request("app.demo.example.test:9443")).status).toBe(403);
+		expect(authorize).toHaveBeenCalledTimes(1);
+	} finally {
+		await api.close();
+	}
+});
+
 test("request logs identify validated auth targets and fixed decisions without credentials", async () => {
 	const lines: string[] = [];
 	const log = createLogger("http", { write: (line: string) => lines.push(line) });

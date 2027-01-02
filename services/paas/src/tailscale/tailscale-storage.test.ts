@@ -14,6 +14,9 @@ test("keeps cluster enrollment history when node state disappears and preserves 
 	const record: EnrollmentRecord = { version: 1, clusterId: "fixture", phase: "registered", nodeId: "fixture-node" };
 	try {
 		await storage.prepare();
+		expect(JSON.parse((await files.readFile(join(root, "forward/serve.json"))) ?? "{}")).toEqual({
+			TCP: { "80": { TCPForward: "envoy-target:18080" }, "443": { TCPForward: "envoy-target:18443" } },
+		});
 		await storage.writeRecord(record);
 		const state = JSON.stringify({ fixture: Buffer.from("persisted-state").toString("base64") });
 		await files.atomicWriteFile(join(root, "node/tailscaled.state"), state, { mode: 0o600 });

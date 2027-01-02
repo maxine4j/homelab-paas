@@ -27,7 +27,7 @@ export class StaticService implements IStaticService {
 		)
 			return { kind: "missing" };
 		const { baseDomain, httpsPort, httpPort } = this.config.getIngressConfig();
-		const port = this.network === "tailscale" ? 8443 : (httpsPort ?? httpPort);
+		const port = this.network === "tailscale" ? 443 : (httpsPort ?? httpPort);
 		const id = workloadHostId(host, baseDomain, port, this.network === "tailscale" || httpsPort ? 443 : 80);
 		if (!id || !binding) return { kind: "missing" };
 		const entry = boundEndpoint(await this.endpoints.getAll(), id, binding, this.network);

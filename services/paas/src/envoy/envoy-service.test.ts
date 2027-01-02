@@ -75,7 +75,8 @@ test("places management and auth independently and excludes tailnet names from t
 			true,
 		);
 	const web = { address: "10.0.0.2", port: 3000, network: "internet" as const, auth: true };
-	await service.configureRoutes({ "app.demo": web }, false, "172.27.0.2", true);
+	const routes = { "app.demo": web, "private.demo": { ...web, network: "tailscale" as const, primary: true } };
+	await service.configureRoutes(routes, false, "172.27.0.2", true);
 	expect(hosts("http").flatMap((host) => host.domains)).toEqual([
 		"auth.example.test",
 		"auth.example.test:*",
@@ -92,17 +93,34 @@ test("places management and auth independently and excludes tailnet names from t
 		})),
 	);
 	const gateway = "tailscale-172.27.0.2";
-	expect(hosts(gateway).map((host) => host.name)).toEqual(["health", "management"]);
+	expect(hosts(gateway).map((host) => host.name)).toEqual(["health", "management", "private.demo"]);
 	const management = hosts(gateway).find(({ name }) => name === "management")!;
-	expect(management.domains).toEqual(["example.test:8443"]);
+	expect(management.domains).toEqual(["example.test"]);
 	expect(
 		management.routes.filter((route) => route.route).every((route) => route.route!.cluster === "paas-tailscale"),
 	).toBe(true);
+	const tailnetHttp = "tailscale-http-172.27.0.2";
+	expect(configuration?.listeners.find(({ name }) => name === tailnetHttp)).toMatchObject({
+		address: { socket_address: { address: "172.27.0.2", port_value: 18080 } },
+	});
+	expect(hosts(tailnetHttp).find(({ name }) => name === "redirect")).toMatchObject({
+		domains: [
+			"example.test",
+			"example.test:80",
+			"private.demo.example.test",
+			"private.demo.example.test:80",
+			"demo.example.test",
+			"demo.example.test:80",
+		],
+		routes: [{ redirect: { https_redirect: true } }],
+	});
+	expect(hosts("http")[0]?.routes).toMatchObject([{ redirect: { https_redirect: true, port_redirect: 9443 } }]);
 	await service.configureRoutes({ "app.demo": { ...web, auth: false } }, false, "172.27.0.2", true);
 	expect(hosts("https").map((host) => host.name)).toEqual(["management-probe", "app.demo"]);
 	expect(hosts(gateway).map((host) => host.name)).toEqual(["health", "auth", "management"]);
 	await service.configureRoutes({}, false, "172.27.0.2", false);
 	expect(hosts(gateway).map((host) => host.name)).toEqual(["health"]);
+	expect(hosts(tailnetHttp).map((host) => host.name)).toEqual(["health"]);
 	expect(hosts("http")).toEqual([]);
 });
 
@@ -118,11 +136,12 @@ test.each([443])("binds gateway health exclusively to its IPv4 bridge address (T
 		testConfig({ ingress: { baseDomain: "example.test", httpPort: 80, httpsPort } }),
 	);
 	await envoy.configureRoutes({}, false, "172.27.0.2");
-	expect(configuration?.listeners.find(({ name }) => name === "tailscale-172.27.0.2")).toMatchObject({
+	const listener = configuration?.listeners.find(({ name }) => name === "tailscale-172.27.0.2");
+	expect(listener).toMatchObject({
 		address: { socket_address: { address: "172.27.0.2", port_value: 18443 } },
 		freebind: true,
 	});
-	expect(configuredHosts(configuration).find((host) => host.name === "health")?.routes).toMatchObject([
+	expect(configuredHosts({ clusters: [], listeners: [listener!] })[0]?.routes).toMatchObject([
 		{ direct_response: { status: 204 } },
 	]);
 	await envoy.configureRoutes({});

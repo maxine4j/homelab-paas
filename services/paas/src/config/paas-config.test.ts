@@ -323,6 +323,12 @@ test("claims only the accepted Tailscale key revision and reloads enablement", a
 	expect(config.getTailscaleClaim()).toBeUndefined();
 });
 
+test.each(["httpPort", "httpsPort"])("reserves the Tailscale HTTP bridge port for %s", (port) => {
+	const value = { ...authenticatedConfig, ingress: { ...authenticatedConfig.ingress, [port]: 18080 } };
+	expect(() => parseConfig(value)).not.toThrow();
+	expect(() => parseConfig({ ...value, tailscale: {} })).toThrow("Tailscale reserves ingress port 18080");
+});
+
 test("enables without a key and accepts only one first enrollment at the current revision", async () => {
 	let content = JSON.stringify(authenticatedConfig);
 	const config = new WritablePaasConfig(

@@ -196,12 +196,27 @@ PY
 docker run -d --name t285-app --network t285-work -v "$d/envoy/ws.py:/ws.py:ro" python:3.13-alpine python /ws.py
 python3 - "$d/envoy/config.json" <<'PY'
 import json, sys
+from copy import deepcopy
 path = sys.argv[1]
 with open(path) as f:
     config = json.load(f)
 resources = config['static_resources']
 listener = resources['listeners'][-1]
 listener['address']['socket_address']['address'] = '172.29.238.10'
+redirect = deepcopy(listener)
+redirect['name'] = 'tailnet-redirect'
+redirect['address']['socket_address']['port_value'] = 18082
+redirect_hcm = redirect['filter_chains'][0]['filters'][0]['typed_config']
+redirect_hcm['stat_prefix'] = 'tailnet-redirect'
+redirect_hcm['route_config'] = {
+    'name': 'tailnet-redirect',
+    'virtual_hosts': [{
+        'name': 'redirect',
+        'domains': ['app.ingress.test'],
+        'routes': [{'match': {'prefix': '/'}, 'redirect': {'https_redirect': True}}],
+    }],
+}
+resources['listeners'].append(redirect)
 listener['listener_filters'] = [{
     'name': 'envoy.filters.listener.tls_inspector',
     'typed_config': {'@type': 'type.googleapis.com/envoy.extensions.filters.listener.tls_inspector.v3.TlsInspector'},
@@ -222,7 +237,7 @@ chain['transport_socket'] = {
 }
 hcm = chain['filters'][0]['typed_config']
 hcm['upgrade_configs'] = [{'upgrade_type': 'websocket'}]
-hcm['route_config']['virtual_hosts'][0]['domains'] = ['app.ingress.test', 'app.ingress.test:8443']
+hcm['route_config']['virtual_hosts'][0]['domains'] = ['app.ingress.test']
 hcm['route_config']['virtual_hosts'].append({
     'name': 'bridge-ready',
     'domains': ['envoy-target:18443'],
@@ -254,9 +269,10 @@ docker network connect t285-link t285-ts
 retry ts ip -4
 ip=$(ts ip -4)
 ipv6=$(ts ip -6)
-ts serve --bg --tcp=8443 tcp://envoy-target:18443
+ts serve --bg --tcp=80 tcp://envoy-target:18082
+ts serve --bg --tcp=443 tcp://envoy-target:18443
 https() {
-  curl -fsS --max-time 5 --http1.1 --cacert "$d/envoy/cert.pem" --socks5 "$socks" --connect-to "$1:8443:$2:8443" "https://$1:8443/"
+  curl -fsS --max-time 5 --http1.1 --cacert "$d/envoy/cert.pem" --socks5 "$socks" --connect-to "$1:443:$2:443" "https://$1/"
 }
 attempted_port=$(docker port t285-envoy 18443/tcp)
 public() {
@@ -265,16 +281,21 @@ public() {
     test "$(curl -fsS --max-time 3 "http://$address/")" = wildcard
 }
 tls() { test "$(https app.ingress.test "$ip")" = protected; }
+redirects() {
+  test "$(curl -fsS --max-time 5 -o /dev/null -w '%{redirect_url}' --socks5 "$socks" \
+    --connect-to "app.ingress.test:80:$1:80" 'http://app.ingress.test/path?q=1')" = 'https://app.ingress.test/path?q=1'
+}
 retry public
 retry tls
+retry redirects "$ip"
+redirects "[$ipv6]"
 echo "Verified certificate and response over IPv4"
 https app.ingress.test "[$ipv6]" | grep -qx protected
 echo "Verified certificate and response over IPv6"
-deny "wrong Host using valid SNI" curl -fsS --max-time 5 --cacert "$d/envoy/cert.pem" --socks5 "$socks" --connect-to "app.ingress.test:8443:$ip:8443" -H 'Host: wrong.ingress.test:8443' https://app.ingress.test:8443/
+deny "wrong Host using valid SNI" curl -fsS --max-time 5 --cacert "$d/envoy/cert.pem" --socks5 "$socks" --connect-to "app.ingress.test:443:$ip:443" -H 'Host: wrong.ingress.test' https://app.ingress.test/
 deny "wrong SNI with a certificate covering both names" https wrong.ingress.test "$ip"
-deny "non-tailnet host using the attempted host publication" curl -sSf --max-time 3 --cacert "$d/envoy/cert.pem" --connect-to "app.ingress.test:8443:$attempted_port" https://app.ingress.test:8443/
-deny "non-tailnet host using Serve port on Docker host" curl -sSf --max-time 3 -k https://127.0.0.1:8443/
-for port in 18080 18081 18443; do
+deny "non-tailnet host using the attempted host publication" curl -sSf --max-time 3 --cacert "$d/envoy/cert.pem" --connect-to "app.ingress.test:443:$attempted_port" https://app.ingress.test/
+for port in 18080 18081 18082 18443; do
   deny "unconfigured TCP $port on tailnet node" peer "$port"
 done
 docker inspect -f '{{json .NetworkSettings.Ports}}' t285-envoy
@@ -285,11 +306,12 @@ import socket, sys
 with socket.create_connection((sys.argv[1], 18080), timeout=3):
     pass
 for host in (sys.argv[1], "172.29.238.10"):
-    try:
-        with socket.create_connection((host, 18443), timeout=3):
-            raise SystemExit(f"unexpected TCP access to {host}")
-    except OSError:
-        print(f"Denied: {sys.argv[2]} observer to {host}:18443")
+    for port in (18082, 18443):
+        try:
+            with socket.create_connection((host, port), timeout=3):
+                raise SystemExit(f"unexpected TCP access to {host}:{port}")
+        except OSError:
+            print(f"Denied: {sys.argv[2]} observer to {host}:{port}")
 ' "$observer_ip" "$net"
 done
 python3 - "$socks" "$ip" "$d/envoy/cert.pem" <<'PY'
@@ -300,12 +322,12 @@ with socket.create_connection((socks_host, int(socks_port)), timeout=6) as raw:
     io = raw.makefile('rb')
     raw.sendall(bytes.fromhex('050100'))
     assert io.read(2) == bytes.fromhex('0500')
-    raw.sendall(bytes.fromhex('05010001') + socket.inet_aton(sys.argv[2]) + (8443).to_bytes(2, 'big'))
+    raw.sendall(bytes.fromhex('05010001') + socket.inet_aton(sys.argv[2]) + (443).to_bytes(2, 'big'))
     assert io.read(4) == bytes.fromhex('05000001')
     io.read(6)
     io.close()
     with ssl.create_default_context(cafile=sys.argv[3]).wrap_socket(raw, server_hostname='app.ingress.test') as client:
-        client.sendall(b'GET /ws HTTP/1.1\r\nHost: app.ingress.test:8443\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n')
+        client.sendall(b'GET /ws HTTP/1.1\r\nHost: app.ingress.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n')
         with client.makefile('rb') as ws:
             assert ws.readline().split()[1] == b'101'
             while ws.readline() not in (b'\r\n', b''):

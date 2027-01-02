@@ -106,6 +106,37 @@ test("preserves the confirmed DNS generation across unchanged gateway readiness 
 	expect(snapshot.isCurrent()).toBe(false);
 });
 
+test("keeps a verified management probe admitted during a workload route refresh", async () => {
+	const { endpoints, envoy } = fixture();
+	const admission = new PlatformAdmission();
+	const management = { network: "internet", origin: "https://example.test", authority: "example.test" } as const;
+	const probe = {
+		network: "tailscale",
+		origin: "https://paas-tailnet-probe.example.test",
+		authority: "paas-tailnet-probe.example.test",
+	} as const;
+	const service = new NetworkingService(endpoints, envoy, undefined, {
+		admission,
+		select: () => ({ management: { ...management }, probe: { ...probe } }),
+	});
+	envoy.waitForDrain = async () => {};
+	await service.setGatewayAddress("172.27.0.2", async () => true);
+	const admitted = admission.current().probe;
+	expect(admitted).toEqual(probe);
+	const observations: (PlatformAuthority | undefined)[] = [];
+	envoy.configureRoutes = async () => {
+		observations.push(admission.current().probe);
+	};
+	await service.verifyRoutes();
+	expect(observations[0]).toBe(admitted);
+	expect(admission.current().probe).toBe(admitted);
+	envoy.configureRoutes = async () => {
+		throw new Error("xDS failed");
+	};
+	await expect(service.verifyRoutes()).rejects.toThrow(NetworkingError);
+	expect(admission.current().probe).toBeUndefined();
+});
+
 test("losing the alternate probe revokes it without draining Internet management", async () => {
 	const { endpoints, envoy } = fixture();
 	const admission = new PlatformAdmission();

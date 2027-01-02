@@ -10,7 +10,7 @@ export const selectPlatformIngress = (config: IPaasConfig, routes: Record<string
 	const { baseDomain, management, httpsPort, httpPort } = config.getIngressConfig();
 	const authenticated = Boolean(httpsPort && config.getTlsConfig() && config.getAuthConfig());
 	const select = (host: string, network: PlatformAuthority["network"]): PlatformAuthority => {
-		const port = network === "tailscale" ? 8443 : (httpsPort ?? httpPort);
+		const port = network === "tailscale" ? 443 : (httpsPort ?? httpPort);
 		const authority = ingressAuthority(host, port, httpsPort ? 443 : 80);
 		return { network, authority, origin: `${httpsPort ? "https" : "http"}://${authority}` };
 	};
@@ -52,7 +52,7 @@ export const validIngressReturn = (
 				Object.hasOwn(services, id.split(".").at(-1)!)
 				&& resourceHostnames(id, endpoint, baseDomain).some(
 					(host) =>
-						url.host === ingressAuthority(host, endpoint.network === "tailscale" ? 8443 : httpsPort, 443),
+						url.host === ingressAuthority(host, endpoint.network === "tailscale" ? 443 : httpsPort, 443),
 				),
 		)
 			? url.href

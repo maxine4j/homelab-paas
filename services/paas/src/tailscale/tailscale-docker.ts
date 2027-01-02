@@ -24,7 +24,10 @@ const statusSchema = z.object({
 		.nullable(),
 });
 const serveSchema = z.strictObject({
-	TCP: z.strictObject({ "8443": z.strictObject({ TCPForward: z.literal(forwardingConfig.TCP["8443"].TCPForward) }) }),
+	TCP: z.strictObject({
+		"80": z.strictObject({ TCPForward: z.literal(forwardingConfig.TCP["80"].TCPForward) }),
+		"443": z.strictObject({ TCPForward: z.literal(forwardingConfig.TCP["443"].TCPForward) }),
+	}),
 });
 const submitScript = [
 	"exec >/dev/null 2>&1",
@@ -149,14 +152,21 @@ export class TailscaleDocker implements ITailscaleDocker {
 			if (!(await matches())) return false;
 		}
 		await this.owned(id, this.labels);
-		const probe = await this.docker.exec(id, [
-			"timeout",
-			"6",
-			"sh",
-			"-c",
-			"wget --no-check-certificate -S -O /dev/null https://envoy-target:18443/_paas/tailscale-ready 2>&1",
-		]);
-		return probe.exitCode === 0 && /^\s*HTTP\/1\.[01] 204(?:\s|$)/m.test(probe.output);
+		const probes = await Promise.all(
+			[
+				`http://${forwardingConfig.TCP["80"].TCPForward}`,
+				`https://${forwardingConfig.TCP["443"].TCPForward}`,
+			].map((origin) =>
+				this.docker.exec(id, [
+					"timeout",
+					"6",
+					"sh",
+					"-c",
+					`wget --no-check-certificate -S -O /dev/null ${origin}/_paas/tailscale-ready 2>&1`,
+				]),
+			),
+		);
+		return probes.every(({ exitCode, output }) => exitCode === 0 && /^\s*HTTP\/1\.[01] 204(?:\s|$)/m.test(output));
 	}
 
 	private async run(id: string, command: string[]): Promise<string> {

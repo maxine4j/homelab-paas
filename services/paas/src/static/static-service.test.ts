@@ -3,7 +3,10 @@ import { expect, test, vi } from "vitest";
 import { testConfig } from "../util/test/config.ts";
 import { StaticService } from "./static-service.ts";
 
-test("serves only published static hostnames and the selected primary alias", async () => {
+test.each([
+	["internet", 80],
+	["tailscale", 443],
+] as const)("serves only published %s static hostnames and the selected primary alias", async (network, port) => {
 	const read = vi.fn(async () => new Uint8Array([1, 2]));
 	const service = new StaticService(
 		testConfig({ ingress: { baseDomain: "example.com", httpPort: 80 } }),
@@ -12,7 +15,7 @@ test("serves only published static hostnames and the selected primary alias", as
 				"site.demo": {
 					address: "127.0.0.1",
 					port: 8081,
-					network: "internet" as const,
+					network,
 					auth: false,
 					primary: true,
 					static: true,
@@ -21,10 +24,12 @@ test("serves only published static hostnames and the selected primary alias", as
 			}),
 		},
 		{ read },
+		network,
 	);
-	const binding = "site.demo;v2-internet-anonymous-static";
-	for (const host of ["site.demo.example.com", "demo.example.com", "site.demo.example.com:80"])
+	const binding = `site.demo;v2-${network}-anonymous-static`;
+	for (const host of ["site.demo.example.com", "demo.example.com", `site.demo.example.com:${port}`])
 		expect(await service.resolve(host, "/", binding)).toMatchObject({ kind: "file", path: "index.html" });
+	expect(await service.resolve("demo.example.com:8443", "/", binding)).toEqual({ kind: "missing" });
 	for (const stale of ["", "site.demo;v2-internet-session-static", "web.demo;v2-internet-anonymous-web"])
 		expect(await service.resolve("demo.example.com", "/", stale)).toEqual({ kind: "missing" });
 	expect(read).toHaveBeenLastCalledWith("demo", "site", "index.html");

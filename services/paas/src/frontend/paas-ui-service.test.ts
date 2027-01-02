@@ -592,12 +592,12 @@ test("projects confirmed resource and alias ownership independently from configu
 	const site = snapshot.resources.find((resource) => resource.resourceId === "site")!;
 	expect(app.primaryUrl).toBe("https://demo.example.com");
 	expect(site.ingressHosts).toMatchObject([
-		{ kind: "resource", active: { network: "tailscale", auth: true, url: "https://site.demo.example.com:8443" } },
+		{ kind: "resource", active: { network: "tailscale", auth: true, url: "https://site.demo.example.com" } },
 		{ kind: "primary", desired: { network: "tailscale", auth: true } },
 	]);
 	routes = { "app.demo": internet, "site.demo": { ...tailnet, primary: true } };
 	expect(f.service.observeIngress("demo", app).primaryUrl).toBeUndefined();
-	expect(f.service.observeIngress("demo", site).primaryUrl).toBe("https://demo.example.com:8443");
+	expect(f.service.observeIngress("demo", site).primaryUrl).toBe("https://demo.example.com");
 	routes = { "app.demo": internet };
 	expect(f.service.observeIngress("demo", site).ingressHosts?.every(({ active }) => !active)).toBe(true);
 	routes = undefined;

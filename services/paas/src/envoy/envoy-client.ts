@@ -205,7 +205,15 @@ const listenerFiltersSchema = z.object({
 						typed_config: z
 							.looseObject({
 								route_config: z
-									.looseObject({ name: z.enum(["redirect", "https", "tailscale", "services"]) })
+									.looseObject({
+										name: z.enum([
+											"redirect",
+											"https",
+											"tailscale",
+											"tailscale-redirect",
+											"services",
+										]),
+									})
 									.optional(),
 							})
 							.optional(),

@@ -46,7 +46,7 @@ const createRouter = (
 	};
 	const routeIdentity = (host: string, network: IngressNetwork = "internet"): string | undefined => {
 		const { baseDomain, httpsPort, httpPort } = config.getIngressConfig();
-		const port = network === "tailscale" ? 8443 : (httpsPort ?? httpPort);
+		const port = network === "tailscale" ? 443 : (httpsPort ?? httpPort);
 		const identity = workloadHostId(host, baseDomain, port, network === "tailscale" || httpsPort ? 443 : 80);
 		return identity && Object.hasOwn(config.getServices(), identity.split(".").at(-1)!) ? identity : undefined;
 	};

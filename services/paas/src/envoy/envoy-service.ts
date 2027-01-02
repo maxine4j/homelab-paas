@@ -446,44 +446,70 @@ export class EnvoyService implements IEnvoyService {
 			name: "envoy.filters.http.router",
 			typed_config: { "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router" },
 		};
-		const manager = (name: "redirect" | "https" | "tailscale", virtualHosts: unknown[], filters: unknown[]) => ({
-			name: "envoy.filters.network.http_connection_manager",
-			typed_config: {
-				"@type":
-					"type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
-				stat_prefix: name,
-				access_log: this.accessLogs(),
-				upgrade_configs: [{ upgrade_type: "websocket", enabled: false }],
-				route_config: { name, virtual_hosts: virtualHosts },
-				http_filters: [this.ingressHeaders(name !== "redirect"), ...filters],
-				...(name !== "redirect"
-					? {
-							// Cover local replies sent before the response filter can run.
-							local_reply_config: {
-								mappers: [
-									{
-										filter: {
-											status_code_filter: {
-												comparison: { op: "GE", value: { default_value: 100 } },
+		const manager = (
+			name: "redirect" | "https" | "tailscale" | "tailscale-redirect",
+			virtualHosts: unknown[],
+			filters: unknown[],
+		) => {
+			const secure = name === "https" || name === "tailscale";
+			return {
+				name: "envoy.filters.network.http_connection_manager",
+				typed_config: {
+					"@type":
+						"type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+					stat_prefix: name,
+					access_log: this.accessLogs(),
+					upgrade_configs: [{ upgrade_type: "websocket", enabled: false }],
+					route_config: { name, virtual_hosts: virtualHosts },
+					http_filters: [this.ingressHeaders(secure), ...filters],
+					...(secure
+						? {
+								// Cover local replies sent before the response filter can run.
+								local_reply_config: {
+									mappers: [
+										{
+											filter: {
+												status_code_filter: {
+													comparison: { op: "GE", value: { default_value: 100 } },
+												},
 											},
+											headers_to_add: [hstsHeader],
 										},
-										headers_to_add: [hstsHeader],
-									},
-								],
-							},
-						}
-					: {}),
-			},
+									],
+								},
+							}
+						: {}),
+				},
+			};
+		};
+		const redirectHosts = (network: Endpoint["network"], workloads: [string, Endpoint][], port?: number) => {
+			const httpPort = network === "internet" ? "*" : "80";
+			const domains = [
+				...(network === "internet" || gatewayReady ? platformHosts(network) : [])
+					.filter(({ name }) => name !== "management-probe")
+					.map(({ domains }) => domains[0]!.split(":")[0]!),
+				...workloads.flatMap(([id, endpoint]) => resourceHostnames(id, endpoint, ingress.baseDomain)),
+			].flatMap((hostname) => [hostname, `${hostname}:${httpPort}`]);
+			return domains.length
+				? [
+						{
+							name: "redirect",
+							domains,
+							routes: [
+								{
+									match: { prefix: "/" },
+									redirect: { https_redirect: true, ...(port ? { port_redirect: port } : {}) },
+								},
+							],
+						},
+					]
+				: [];
+		};
+		const gatewayHealth = (port: number) => ({
+			name: "health",
+			domains: [`envoy-target:${port}`],
+			routes: [{ match: { path: "/_paas/tailscale-ready" }, direct_response: { status: 204 } }],
 		});
-		const redirectDomains = [
-			...platformHosts("internet")
-				.filter(({ name }) => name !== "management-probe")
-				.flatMap(({ domains }) => {
-					const host = domains[0]!.split(":")[0]!;
-					return [host, `${host}:*`];
-				}),
-			...entries.flatMap(([id, endpoint]) => this.resourceHosts(id, endpoint).flatMap(({ domains }) => domains)),
-		];
 		return [
 			{
 				"@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
@@ -492,27 +518,7 @@ export class EnvoyService implements IEnvoyService {
 				filter_chains: [
 					{
 						filters: [
-							manager(
-								"redirect",
-								redirectDomains.length
-									? [
-											{
-												name: "redirect",
-												domains: redirectDomains,
-												routes: [
-													{
-														match: { prefix: "/" },
-														redirect: {
-															https_redirect: true,
-															port_redirect: ingress.httpsPort,
-														},
-													},
-												],
-											},
-										]
-									: [],
-								[router],
-							),
+							manager("redirect", redirectHosts("internet", entries, ingress.httpsPort!), [router]),
 						],
 					},
 				],
@@ -541,6 +547,23 @@ export class EnvoyService implements IEnvoyService {
 				? [
 						{
 							"@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
+							name: `tailscale-http-${gatewayAddress}`,
+							address: socket(gatewayAddress, 18080),
+							freebind: true,
+							filter_chains: [
+								{
+									filters: [
+										manager(
+											"tailscale-redirect",
+											[gatewayHealth(18080), ...redirectHosts("tailscale", tailscale)],
+											[router],
+										),
+									],
+								},
+							],
+						},
+						{
+							"@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
 							name: `tailscale-${gatewayAddress}`,
 							address: socket(gatewayAddress, 18443),
 							freebind: true,
@@ -551,17 +574,7 @@ export class EnvoyService implements IEnvoyService {
 										manager(
 											"tailscale",
 											[
-												{
-													name: "health",
-													typed_per_filter_config: authDisabled,
-													domains: ["envoy-target:18443"],
-													routes: [
-														{
-															match: { path: "/_paas/tailscale-ready" },
-															direct_response: { status: 204 },
-														},
-													],
-												},
+												{ ...gatewayHealth(18443), typed_per_filter_config: authDisabled },
 												...(gatewayReady ? platformHosts("tailscale") : []),
 												...tailscale.flatMap(([id, endpoint]) =>
 													this.resourceHosts(id, endpoint),

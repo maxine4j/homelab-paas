@@ -3,11 +3,11 @@ import { expect, test, vi } from "vitest";
 import type { PlatformIngress } from "../ingress/types.ts";
 import { ManagementCutover } from "./management-cutover.ts";
 
-const source = { network: "internet", authority: "example.test:444", origin: "https://example.test:444" } as const;
+const source = { network: "internet", authority: "example.test", origin: "https://example.test" } as const;
 const target = {
 	network: "tailscale",
-	authority: "paas-tailnet-probe.example.test:8443",
-	origin: "https://paas-tailnet-probe.example.test:8443",
+	authority: "paas-tailnet-probe.example.test",
+	origin: "https://paas-tailnet-probe.example.test",
 } as const;
 const session = { userId: "alice", sessionId: "session-a", canEnrollPasskeys: false };
 const other = { ...session, sessionId: "session-b" };
@@ -46,13 +46,13 @@ const fixture = () => {
 	};
 };
 
-test("a healthy gateway needs a probe from the same authenticated session and listener", async () => {
+test("a cutover that keeps the canonical origin requires proof from the alternate listener", async () => {
 	const { cutover, prepare, save } = fixture();
 	const prepared = prepare();
 	const id = prepared.attemptId;
 	expect(prepared).toMatchObject({
 		expiresAt: 120_000,
-		targetOrigin: "https://example.test:8443",
+		targetOrigin: source.origin,
 		probeUrl: `${target.origin}/_paas/management-cutover/probe`,
 	});
 	const handoff = async () => {};
@@ -73,8 +73,8 @@ test("uses the configured public HTTPS port when switching back to Internet mana
 	const f = fixture();
 	f.ingress.management = {
 		network: "tailscale",
-		authority: "example.test:8443",
-		origin: "https://example.test:8443",
+		authority: "example.test",
+		origin: "https://example.test",
 	};
 	const internet = {
 		network: "internet",

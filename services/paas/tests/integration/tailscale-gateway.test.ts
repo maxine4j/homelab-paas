@@ -263,13 +263,19 @@ test
 						},
 					});
 				expect((await postEnrollment("enable", { revision: (await status()).revision })).status).toBe(202);
-				const waiting = await waitFor("keyless gateway waiting for enrollment", async () => {
-					const candidate = await status();
-					return candidate.state === "waiting-for-key" && candidate;
-				});
-				expect((await postEnrollment("enroll", { revision: waiting.revision, authKey: initial })).status).toBe(
-					202,
-				);
+				const waitForKey = () =>
+					waitFor("keyless gateway waiting for enrollment", async () => {
+						const candidate = await status();
+						return candidate.state === "waiting-for-key" && candidate;
+					});
+				let enrollmentStatus: number;
+				const deadline = Date.now() + 30_000;
+				do {
+					const { revision } = await waitForKey();
+					enrollmentStatus = (await postEnrollment("enroll", { revision, authKey: initial })).status;
+					if (enrollmentStatus === 409) await sleep(200);
+				} while (enrollmentStatus === 409 && Date.now() < deadline);
+				expect(enrollmentStatus).toBe(202);
 				env.config.tailscale = {};
 			} else await config();
 			expect((await env.request(env.url("", management))).status).toBe(302);
@@ -309,6 +315,7 @@ test
 				headers: Record<string, string> = {},
 				method = "GET",
 				responseHeader = "",
+				port = 443,
 			) =>
 				(
 					await exec(
@@ -316,24 +323,25 @@ test
 						[
 							"-c",
 							`
-import http.client, json, socket, ssl, sys
+import contextlib, http.client, json, socket, ssl, sys
+authority, path, ca, headers, method, response_header, port = sys.argv[3:]
+port = int(port)
 with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as sock:
     stream = sock.makefile("rb")
     sock.sendall(bytes.fromhex("050100"))
     assert stream.read(2) == bytes.fromhex("0500")
-    sock.sendall(bytes.fromhex("05010001") + socket.inet_aton(sys.argv[2]) + (8443).to_bytes(2, "big"))
+    sock.sendall(bytes.fromhex("05010001") + socket.inet_aton(sys.argv[2]) + port.to_bytes(2, "big"))
     header = stream.read(4)
     assert header[:2] == bytes.fromhex("0500")
     size = {1: 4, 4: 16}.get(header[3])
     stream.read((size if size is not None else stream.read(1)[0]) + 2)
     stream.close()
-    authority, path, ca, headers, method, response_header = sys.argv[3:]
     context = ssl.create_default_context(cafile=ca) if ca else ssl._create_unverified_context()
-    with context.wrap_socket(sock, server_hostname=authority.split(":")[0]) as secure:
+    with (context.wrap_socket(sock, server_hostname=authority.split(":")[0]) if port == 443 else contextlib.nullcontext(sock)) as connection:
         headers = {"connection": "close", **json.loads(headers)}
         extra = "".join(f"{key}: {value}\\r\\n" for key, value in headers.items())
-        secure.sendall(f"{method} {path} HTTP/1.1\\r\\nHost: {authority}\\r\\n{extra}\\r\\n".encode())
-        response = http.client.HTTPResponse(secure)
+        connection.sendall(f"{method} {path} HTTP/1.1\\r\\nHost: {authority}\\r\\n{extra}\\r\\n".encode())
+        response = http.client.HTTPResponse(connection)
         response.begin()
         body = (response.getheader(response_header) or "") if response_header else (
             "" if response.status == 101 else response.read().decode()
@@ -349,12 +357,16 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 							JSON.stringify(headers),
 							method,
 							responseHeader,
+							String(port),
 						],
 						{ timeout: 5000 },
 					)
 				).stdout.trim();
 			const peerProbe = () => peerRequest("envoy-target:18443", "/_paas/tailscale-ready");
-			await observe("peer reaches health responder", async () => (await peerProbe()) === "204");
+			await observe("peer reaches HTTPS health responder", async () => (await peerProbe()) === "204");
+			expect(await peerRequest("envoy-target:18080", "/_paas/tailscale-ready", "", {}, "GET", "", 80)).toBe(
+				"204",
+			);
 			const originalWorkloads = await env.workloadIds("second");
 			const descriptor = parseYaml(await env.descriptor("second", "v1"), "mixed gateway fixture") as {
 				resources: Record<string, unknown>;
@@ -370,7 +382,7 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 				"second-site/index.html": "tailnet fixture",
 			});
 			const tailRequest = (target: string) =>
-				peerRequest(`${target}.${env.config.ingress.baseDomain}:8443`, "/", env.caPath);
+				peerRequest(`${target}.${env.config.ingress.baseDomain}`, "/", env.caPath);
 			await waitFor(
 				"tailnet static primary and internet web sibling ready",
 				async () =>
@@ -380,6 +392,14 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 			);
 			expect(await tailRequest("site.second")).toBe("tailnet fixture200");
 			expect(await tailRequest("app.second")).toMatch(/404$/);
+			const http = (target: string, path: string) =>
+				peerRequest(`${target}.${env.config.ingress.baseDomain}`, path, "", {}, "GET", "location", 80);
+			for (const target of ["second", "site.second"]) {
+				const response = await http(target, "/docs/?q=1");
+				expect(response.slice(-3)).toBe("301");
+				expect(response.slice(0, -3)).toBe(`https://${target}.${env.config.ingress.baseDomain}/docs/?q=1`);
+			}
+			expect(await http("app.second", "/")).toBe("404");
 			for (const host of ["second", "site.second"])
 				expect((await env.request(env.url(host), cookie())).status).toBe(404);
 			expect((await env.request(env.url("app.second", "/version"), cookie())).status).toBe(200);
@@ -387,7 +407,7 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 			if (scenario === "protects management across listener and gateway changes") {
 				const base = env.config.ingress.baseDomain;
 				const publicAuthority = new URL(env.url("")).host;
-				const tailAuthority = `${base}:8443`;
+				const tailAuthority = base;
 				await env.compose([
 					"exec",
 					"-T",
@@ -434,7 +454,7 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 					try {
 						const browser = await chromium.connect(
 							await env.startBrowser(
-								`MAP paas-tailnet-probe.${base}:8443 ${probeRelay.address}, MAP ${base}:8443 ${canonicalRelay.address}`,
+								`MAP paas-tailnet-probe.${base}:443 ${probeRelay.address}, MAP ${base}:443 ${canonicalRelay.address}`,
 							),
 						);
 						try {
@@ -540,7 +560,7 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 				}
 				const chooser = `/auth/login?redirect_uri=${encodeURIComponent(`https://${tailAuthority}/?return=1`)}`;
 				expect((await env.request(env.url("auth", chooser))).status).toBe(200);
-				expect(await peerRequest(`auth.${base}:8443`, chooser, env.caPath)).toMatch(/404$/);
+				expect(await peerRequest(`auth.${base}`, chooser, env.caPath)).toMatch(/404$/);
 				const login = await env.request(env.url("auth", chooser.replace("/auth/login", "/oauth/github/login")));
 				expect(login.status).toBe(302);
 				const authorize = new URL(login.headers.get("location")!);
@@ -569,12 +589,12 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 				});
 				await waitFor(
 					"auth moves to the tailnet with only unauthenticated public workloads",
-					async () => (await peerRequest(`auth.${base}:8443`, chooser, env.caPath)).endsWith("200"),
+					async () => (await peerRequest(`auth.${base}`, chooser, env.caPath)).endsWith("200"),
 					120_000,
 				);
 				expect((await env.request(env.url("auth", chooser))).status).toBe(404);
 				const tailLogin = await peerRequest(
-					`auth.${base}:8443`,
+					`auth.${base}`,
 					chooser.replace("/auth/login", "/oauth/github/login"),
 					env.caPath,
 					{},
@@ -583,11 +603,9 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 				);
 				expect(tailLogin).toMatch(/302$/);
 				expect(new URL(tailLogin.slice(0, -3)).searchParams.get("redirect_uri")).toBe(
-					`https://auth.${base}:8443/auth/callback`,
+					`https://auth.${base}/auth/callback`,
 				);
-				expect(await peerRequest(`auth.${base}:8443`, management, env.caPath, { cookie: cookie() })).toMatch(
-					/404$/,
-				);
+				expect(await peerRequest(`auth.${base}`, management, env.caPath, { cookie: cookie() })).toMatch(/404$/);
 				await docker(["stop", name]);
 				expect((await env.request(env.url("", management), cookie())).status).toBe(404);
 				await waitFor(
@@ -643,15 +661,17 @@ with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=4) as soc
 			).trim();
 			expect(isIPv4(address)).toBe(true);
 			const denyProbe = `
-const socket = require("node:net").connect(18443, process.argv[1]);
+const socket = require("node:net").connect(Number(process.argv[2]), process.argv[1]);
 socket.once("connect", () => process.exit(1));
 socket.once("error", () => process.exit(0));
 socket.setTimeout(2000, () => process.exit(0));
 `;
-			await exec(process.execPath, ["-e", denyProbe, address]);
-			await env.compose(["exec", "-T", "paas", "node", "-e", denyProbe, address]);
 			const workload = (await env.workloadIds("public")).at(0)!;
-			await docker(["exec", workload, "node", "-e", denyProbe, address]);
+			for (const port of ["18080", "18443"]) {
+				await exec(process.execPath, ["-e", denyProbe, address, port]);
+				await env.compose(["exec", "-T", "paas", "node", "-e", denyProbe, address, port]);
+				await docker(["exec", workload, "node", "-e", denyProbe, address, port]);
+			}
 			const inspect = async () => docker(["inspect", name]);
 			expect((await inspect()).includes(initial)).toBe(false);
 			expect((await readFile(`${env.directory}/etc/config.yaml`))?.includes(initial)).toBe(false);

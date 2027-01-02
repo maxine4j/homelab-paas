@@ -574,8 +574,12 @@ export function parseConfig(value: unknown): PlatformConfig {
 		)
 			throw new Error("Invalid platform configuration: check ingress ports and reserved platform hostnames");
 	}
-	if (data.tailscale && (data.ingress.httpPort === 18443 || data.ingress.httpsPort === 18443))
-		throw new Error("Invalid platform configuration: Tailscale reserves ingress port 18443");
+	if (data.tailscale) {
+		const reserved = [18080, 18443].find(
+			(port) => port === data.ingress.httpPort || port === data.ingress.httpsPort,
+		);
+		if (reserved) throw new Error(`Invalid platform configuration: Tailscale reserves ingress port ${reserved}`);
+	}
 	const services: Record<string, GitFileSource> = {};
 	for (const [serviceId, entry] of Object.entries(result.data.services)) {
 		const ssh =

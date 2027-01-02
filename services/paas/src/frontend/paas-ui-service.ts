@@ -99,7 +99,7 @@ export class PaasUiService implements IPaasUiService, IPaasUiLogService {
 							auth: endpoint.auth,
 							url:
 								endpoint.network === "tailscale"
-									? `https://${host.hostname}:8443`
+									? `https://${host.hostname}`
 									: this.ingressUrl(host.kind === "primary" ? serviceId : identity),
 						}
 					: undefined;

@@ -103,6 +103,37 @@ const setup = () => {
 	};
 };
 
+test("replaces outdated Serve mappings and requires both bridge responders", async () => {
+	const { adapter, client } = setup();
+	const { id } = await adapter.ensure();
+	const ok = { exitCode: 0, output: "HTTP/1.1 204 No Content" };
+	const current = {
+		exitCode: 0,
+		output: JSON.stringify({
+			TCP: { "80": { TCPForward: "envoy-target:18080" }, "443": { TCPForward: "envoy-target:18443" } },
+		}),
+	};
+	client.exec
+		.mockResolvedValueOnce({ exitCode: 0, output: '{"TCP":{"8443":{"TCPForward":"envoy-target:18443"}}}' })
+		.mockResolvedValueOnce({ exitCode: 0, output: "" })
+		.mockResolvedValueOnce(current)
+		.mockResolvedValueOnce(ok)
+		.mockResolvedValueOnce(ok);
+	await expect(adapter.forwardingReady(id)).resolves.toBe(true);
+	expect(client.exec.mock.calls.map(([, args]) => args.join(" "))).toEqual([
+		expect.stringContaining("tailscale serve status --json"),
+		expect.stringContaining("tailscale serve set-raw"),
+		expect.stringContaining("tailscale serve status --json"),
+		expect.stringContaining("http://envoy-target:18080/_paas/tailscale-ready"),
+		expect.stringContaining("https://envoy-target:18443/_paas/tailscale-ready"),
+	]);
+	client.exec
+		.mockResolvedValueOnce(current)
+		.mockResolvedValueOnce({ exitCode: 1, output: "" })
+		.mockResolvedValueOnce(ok);
+	await expect(adapter.forwardingReady(id)).resolves.toBe(false);
+});
+
 test("removes stopped duplicates, converges without mutations, and pulls before replacing with the same state path", async () => {
 	const { adapter, client, add, container, mutations, setImageMissing } = setup();
 	add("duplicate", "renamed", container("duplicate", "tailscale", false));

@@ -6,8 +6,12 @@ import type * as file from "../util/file.ts";
 import type { EnrollmentRecord } from "./types.ts";
 
 export const gatewayDirectory = "/var/homelab-paas/_paas/tailscale";
-export const forwardingTarget = "envoy-target:18443";
-export const forwardingConfig = { TCP: { "8443": { TCPForward: forwardingTarget } } };
+export const forwardingConfig = {
+	TCP: {
+		"80": { TCPForward: "envoy-target:18080" },
+		"443": { TCPForward: "envoy-target:18443" },
+	},
+};
 const recordSchema = z.strictObject({
 	version: z.literal(1),
 	clusterId: z.string(),

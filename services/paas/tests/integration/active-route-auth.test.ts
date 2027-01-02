@@ -176,6 +176,15 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 	await once(tailStatic, "listening");
 	const client = new Agent({ keepAlive: true });
 	const gateway = "127.0.0.2";
+	const checkRedirect = (address: string, port: number, host: string) =>
+		new Promise<{ status: number | undefined; location: string | undefined }>((resolve, reject) => {
+			const req = httpRequest({ host: address, port, path: "/path?q=1", headers: { host } }, (response) => {
+				response.resume();
+				resolve({ status: response.statusCode, location: response.headers.location });
+			});
+			req.setTimeout(3000, () => req.destroy(new Error("Ingress redirect timed out")));
+			req.once("error", reject).end();
+		});
 	const open = (host: string, path: string, tailnet = false, headers: Record<string, string> = {}, reuse = true) =>
 		new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
 			const req = request(
@@ -186,7 +195,7 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 					ca: tls.ca,
 					agent: reuse ? client : false,
 					path,
-					headers: { host: `${host}:${tailnet ? 8443 : httpsPort}`, ...headers },
+					headers: { host: tailnet ? host : `${host}:${httpsPort}`, ...headers },
 				},
 				(response) => {
 					req.setTimeout(0);
@@ -405,15 +414,16 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 			internet.resume();
 			tailnet.resume();
 			expect((await check(true, "", host)).status).toBe(404);
-			expect(
-				(
-					await fetch(`http://127.0.0.1:${httpPort}/`, {
-						headers: { host },
-						redirect: "manual",
-					})
-				).status,
-			).toBe(404);
+			expect(await checkRedirect("127.0.0.1", httpPort, host)).toEqual({ status: 404, location: undefined });
+			expect(await checkRedirect(gateway, 18080, `${host}:80`)).toEqual({
+				status: 301,
+				location: `https://${host}/path?q=1`,
+			});
 		}
+		expect(await checkRedirect("127.0.0.1", httpPort, "private.demo.example.test")).toEqual({
+			status: 301,
+			location: `https://private.demo.example.test:${httpsPort}/path?q=1`,
+		});
 		expect((await check(false, "", "private.demo.example.test")).status).toBe(302);
 		const verified = await open("private.demo.example.test", "/", false, {
 			cookie: `__Secure-paas_session=${token}; app=keep`,
@@ -428,7 +438,7 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 		const tailLogin = await open("demo.example.test", "/", true);
 		expect(tailLogin.statusCode).toBe(302);
 		expect(new URL(tailLogin.headers.location!).searchParams.get("redirect_uri")).toBe(
-			"https://demo.example.test:8443/",
+			"https://demo.example.test/",
 		);
 		tailLogin.resume();
 		const tailVerified = await open("demo.example.test", "/", true, { cookie: `__Secure-paas_session=${token}` });
@@ -451,7 +461,7 @@ test.skipIf(!envoyBinary)("active routes isolate HTTP and WebSocket cutover acro
 					socketPath: tailStaticPath,
 					path: "/",
 					headers: {
-						host: "site.demo.example.test:8443",
+						host: "site.demo.example.test",
 						"x-paas-route-binding": "site.demo;v2-internet-anonymous-static",
 					},
 				},

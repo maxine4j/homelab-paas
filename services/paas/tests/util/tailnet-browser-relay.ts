@@ -26,7 +26,7 @@ export const startTailnetBrowserRelay = async (host: string, socksPort: number, 
 			const [greeting] = (await once(peer, "data")) as [Buffer];
 			if (!greeting.equals(Buffer.from([5, 0]))) throw new Error("Tailnet peer rejected SOCKS authentication");
 			const address = nodeAddress.split(".").map(Number);
-			peer.write(Buffer.from([5, 1, 0, 1, ...address, 0x20, 0xfb]));
+			peer.write(Buffer.from([5, 1, 0, 1, ...address, 0x01, 0xbb]));
 			// SOCKS replies contain the bound address. Consume only the reply, leaving TLS untouched.
 			let reply = Buffer.alloc(0);
 			for await (const chunk of peer.iterator({ destroyOnReturn: false })) {

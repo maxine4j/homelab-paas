@@ -369,11 +369,13 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 			a?.network === b?.network && a?.origin === b?.origin;
 		const management = available(desired.management);
 		const auth = available(desired.auth);
+		const probe = available(desired.probe);
+		const changed = this.platformNeedsDrain || !same(management, current.management) || !same(auth, current.auth);
 		const retained = {
 			management: same(management, current.management) ? current.management : undefined,
 			auth: same(auth, current.auth) ? current.auth : undefined,
+			probe: !changed && same(probe, current.probe) ? current.probe : undefined,
 		};
-		const changed = this.platformNeedsDrain || !same(management, current.management) || !same(auth, current.auth);
 		admission.update(retained);
 		try {
 			if (changed && this.envoy.waitForDrain) {
@@ -383,7 +385,7 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 			const next = {
 				management: retained.management ?? management,
 				auth: retained.auth ?? auth,
-				probe: available(desired.probe),
+				probe: retained.probe ?? probe,
 			};
 			await this.envoy.configureRoutes(routes, verify || changed, this.gatewayAddress, this.gatewayReady, next);
 			const admitsTailnet = next.management?.network === "tailscale" || next.auth?.network === "tailscale";
