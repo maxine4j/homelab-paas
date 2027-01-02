@@ -136,3 +136,40 @@ export interface PasskeyAuthenticationVerification extends PasskeyAuthentication
 	assertion: PasskeyAssertion;
 	credential: PasskeyCredential;
 }
+import type { UiAuthUser } from "@homelab-paas/shared-contracts";
+
+export type AuthAudience = "management" | "internal" | "public";
+
+export interface AuthSession {
+	id: string;
+	user: UiAuthUser;
+	audience: AuthAudience;
+	expiresAt: number;
+}
+
+export interface IssuedAuthSession extends AuthSession {
+	token: string;
+}
+
+export interface SetupCode {
+	code: string;
+	expiresAt: number;
+}
+
+export type SetupCodeCheck =
+	| { state: "authorized"; generation: string }
+	| { state: "closed" | "invalid" | "rate-limited" };
+
+export interface SetupCompletion {
+	/** Server-side generation from code verification, bound to the registration attempt. */
+	generation: string;
+	username: string;
+	email: string;
+	userHandle: Uint8Array<ArrayBuffer>;
+	credential: VerifiedPasskeyRegistration;
+}
+
+export interface StoredPasskeyCredential extends VerifiedPasskeyRegistration {
+	user: UiAuthUser;
+	userHandle: Uint8Array<ArrayBuffer>;
+}

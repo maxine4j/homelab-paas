@@ -5,6 +5,16 @@ export { isTerminalPaasUpdate, uiPaasReleaseTracks, uiPaasUpdatePhases, uiPaasUp
 export const maxPasskeyDestinationLength = 4096;
 
 export type {
+	UiAccount,
+	UiAccountPasskey,
+	UiAuthStatus,
+	UiAuthUser,
+	UiPasskeyLoginOptionsRequest,
+	UiPasskeyLoginResult,
+	UiSetupOptionsRequest,
+} from "./ui-auth.ts";
+
+export type {
 	ServiceDescriptor,
 	ParsedServiceDescriptor,
 	IngressNetwork,
