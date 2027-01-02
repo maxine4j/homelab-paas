@@ -42,7 +42,7 @@ test("authenticated secret editing persists private files, retains values, resol
 					app: {
 						type: "web",
 						image: "app:1",
-						ingress: { port: 8080 },
+						ingress: { port: 8080, network: "internet" },
 						env: [
 							{ name: "TOKEN", secret: true },
 							{ name: "EMPTY", secret: true },

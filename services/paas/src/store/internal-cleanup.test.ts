@@ -31,6 +31,7 @@ test("retains current repositories and desired or still-routed static bundles; d
 						port: 8081,
 						network: "internet" as const,
 						auth: false,
+						primary: false,
 						static: true,
 					},
 				},

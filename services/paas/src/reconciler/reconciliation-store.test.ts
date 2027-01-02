@@ -16,6 +16,7 @@ const endpoint = {
 	healthcheckPath: "/health",
 	network: "internet" as const,
 	auth: true,
+	primary: true,
 };
 const fileStore = (directory: string) =>
 	new FileSystemKeyValueStore<unknown>(
@@ -56,22 +57,22 @@ const contract = (given: () => Promise<KeyValueStore<unknown>>) => {
 		const checkpoints = new ReconciliationStore(values);
 		const routes = new EndpointsStore(values, async () => ["demo", "other"]);
 		await checkpoints.write("demo", { phase: "ready", activeRevision: "rev" });
-		await routes.set("app.demo", { ...endpoint, primary: true });
+		await routes.set("app.demo", endpoint);
 		for (let pass = 0; pass < 3; pass++) {
 			await checkpoints.write("demo", { activeRevision: "rev", phase: "ready" });
-			await routes.set("app.demo", { ...endpoint, primary: true });
+			await routes.set("app.demo", endpoint);
 		}
 		expect(writes).toBe(2);
-		await backing.set("demo.routes", {});
-		await routes.set("app.demo", { ...endpoint, primary: true });
+		await backing.set("demo.routes", { routes: {} });
+		await routes.set("app.demo", endpoint);
 		expect(writes).toBe(3);
 	});
 	test.each([undefined, null])("persists routes without HTTP checks: %s", async (healthcheckPath) => {
 		const values = await given();
 		const store = new EndpointsStore(values, async () => ["demo", "other"]);
-		await store.set("demo", { ...endpoint, healthcheckPath });
+		await store.set("app.demo", { ...endpoint, healthcheckPath });
 		expect(
-			(await new EndpointsStore(values, async () => ["demo", "other"]).getAll())["demo"]?.healthcheckPath,
+			(await new EndpointsStore(values, async () => ["demo", "other"]).getAll())["app.demo"]?.healthcheckPath,
 		).toBe(healthcheckPath);
 	});
 	test("persists deployment start times across store recreation and validates timestamps", async () => {
@@ -110,14 +111,14 @@ const contract = (given: () => Promise<KeyValueStore<unknown>>) => {
 		const values = await given();
 		const store = new EndpointsStore(values, async () => ["demo", "other"]);
 		expect(await store.getAll()).toEqual({});
-		await store.set("demo", endpoint);
-		await store.set("other", endpoint);
+		await store.set("app.demo", endpoint);
+		await store.set("app.other", endpoint);
 		const copy = await store.getAll();
-		if (copy["demo"]) copy["demo"].auth = false;
-		expect(await store.getAll()).toEqual({ demo: endpoint, other: endpoint });
+		if (copy["app.demo"]) copy["app.demo"].auth = false;
+		expect(await store.getAll()).toEqual({ "app.demo": endpoint, "app.other": endpoint });
 		await store.set("demo", undefined);
-		expect(await store.getAll()).toEqual({ other: endpoint });
-		await values.set("demo.routes", { demo: { address: "10.0.0.2", port: 80 } });
+		expect(await store.getAll()).toEqual({ "app.other": endpoint });
+		await values.set("demo.routes", { routes: { "app.demo": { address: "10.0.0.2", port: 80 } } });
 		await expect(store.getAll()).rejects.toThrow("Cannot read reconciliation data");
 	});
 	test("rejects null routes instead of silently losing persisted state", async () => {
@@ -144,7 +145,7 @@ describe("filesystem domain wrappers", () => {
 		const directory = await mkdtemp(join(tmpdir(), "paas-state-"));
 		directories.push(directory);
 		await new ReconciliationStore(fileStore(directory)).write("demo", { phase: "ready" });
-		await new EndpointsStore(fileStore(directory), async () => ["demo", "other"]).set("demo", endpoint);
+		await new EndpointsStore(fileStore(directory), async () => ["demo", "other"]).set("app.demo", endpoint);
 		expect(await new ReconciliationStore(fileStore(directory)).read("demo")).toEqual({ phase: "ready" });
 		expect((await stat(join(directory, "demo.state.yaml"))).mode & 0o777).toBe(0o600);
 		const yaml = await readFile(join(directory, "demo.routes.yaml"));

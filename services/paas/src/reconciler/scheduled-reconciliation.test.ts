@@ -144,18 +144,19 @@ test("accepted secret/config writes target work promptly and rejected or undurab
 		expect(f.web).toHaveBeenCalledTimes(2);
 		expect(f.web.mock.calls.at(-1)?.[0].resource.env).toEqual([{ name: "TOKEN", value: "updated" }]);
 		const current = f.config.getEditableConfig();
+		const services = { demo: { remote: "local", descriptorPath: "/repo/updated.yaml" } };
 		f.configWrite.mockRejectedValueOnce(new Error("disk unavailable"));
 		await expect(
 			f.config.updateConfig({
 				revision: current.revision,
-				changes: [{ path: "auth.github.clientSecret", value: "rotated" }],
+				changes: [{ path: "services", value: services }],
 			}),
 		).rejects.toMatchObject({ kind: "unavailable" });
 		await f.scheduler.settle();
 		expect(f.web).toHaveBeenCalledTimes(2);
 		await f.config.updateConfig({
 			revision: current.revision,
-			changes: [{ path: "auth.github.clientSecret", value: "rotated" }],
+			changes: [{ path: "services", value: services }],
 		});
 		await f.scheduler.settle();
 		expect(f.web).toHaveBeenCalledTimes(3);

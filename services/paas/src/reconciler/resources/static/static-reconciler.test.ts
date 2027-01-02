@@ -44,7 +44,7 @@ test("publishes the exact bundle before routing with private ingress by default"
 			address: "127.0.0.1",
 			port: 8081,
 			static: true,
-			network: "internet" as const,
+			network: "tailscale" as const,
 			auth: true,
 			primary: true,
 		},

@@ -35,7 +35,13 @@ test.each([
 			primary: true,
 			...change,
 		},
-		"unsupported.removed": { address: "10.0.0.3", port: 80, network: "internet" as const, auth: true },
+		"unsupported.removed": {
+			address: "10.0.0.3",
+			port: 80,
+			network: "internet" as const,
+			auth: true,
+			primary: true,
+		},
 	});
 	await f.audit.run();
 	expect(f.scheduler.invalidate).toHaveBeenCalledWith("demo");
@@ -55,7 +61,7 @@ test("static-only audits repair file and route drift without requiring a service
 			address: "127.0.0.1",
 			port: 8081,
 			static: true,
-			network: "internet" as const,
+			network: "tailscale" as const,
 			auth: true,
 			primary: true,
 		},
@@ -96,7 +102,8 @@ test("static-only audits repair file and route drift without requiring a service
 	for (const change of [
 		{ address: "10.0.0.9" },
 		{ port: 80 },
-		{ network: "internet" as const, auth: false },
+		{ network: "internet" as const },
+		{ auth: false },
 		{ primary: false },
 		{ static: false },
 		{ healthcheckPath: "/wrong" },
@@ -107,7 +114,7 @@ test("static-only audits repair file and route drift without requiring a service
 				address: "127.0.0.1",
 				port: 8081,
 				static: true,
-				network: "internet" as const,
+				network: "tailscale" as const,
 				auth: true,
 				primary: true,
 				healthcheckPath: undefined,
@@ -168,7 +175,13 @@ const fixture = () => {
 	const routes = {
 		getAll: vi.fn(async (): Promise<Record<string, Endpoint>> => ({
 			"app.demo": { address: "10.0.0.2", port: 8080, network: "internet" as const, auth: false, primary: true },
-			"unsupported.removed": { address: "10.0.0.3", port: 80, network: "internet" as const, auth: true },
+			"unsupported.removed": {
+				address: "10.0.0.3",
+				port: 80,
+				network: "internet" as const,
+				auth: true,
+				primary: true,
+			},
 		})),
 	};
 	const routing = { verifyRoutes: vi.fn(async () => {}) };
@@ -302,9 +315,16 @@ test("equivalent persisted defaults and null healthchecks do not schedule deploy
 			network: "internet" as const,
 			auth: false,
 			static: false,
+			primary: true,
 			healthcheckPath: null,
 		},
-		"unsupported.removed": { address: "10.0.0.3", port: 80, network: "internet" as const, auth: true },
+		"unsupported.removed": {
+			address: "10.0.0.3",
+			port: 80,
+			network: "internet" as const,
+			auth: true,
+			primary: true,
+		},
 	});
 	await f.audit.run();
 	expect(f.scheduler.invalidate).not.toHaveBeenCalled();
@@ -329,7 +349,13 @@ test.each(["stop", "missing", "network", "alias", "limits", "peer", "route"])(
 					auth: false,
 					primary: true,
 				},
-				"unsupported.removed": { address: "10.0.0.3", port: 80, network: "internet" as const, auth: true },
+				"unsupported.removed": {
+					address: "10.0.0.3",
+					port: 80,
+					network: "internet" as const,
+					auth: true,
+					primary: true,
+				},
 			});
 		await f.audit.run();
 		expect(f.scheduler.invalidate).toHaveBeenCalledWith("demo");

@@ -126,8 +126,7 @@ const fixture = (
 ) => {
 	const config = testConfig(
 		parseConfig({
-			version: 1,
-			metadata: { clusterId: "local" },
+			dns: { digitalOcean: { apiToken: "fixture" } },
 			ingress: { baseDomain: "example.com" },
 			git: { operationTimeoutSeconds: 60 },
 			reconciliation: { retryBackoffSeconds: 5, maxRetryBackoffSeconds: 60 },
