@@ -107,21 +107,22 @@ export class ContainerEnvironment {
 		const auth = new AuthStore(`${this.directory}/var/platform/auth/auth.sqlite`, this.domain);
 		await auth.initializeFresh();
 		auth.close();
-		let gateway = this.gateway;
+		const gateway = `${this.cluster}-tailscale:fixture`;
 		const pending = `${this.directory}/var/platform/tailscale/node/fixture-pending-approval`;
+		await this.docker([
+			"build",
+			"-f",
+			join(fixtures, "tailscale.Dockerfile"),
+			"--target",
+			mode === "approval" ? "approval" : "gateway",
+			"--build-arg",
+			`TAILSCALE_IMAGE=${this.gateway}`,
+			"-t",
+			gateway,
+			fixtures,
+		]);
+		await mkdir(join(pending, ".."), { recursive: true, mode: 0o700 });
 		if (mode === "approval") {
-			gateway = `${this.cluster}-approval:fixture`;
-			await this.docker([
-				"build",
-				"-f",
-				join(fixtures, "tailscale-approval.Dockerfile"),
-				"--build-arg",
-				`TAILSCALE_IMAGE=${this.gateway}`,
-				"-t",
-				gateway,
-				fixtures,
-			]);
-			await mkdir(join(pending, ".."), { recursive: true, mode: 0o700 });
 			await writeFile(pending, "", { mode: 0o600 });
 			await this.docker([
 				"run",
@@ -136,7 +137,8 @@ export class ContainerEnvironment {
 				"900",
 			]);
 		}
-		const { coordinator, bridgeGateway, socks, key } = await this.tailnet.start(`${this.directory}/headscale`);
+		const { coordinator, bridgeGateway, socks, key, ca } = await this.tailnet.start(`${this.directory}/headscale`);
+		await writeFile(join(pending, "..", "fixture-ca.pem"), ca, { mode: 0o600 });
 		await mkdir(`${this.directory}/run`, { recursive: true, mode: 0o700 });
 		await writeFile(`${this.directory}/run/enrollment.key`, key, { mode: 0o600 });
 		const update = mode === "update" ? await this.prepareUpdate(candidate) : undefined;

@@ -100,7 +100,7 @@ The gateway and Envoy use separate network namespaces. The control plane owns tw
 
 The dedicated sockets use Envoy's freebind option so Envoy can load the shared listener snapshot while Docker restores its bridge attachment. The sockets bind only the observed bridge address. [Envoy listener configuration](https://www.envoyproxy.io/docs/envoy/v1.37.0/api-v3/config/listener/v3/listener.proto#config-listener-v3-listener)
 
-The gateway runs the digest-pinned official `tailscale/tailscale:v1.94.2` image and starts `tailscaled` directly in userspace mode with persistent state. The container drops all capabilities and uses `no-new-privileges`. Its mounts are limited to daemon state, read-only forwarding config and a temporary enrollment filesystem. It has no TUN device or host publications. The tailnet node forwards raw TCP on standard HTTP and HTTPS ports to the isolated bridge.
+The gateway runs the digest-pinned official `tailscale/tailscale:v1.104.7` image and starts `tailscaled` directly in userspace mode with persistent state. The container drops all capabilities and uses `no-new-privileges`. Its mounts are limited to daemon state, read-only forwarding config and a temporary enrollment filesystem. It has no TUN device or host publications. The tailnet node forwards raw TCP on standard HTTP and HTTPS ports to the isolated bridge.
 
 ```sh
 tailscale serve --bg --tcp=80 tcp://envoy-target:18080

@@ -4,6 +4,7 @@ import { atomicWriteFile, mkdir } from "../../src/util/file.ts";
 import { stringifyYaml } from "../../src/util/yaml.ts";
 import { ingressPorts } from "./ports.ts";
 import { startTailnetBrowserRelay } from "./tailnet-browser-relay.ts";
+import { createTls } from "./tls.ts";
 import { waitFor } from "./wait.ts";
 
 /** A real userspace peer in the disposable Engine. Browser traffic stays encrypted through SOCKS. */
@@ -22,11 +23,12 @@ export class TestTailnet {
 		).trim();
 		if (!isIPv4(bridgeGateway)) throw new Error("Expected a Docker bridge gateway");
 		const [port, socks] = await ingressPorts();
-		const coordinator = `http://${bridgeGateway}:${port}`;
+		const coordinator = `https://${bridgeGateway}:${port}`;
 		const headscale = `${this.cluster}-headscale`;
 		const peer = `${this.cluster}-peer`;
 		const hs = (...args: string[]) => this.docker(["exec", headscale, "headscale", ...args]);
 		await mkdir(directory, { recursive: true, mode: 0o755 });
+		const tls = await createTls(`${directory}/tls`, bridgeGateway, true);
 		await atomicWriteFile(
 			`${directory}/config.yaml`,
 			stringifyYaml({
@@ -35,35 +37,23 @@ export class TestTailnet {
 				noise: { private_key_path: "/var/lib/headscale/noise.key" },
 				prefixes: { v4: "100.64.0.0/10", v6: "fd7a:115c:a1e0::/48" },
 				database: { type: "sqlite", sqlite: { path: "/var/lib/headscale/db.sqlite" } },
-				derp: { paths: ["/etc/headscale/derp.yaml"] },
+				tls_cert_path: "/etc/headscale/tls/leaf.pem",
+				tls_key_path: "/etc/headscale/tls/leaf.key",
+				derp: {
+					server: {
+						enabled: true,
+						region_id: 900,
+						region_code: "fixture",
+						region_name: "Fixture relay",
+						stun_listen_addr: `${bridgeGateway}:${port}`,
+						private_key_path: "/var/lib/headscale/derp.key",
+						automatically_add_embedded_derp_region: true,
+						ipv4: bridgeGateway,
+					},
+				},
 				disable_check_updates: true,
 				dns: { magic_dns: true, override_local_dns: false, base_domain: "tailnet.test" },
 				policy: { mode: "file", path: "/etc/headscale/policy.json" },
-			}),
-			{ mode: 0o644 },
-		);
-		await atomicWriteFile(
-			`${directory}/derp.yaml`,
-			stringifyYaml({
-				regions: new Map([
-					[
-						900,
-						{
-							regionid: 900,
-							regioncode: "unused",
-							regionname: "Unused fixture relay",
-							nodes: [
-								{
-									name: "unused",
-									regionid: 900,
-									hostname: "unused.tailnet.test",
-									ipv4: "192.0.2.1",
-									ipv6: "none",
-								},
-							],
-						},
-					],
-				]),
 			}),
 			{ mode: 0o644 },
 		);
@@ -109,6 +99,10 @@ export class TestTailnet {
 			"host",
 			"--cap-drop",
 			"ALL",
+			"-v",
+			`${tls.caPath}:/fixture-ca.pem:ro`,
+			"-e",
+			"SSL_CERT_FILE=/fixture-ca.pem",
 			"-e",
 			`TS_AUTHKEY=${await key()}`,
 			"-e",
@@ -121,7 +115,7 @@ export class TestTailnet {
 			"TS_TAILSCALED_EXTRA_ARGS=--no-logs-no-support",
 			this.gatewayImage,
 		]);
-		return { coordinator, bridgeGateway, socks, key: initial };
+		return { coordinator, bridgeGateway, socks, key: initial, ca: tls.ca };
 	}
 
 	async connect(bridge: string, socks: number, developmentPort?: number) {

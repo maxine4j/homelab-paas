@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { isIP } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
@@ -7,9 +8,10 @@ import { atomicWriteFile, mkdir, readFile, writeFile } from "../../src/util/file
 
 const execute = promisify(execFile);
 
-/** The registry uses an exact leaf. Ingress uses only the two appliance wildcards. */
-export const createTls = async (directory: string, baseDomain: string, registry = false) => {
-	const names = registry ? [baseDomain] : [`*.internal.${baseDomain}`, `*.public.${baseDomain}`];
+/** The registry and coordinator use exact leaves. Ingress uses the two appliance wildcards. */
+export const createTls = async (directory: string, baseDomain: string, exact = false) => {
+	const names = exact ? [baseDomain] : [`*.internal.${baseDomain}`, `*.public.${baseDomain}`];
+	const subjectAltName = names.map((name) => `${isIP(name) ? "IP" : "DNS"}:${name}`).join(",");
 	await mkdir(directory, { recursive: true, mode: 0o700 });
 	const path = (name: string) => join(directory, name);
 	await writeFile(
@@ -19,7 +21,7 @@ export const createTls = async (directory: string, baseDomain: string, registry 
 	);
 	await writeFile(
 		path("leaf.cnf"),
-		`basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=${names.map((domain) => `DNS:${domain}`).join(",")}\n`,
+		`basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=${subjectAltName}\n`,
 		{ mode: 0o600 },
 	);
 	const openssl = async (args: string[]) => execute("openssl", args, { cwd: directory, timeout: 15_000 });

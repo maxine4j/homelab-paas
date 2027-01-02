@@ -10,7 +10,7 @@ import { forwardingConfig } from "./tailscale-storage.ts";
 import type { DaemonStatus, GatewayEndpoint } from "./types.ts";
 
 export const gatewayImage =
-	"tailscale/tailscale:v1.94.2@sha256:95e528798bebe75f39b10e74e7051cf51188ee615934f232ba7ad06a3390ffa1";
+	"tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4";
 const clusterLabel = "homelab-paas.cluster";
 const roleLabel = "homelab-paas.role";
 const isolated = "com.docker.network.bridge.gateway_mode_ipv4";
@@ -129,7 +129,7 @@ export class TailscaleDocker implements ITailscaleDocker {
 	async coordinatorAvailable(id: string): Promise<boolean> {
 		await this.owned(id, this.labels);
 		// Match the pinned daemon's current control protocol capability version.
-		const url = new URL("/key?v=131", this.coordinator ?? "https://controlplane.tailscale.com");
+		const url = new URL("/key?v=148", this.coordinator ?? "https://controlplane.tailscale.com");
 		const result = await this.docker.exec(id, [
 			"timeout",
 			"-k",

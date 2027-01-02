@@ -29,7 +29,8 @@ const workload = development
 	: (process.env["TEST_SERVICE_IMAGE"] ?? "homelab-paas/test-service:ci");
 const browser = process.env["PLAYWRIGHT_IMAGE"] ?? "homelab-paas/playwright:ci";
 const envoy = "envoyproxy/envoy:v1.37.0";
-const tailscale = "tailscale/tailscale:v1.94.2@sha256:95e528798bebe75f39b10e74e7051cf51188ee615934f232ba7ad06a3390ffa1";
+const tailscale =
+	"tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4";
 const registry = "registry:2";
 const headscale = "headscale/headscale:0.28.0";
 const gateway = mode === "all" || (mode === "integration" && args.some((arg) => arg.includes("tailscale-gateway")));
