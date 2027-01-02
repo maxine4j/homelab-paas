@@ -524,9 +524,6 @@ export class DockerService
 
 		const labels = { ...this.changedSettings(effective.labels, defaults.labels, explicit.labels), ...identity };
 		delete labels["homelab-paas.revision"];
-		delete labels["com.docker.compose.image"];
-		delete labels["com.docker.compose.config-hash"];
-		delete labels["com.docker.compose.replace"];
 
 		const healthcheck = this.changedSettings<DockerHealthcheck>(
 			effective.healthcheck,

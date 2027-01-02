@@ -60,13 +60,7 @@ test("generates a private Envoy bootstrap without changing existing TLS or stati
 	const bootstrap = parseYaml((await files.readFile(join(root, "platform/envoy/envoy.yaml")))!, "bootstrap");
 	expect(bootstrap).toHaveProperty("admin", {
 		address: { pipe: { path: "/run/paas/envoy-admin/admin.sock", mode: 0o600 } },
-		allow_paths: [
-			{ exact: "/ready" },
-			{ exact: "/config_dump" },
-			{
-				exact: "/stats?filter=%5Elistener_manager%5C.(total_listeners_draining%7Ctotal_filter_chains_draining)%24&format=json",
-			},
-		],
+		allow_paths: [{ exact: "/ready" }, { exact: "/config_dump" }],
 	});
 	expect(bootstrap).toMatchObject({
 		dynamic_resources: { cds_config: { path_config_source: { path: "/var/lib/paas/platform/envoy/cds.yaml" } } },

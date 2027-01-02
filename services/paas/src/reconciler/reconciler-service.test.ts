@@ -330,7 +330,7 @@ function fixture() {
 				config,
 				deps.git,
 				deps.decode,
-				new EnvironmentResolver("/etc/homelab-paas/env", readSecrets, { resolve: resolveHostPath }),
+				new EnvironmentResolver("/etc/paas/env", readSecrets, { resolve: resolveHostPath }),
 			),
 			deps.web,
 			deps.state,
@@ -483,7 +483,7 @@ test("includes missing secret names and the actual host file in persisted failur
 			resourceId: "app",
 			secretFailure: {
 				reason: "missing-variables",
-				filePath: "/etc/homelab-paas/env/demo.env",
+				filePath: "/etc/paas/env/demo.env",
 				hostFilePath: "/srv/config/env/demo.env",
 				missingVariables: ["TOKEN", "PASSWORD"],
 			},

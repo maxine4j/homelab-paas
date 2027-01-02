@@ -29,17 +29,17 @@ test("persists service state, events, health and routes in private service direc
 	await store.delete("demo.state");
 	expect(await store.get("demo.state")).toBeUndefined();
 });
-test("discovers removed services too, excluding platform and unrelated entries", async () => {
+test("discovers removed services and excludes invalid directory names and regular files", async () => {
 	const { root, store } = await fixture();
 	await store.set("gone.routes", {});
 	await store.set("demo.state", {});
-	await files.mkdir(join(root, "_paas"));
+	await files.mkdir(join(root, "_invalid"));
 	await files.writeFile(join(root, "notes"), "notes");
 	expect((await store.listServices()).sort()).toEqual(["demo", "gone"]);
 });
 test("rejects unsafe keys and symlinked service directories without touching their targets", async () => {
 	const { root, store } = await fixture();
-	for (const key of ["../state", "demo.other", "_paas.state", "demo.state.extra"])
+	for (const key of ["../state", "demo.other", "_invalid.state", "demo.state.extra"])
 		await expect(store.set(key, {})).rejects.toThrow();
 	await files.mkdir(join(root, "target"));
 	await files.symlink(join(root, "target"), join(root, "demo"));

@@ -1,6 +1,5 @@
 import { join } from "node:path/posix";
 
-import { envoyDrainStatsPath } from "../envoy/types.ts";
 import type * as files from "../util/file.ts";
 import { stringifyYaml } from "../util/yaml.ts";
 import {
@@ -115,7 +114,7 @@ export class InternalStorage implements IInternalStorage {
 					node: { id: "homelab-paas-envoy", cluster: "homelab-paas" },
 					admin: {
 						address: { pipe: { path: envoyAdminSocketPath, mode: 0o600 } },
-						allow_paths: [{ exact: "/ready" }, { exact: "/config_dump" }, { exact: envoyDrainStatsPath }],
+						allow_paths: [{ exact: "/ready" }, { exact: "/config_dump" }],
 					},
 					dynamic_resources: {
 						cds_config: {

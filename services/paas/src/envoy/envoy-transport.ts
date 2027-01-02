@@ -4,13 +4,12 @@ import { join } from "node:path";
 import type { IStorageAccess } from "../store/internal-storage.ts";
 import { atomicWriteFile, createFileIfMissing, mkdir } from "../util/file.ts";
 import type { ISleep } from "../util/sleep.ts";
-import { type DiscoveryFile, envoyDrainStatsPath } from "./types.ts";
+import type { DiscoveryFile } from "./types.ts";
 
 /** Wire/filesystem boundary. Failures are translated by EnvoyClient. */
 export interface IEnvoyTransport {
 	createDiscoveryFile(name: DiscoveryFile, content: string): Promise<void>;
 	writeDiscoveryFile(name: DiscoveryFile, content: string): Promise<void>;
-	readDrainStats?(): Promise<{ status: number; body: string }>;
 	readConfigDump(): Promise<{ status: number; body: string }>;
 }
 
@@ -52,10 +51,6 @@ export class NodeEnvoyTransport implements IEnvoyTransport {
 	async isReady(): Promise<boolean> {
 		const result = await this.read("/ready").catch(() => undefined);
 		return result?.status === 200;
-	}
-
-	readDrainStats(): Promise<{ status: number; body: string }> {
-		return this.read(envoyDrainStatsPath);
 	}
 
 	private read(path: string): Promise<{ status: number; body: string }> {

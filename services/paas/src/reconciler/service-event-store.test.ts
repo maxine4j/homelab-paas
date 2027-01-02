@@ -74,7 +74,7 @@ test("retains structured secret diagnostics with legacy events and rejects raw f
 		...event(2),
 		secretFailure: {
 			reason: "missing-variables" as const,
-			filePath: "/etc/homelab-paas/env/demo.env",
+			filePath: "/etc/paas/env/demo.env",
 			hostFilePath: "/srv/config/env/demo.env",
 			missingVariables: ["TOKEN", "PASSWORD"],
 		},
