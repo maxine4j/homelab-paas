@@ -107,7 +107,7 @@ tailscale serve --bg --tcp=80 tcp://envoy-target:18080
 tailscale serve --bg --tcp=443 tcp://envoy-target:18443
 ```
 
-The control plane reconciles the entire Serve mapping on this dedicated node. It withdraws forwarding when it detects an unsafe Docker topology. It verifies both Serve mappings and expects a 204 at `/_paas/tailscale-ready` on each internal listener. Envoy reserves those responses for the exact internal authorities and path. Tailnet grants must allow TCP 443 and, for HTTP redirects, TCP 80. Tailnet DNS must resolve private hostnames to the gateway. Funnel, subnet routing, exit nodes, outbound proxies and per-app gateways are out of scope. See the [installation guide](../prod/README.md) for enrollment and approval.
+The control plane reconciles the entire Serve mapping on this dedicated node. It withdraws forwarding when it detects an unsafe Docker topology. It verifies both Serve mappings and probes `/_paas/tailscale-ready` from inside the gateway. The HTTP probe follows a redirect to HTTPS on port 18443. Only the exact diagnostic authority and path on that listener return 204. Tailnet grants must allow TCP 443 and, for HTTP redirects, TCP 80. Tailnet DNS must resolve private hostnames to the gateway. Funnel, subnet routing, exit nodes, outbound proxies and per-app gateways are out of scope. See the [installation guide](../prod/README.md) for enrollment and approval.
 
 The management API reports local forwarding readiness when the daemon has assigned addresses, the structured Serve mapping matches the generated intent and both probes from inside the gateway receive 204. Tailnet clients also need a working peer path and permission under tailnet policy. Use a permitted tailnet peer to verify end-to-end reachability.
 

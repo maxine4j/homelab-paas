@@ -59,6 +59,10 @@ test("invalid descriptors and Git failure preserve workloads while another servi
 		"restored private routing before Git failure",
 		async () => (await env.request(env.url("private", "/version"), env.publicCookie)).status === 200,
 	);
+	await waitFor(
+		"management ready for Git refresh",
+		async () => (await env.request(env.url("", "/api/ui/cluster"), env.managementCookie)).ok,
+	);
 	const refreshAll = () =>
 		env.request(env.url("", "/api/ui/services/refresh"), env.managementCookie, {
 			method: "POST",
