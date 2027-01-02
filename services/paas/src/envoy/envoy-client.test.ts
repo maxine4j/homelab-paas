@@ -301,39 +301,3 @@ test("bounds retries when the admin API stays unavailable", async () => {
 	expect(f.calls).toEqual(["cds.yaml", "sleep", "sleep"]);
 	expect(f.files.has("lds.yaml")).toBe(false);
 });
-
-test("drain confirmation requires both gauges at zero and retries missing stats and timeouts", async () => {
-	const { transport } = fixture();
-	const listeners = "listener_manager.total_listeners_draining";
-	const chains = "listener_manager.total_filter_chains_draining";
-	const observe = (stats: [string, number][]) => ({
-		status: 200,
-		body: JSON.stringify({ stats: stats.map(([name, value]) => ({ name, value })) }),
-	});
-	const samples = [
-		undefined,
-		observe([[listeners, 0]]),
-		observe([
-			[listeners, 0],
-			[chains, 1],
-		]),
-		observe([
-			[listeners, 0],
-			[chains, 0],
-		]),
-	];
-	const allSamples = [...samples];
-	transport.readDrainStats = async () => {
-		const sample = samples.shift();
-		if (!sample) throw new Error("Admin timeout");
-		return sample;
-	};
-	await expect(
-		new EnvoyClient(transport, async () => {}, { attempts: 3, intervalMs: 0 }).waitForDrain(),
-	).rejects.toThrow(EnvoyClientError);
-	await new EnvoyClient(transport, async () => {}, { attempts: 1, intervalMs: 0 }).waitForDrain();
-	expect(samples).toEqual([]);
-	samples.push(...allSamples);
-	await new EnvoyClient(transport, async () => {}, { attempts: 1, intervalMs: 0, drainAttempts: 4 }).waitForDrain();
-	expect(samples).toEqual([]);
-});

@@ -4,7 +4,7 @@ import { EnvironmentResolver } from "./environment-resolver.ts";
 
 test("reads the service file anew and selects only declared secrets alongside literals", async () => {
 	const read = vi.fn(async () => "# comment\nTOKEN = 'first=token'\nEMPTY=\nUNUSED=hidden\n");
-	const resolver = new EnvironmentResolver("/etc/homelab-paas/env", read);
+	const resolver = new EnvironmentResolver("/etc/paas/env", read);
 	const env = [
 		{ name: "TOKEN", secret: true as const },
 		{ name: "EMPTY", secret: true as const },
@@ -15,7 +15,7 @@ test("reads the service file anew and selects only declared secrets alongside li
 		{ name: "EMPTY", value: "" },
 		{ name: "PLAIN", value: "literal" },
 	]);
-	expect(read).toHaveBeenCalledWith("/etc/homelab-paas/env/example-service-id.env");
+	expect(read).toHaveBeenCalledWith("/etc/paas/env/example-service-id.env");
 	read.mockResolvedValue('TOKEN="second token" # comment\nEMPTY=\n');
 	expect((await resolver.resolve("example-service-id", env)).at(0)).toEqual({ name: "TOKEN", value: "second token" });
 	expect(read).toHaveBeenCalledTimes(2);
@@ -60,7 +60,7 @@ test("sanitizes file access errors and rejects service path traversal", async ()
 });
 
 test("reports every missing secret name and actual host file without exposing configured values", async () => {
-	const resolver = new EnvironmentResolver("/etc/homelab-paas/env", async () => "PRESENT=private-value\n", {
+	const resolver = new EnvironmentResolver("/etc/paas/env", async () => "PRESENT=private-value\n", {
 		resolve: async () => "/srv/paas/config/env/demo.env",
 	});
 	await expect(
@@ -74,7 +74,7 @@ test("reports every missing secret name and actual host file without exposing co
 		name: "EnvironmentResolutionError",
 		details: {
 			reason: "missing-variables",
-			filePath: "/etc/homelab-paas/env/demo.env",
+			filePath: "/etc/paas/env/demo.env",
 			hostFilePath: "/srv/paas/config/env/demo.env",
 			missingVariables: ["FIRST", "SECOND"],
 		},

@@ -293,9 +293,6 @@ test.each(["persistence", "connections", "CDS", "LDS"] as const)(
 				expect(ids).toEqual(["moved.demo", "demo"]);
 				fail("connections");
 			},
-			waitForDrain: async () => {
-				throw new Error("Workload cutovers must not drain shared listeners");
-			},
 		};
 		const service = new NetworkingService(endpoints, envoy);
 		await endpoints.set("old.demo", { ...old, primary: true });

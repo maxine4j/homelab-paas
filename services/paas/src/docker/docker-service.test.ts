@@ -36,9 +36,7 @@ test("recreates the control plane with operator overrides and lets Docker merge 
 				...config.labels,
 				...controlPlaneLabels,
 				"homelab-paas.revision": "stale",
-				"com.docker.compose.service": "paas",
-				"com.docker.compose.image": imageId,
-				"com.docker.compose.config-hash": "old",
+				"example.operator": "paas",
 			},
 			healthcheck: { ...config.healthcheck, timeout: 50 },
 		},
@@ -62,7 +60,7 @@ test("recreates the control plane with operator overrides and lets Docker merge 
 				overrides: {
 					user: "1000",
 					env: { EXTRA: "configured", NODE_ENV: "production", REMOVED: undefined },
-					labels: { ...controlPlaneLabels, "com.docker.compose.service": "paas" },
+					labels: { ...controlPlaneLabels, "example.operator": "paas" },
 					healthcheck: { test: ["CMD", "old"], timeout: 50 },
 				},
 			},
@@ -96,7 +94,7 @@ test("mounts the generated client bundle read-only for the built-in collector", 
 	const f = fixture({}, undefined, {
 		async resolve(path) {
 			expect(path).toBe(telemetryClientDirectory);
-			return "/host/state/_paas/telemetry/client";
+			return "/host/state/platform/telemetry/client";
 		},
 	});
 	const volume = { hostPath: telemetryClientDirectory, mountPath: "/tls", readOnly: true };
@@ -110,7 +108,7 @@ test("mounts the generated client bundle read-only for the built-in collector", 
 	};
 	await f.service.createResourceContainer(collector);
 	expect(f.calls.filter(({ operation }) => operation === "createContainer").map(({ args }) => args)).toEqual([
-		[expect.objectContaining({ volumes: [{ ...volume, hostPath: "/host/state/_paas/telemetry/client" }] })],
+		[expect.objectContaining({ volumes: [{ ...volume, hostPath: "/host/state/platform/telemetry/client" }] })],
 	]);
 	for (const resource of [
 		{ ...collector, serviceId: "demo" },

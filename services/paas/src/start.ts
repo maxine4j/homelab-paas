@@ -29,7 +29,7 @@ import { NodeDockerTransport } from "./docker/docker-transport.ts";
 import { OpenSslTelemetryIssuer } from "./docker/openssl-telemetry-issuer.ts";
 import { ScraperNetworking } from "./docker/scraper-networking.ts";
 import { EnvoyClient } from "./envoy/envoy-client.ts";
-import { EnvoyDocker, envoyDrainSeconds } from "./envoy/envoy-docker.ts";
+import { EnvoyDocker } from "./envoy/envoy-docker.ts";
 import { EnvoyReconciler } from "./envoy/envoy-reconciler.ts";
 import { EnvoyService } from "./envoy/envoy-service.ts";
 import { NodeEnvoyTransport } from "./envoy/envoy-transport.ts";
@@ -264,12 +264,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	const internetProxy = new InternetIngressProxy(dirname(staticSocket("internet")));
 	lifecycle.registerShutdownHandler(() => internetProxy.stop());
 	const envoy = new EnvoyService(
-		new EnvoyClient(
-			envoyTransport,
-			sleep,
-			// Check immediately and after each second of Envoy's configured drain.
-			{ attempts: 30, intervalMs: 1000, drainAttempts: envoyDrainSeconds + 1 },
-		),
+		new EnvoyClient(envoyTransport, sleep, { attempts: 30, intervalMs: 1000 }),
 		config,
 		internetProxy,
 		async (publicIngress: boolean) => {

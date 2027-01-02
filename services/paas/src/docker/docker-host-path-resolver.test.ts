@@ -14,7 +14,7 @@ const fixture = () => {
 		running: true,
 		labels,
 		networks: {},
-		mounts: [{ type: "bind", source: "/srv/config", destination: "/etc/homelab-paas" }],
+		mounts: [{ type: "bind", source: "/srv/config", destination: "/etc/paas" }],
 	}));
 	return {
 		listContainers,
@@ -26,7 +26,7 @@ const fixture = () => {
 
 test("resolves the actual host path using this cluster's running control-plane bind mounts", async () => {
 	const f = fixture();
-	expect(await f.resolver.resolve("/etc/homelab-paas/env/demo.env")).toBe("/srv/config/env/demo.env");
+	expect(await f.resolver.resolve("/etc/paas/env/demo.env")).toBe("/srv/config/env/demo.env");
 	expect(f.listContainers).toHaveBeenCalledWith({ all: false, labels: f.labels });
 	expect(f.inspectContainer).toHaveBeenCalledWith("controller");
 });
@@ -37,17 +37,17 @@ test("prefers the most specific mount and does not mistake a named volume or pre
 	controller!.mounts!.push({
 		type: "bind",
 		source: "/secrets/demo.env",
-		destination: "/etc/homelab-paas/env/demo.env",
+		destination: "/etc/paas/env/demo.env",
 	});
 	f.inspectContainer.mockResolvedValue(controller);
-	expect(await f.resolver.resolve("/etc/homelab-paas/env/demo.env")).toBe("/secrets/demo.env");
+	expect(await f.resolver.resolve("/etc/paas/env/demo.env")).toBe("/secrets/demo.env");
 	controller!.mounts!.push({
 		type: "volume",
 		source: "/docker/volumes/private",
-		destination: "/etc/homelab-paas/env/other.env",
+		destination: "/etc/paas/env/other.env",
 	});
-	expect(await f.resolver.resolve("/etc/homelab-paas/env/other.env")).toBeUndefined();
-	expect(await f.resolver.resolve("/etc/homelab-paas-elsewhere/demo.env")).toBeUndefined();
+	expect(await f.resolver.resolve("/etc/paas/env/other.env")).toBeUndefined();
+	expect(await f.resolver.resolve("/etc/paas-elsewhere/demo.env")).toBeUndefined();
 });
 
 test("does not guess when controllers are absent, ambiguous, foreign, or disappear", async () => {
@@ -55,11 +55,11 @@ test("does not guess when controllers are absent, ambiguous, foreign, or disappe
 	const peers = await f.listContainers();
 	for (const containers of [[], [...peers, ...peers], peers.map((peer) => ({ ...peer, labels: {} }))]) {
 		f.listContainers.mockResolvedValue(containers);
-		expect(await f.resolver.resolve("/etc/homelab-paas/env/demo.env")).toBeUndefined();
+		expect(await f.resolver.resolve("/etc/paas/env/demo.env")).toBeUndefined();
 	}
 	f.listContainers.mockResolvedValue(peers);
 	f.inspectContainer.mockResolvedValue(null);
-	expect(await f.resolver.resolve("/etc/homelab-paas/env/demo.env")).toBeUndefined();
+	expect(await f.resolver.resolve("/etc/paas/env/demo.env")).toBeUndefined();
 });
 
 test("rejects unsafe paths and preserves Docker failures", async () => {
@@ -68,5 +68,5 @@ test("rejects unsafe paths and preserves Docker failures", async () => {
 	expect(f.listContainers).not.toHaveBeenCalled();
 	const cause = new Error("Docker unavailable");
 	f.listContainers.mockRejectedValue(cause);
-	await expect(f.resolver.resolve("/etc/homelab-paas/env/demo.env")).rejects.toMatchObject({ cause });
+	await expect(f.resolver.resolve("/etc/paas/env/demo.env")).rejects.toMatchObject({ cause });
 });

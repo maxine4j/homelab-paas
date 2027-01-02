@@ -58,7 +58,7 @@ test("request logs include failures and quiet successful health checks", async (
 	const api = await startTestApi(app);
 	try {
 		await fetch(`${api.origin}/health`);
-		await fetch(`${api.origin}/auth/callback?code=SECRET`, {
+		await fetch(`${api.origin}/auth/status?code=SECRET`, {
 			headers: { authorization: "Bearer SECRET", cookie: "SECRET" },
 		});
 		await fetch(`${api.origin}/fail`);
@@ -69,7 +69,7 @@ test("request logs include failures and quiet successful health checks", async (
 	expect(lines).toHaveLength(3);
 	expect(JSON.parse(lines.at(0)!)).toMatchObject({
 		method: "GET",
-		path: "/auth/callback",
+		path: "/auth/status",
 		status: 200,
 		durationMs: expect.any(Number),
 	});

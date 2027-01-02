@@ -16,9 +16,8 @@ import type { IEnvoyClient } from "./envoy-client.ts";
 import { EnvoyClientError } from "./types.ts";
 
 export interface IEnvoyService {
-	/** Seed missing discovery before accepting startup traffic. Rejects with EnvoyClientError. */
-	waitForDrain?(): Promise<void>;
 	revokeInternetRoutes?(ids: readonly string[]): Promise<void>;
+	/** Seed missing discovery before accepting startup traffic. Rejects with EnvoyClientError. */
 	bootstrap(): Promise<void>;
 	/** Replace service routes and confirm activation. Rejects with EnvoyClientError. */
 	configureRoutes(
@@ -41,11 +40,6 @@ export class EnvoyService implements IEnvoyService {
 
 	async revokeInternetRoutes(ids: readonly string[]): Promise<void> {
 		await this.internetProxy?.revoke(ids);
-	}
-
-	async waitForDrain(): Promise<void> {
-		if (!this.client.waitForDrain) throw new EnvoyClientError();
-		await this.client.waitForDrain();
 	}
 
 	async bootstrap(): Promise<void> {
