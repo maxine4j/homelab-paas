@@ -15,8 +15,10 @@ import { PasskeyLoginRateLimit } from "../../src/ingress/auth/passkey-login-rate
 import { PasskeyRegistration } from "../../src/ingress/auth/passkey-registration.ts";
 import { PasskeyWebAuthn } from "../../src/ingress/auth/passkey-webauthn.ts";
 import type { AuthAudience, AuthScope } from "../../src/ingress/auth/types.ts";
+import { EndpointsStore } from "../../src/reconciler/networking/endpoints-store.ts";
 import { routeBinding, routeBindingHeader } from "../../src/reconciler/networking/route-binding.ts";
 import type { Endpoint } from "../../src/reconciler/networking/types.ts";
+import { InMemoryKeyValueStore } from "../../src/store/in-memory-store.ts";
 import { mkdtemp, rm } from "../../src/util/file.ts";
 import { startTestApi } from "../../src/util/test/router.ts";
 import { requestHttp } from "../util/http-server.ts";
@@ -55,7 +57,9 @@ test("setup, passkey sign-in and workload authorization share a store with isola
 	const adapter = new PasskeyWebAuthn();
 	const nonce = () => randomBytes(32).toString("base64url");
 	const userHandle = randomBytes(32);
-	let currentEndpoint: Endpoint | undefined = endpoint;
+	const endpoints = new EndpointsStore(new InMemoryKeyValueStore<unknown>(), async () => ["demo"]);
+	let currentEndpoint: Endpoint = endpoint;
+	await endpoints.set(routeId, currentEndpoint);
 	const validReturn = (value: unknown) => (value === target && currentEndpoint?.auth ? value : undefined);
 	const routes = createAuthRouter({
 		baseDomain,
@@ -92,10 +96,7 @@ test("setup, passkey sign-in and workload authorization share a store with isola
 	});
 	const checks = createAuthorizationRouter({
 		network: "internet",
-		endpoints: {
-			getAll: async (): Promise<Record<string, Endpoint>> =>
-				currentEndpoint ? { [routeId]: currentEndpoint } : {},
-		},
+		endpoints,
 		sessions: auth,
 		workloadId: (host) => (host === appHost ? "demo" : undefined),
 		authOrigin: () => scopes.public.origin,
@@ -185,11 +186,13 @@ test("setup, passkey sign-in and workload authorization share a store with isola
 		);
 		expect((await account(managementCookie)).status).toBe(200);
 		currentEndpoint = { ...endpoint, auth: false };
+		await endpoints.set(routeId, currentEndpoint);
 		expect((await check(publicCookie)).status).toBe(403);
 		const anonymous = await check(publicCookie, routeBinding(routeId, currentEndpoint));
 		expect(anonymous.status).toBe(200);
 		expect(anonymous.headers.get("x-webauth-user")).toBeNull();
 		currentEndpoint = endpoint;
+		await endpoints.set(routeId, currentEndpoint);
 		expect((await post("public", "/auth/logout", {}, publicCookie)).status).toBe(204);
 		expect((await check(publicCookie)).status).toBe(302);
 		expect((await account(managementCookie)).status).toBe(200);

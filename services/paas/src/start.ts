@@ -649,12 +649,12 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	let workloadIngressReady = false;
 	for (const network of ["internet", "tailscale"] as const) {
 		const effectiveEndpoints = {
-			getAll: () =>
+			getBoundEndpoint: (hostId: string, binding: string) =>
 				!workloadIngressReady
-					? Promise.resolve({})
+					? Promise.resolve(undefined)
 					: network === "tailscale"
-						? networking.getTailnetEndpoints()
-						: endpoints.getAll(),
+						? networking.getBoundTailnetEndpoint(hostId, binding)
+						: endpoints.getBoundEndpoint(hostId, binding, network),
 		};
 		const authorization = new Koa()
 			.use(createMetricsMiddleware(metrics, Date.now))

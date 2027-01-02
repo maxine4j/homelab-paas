@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { AuthService } from "./auth-service.ts";
+import { EndpointsStore } from "../../reconciler/networking/endpoints-store.ts";
+import { routeBinding } from "../../reconciler/networking/route-binding.ts";
+import type { Endpoint } from "../../reconciler/networking/types.ts";
+import { ReconciliationStore } from "../../reconciler/reconciliation-store.ts";
+import { InMemoryKeyValueStore } from "../../store/in-memory-store.ts";
+import { AuthService, authorizeWorkload } from "./auth-service.ts";
 import type { IAuthStore } from "./auth-store.ts";
 import type { AuthSession } from "./types.ts";
 
@@ -10,6 +15,39 @@ const session = {
 	expiresAt: 100_000,
 	user: { id: "opaque-user", username: "admin", email: "admin@example.test", role: "admin" },
 } satisfies AuthSession;
+
+it("authorizes one bound workload independently of unreadable unrelated state", async () => {
+	const values = new InMemoryKeyValueStore<unknown>();
+	const read = vi.spyOn(values, "get");
+	const list = vi.fn(async () => ["demo", "other"]);
+	const store = new EndpointsStore(values, list, new ReconciliationStore(values));
+	const endpoint = {
+		address: "127.0.0.1",
+		port: 80,
+		network: "internet",
+		auth: true,
+		primary: true,
+	} satisfies Endpoint;
+	await store.set("web.demo", endpoint);
+	await values.set("other.state", null);
+	await values.set("other.routes", null);
+	read.mockClear();
+	const verify = vi.fn((): AuthSession | undefined => undefined);
+	const binding = routeBinding("web.demo", endpoint);
+	expect(await authorizeWorkload(store, "internet", "demo", binding, verify)).toBe("login");
+	expect(read.mock.calls).toEqual([["demo.state"], ["demo.routes"]]);
+	verify.mockClear();
+	expect(await authorizeWorkload(store, "tailscale", "demo", binding, verify)).toBe("missing");
+	expect(await authorizeWorkload(store, "internet", "other", binding, verify)).toBe("missing");
+	await values.set("demo.state", { phase: "ready", paused: true });
+	expect(await authorizeWorkload(store, "internet", "demo", binding, verify)).toBe("missing");
+	await values.set("demo.state", null);
+	await expect(authorizeWorkload(store, "internet", "demo", binding, verify)).rejects.toThrow(
+		"Cannot read reconciliation data",
+	);
+	expect(verify).not.toHaveBeenCalled();
+	expect(list).not.toHaveBeenCalled();
+});
 
 describe("AuthService", () => {
 	it("passes the required audience and denies cross-audience records", () => {

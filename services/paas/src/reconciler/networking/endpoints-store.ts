@@ -3,10 +3,16 @@ import { z } from "zod";
 
 import type { KeyValueStore } from "../../store/types.ts";
 import type { IReconciliationStateStore } from "../types.ts";
-import type { Endpoint } from "./types.ts";
+import { routeBinding } from "./route-binding.ts";
+import type { BoundEndpoint, Endpoint } from "./types.ts";
+
+export interface IBoundEndpointReader {
+	/** Resolves a resource hostname or current primary alias against its effective route. Rejects on unreadable state. */
+	getBoundEndpoint(hostId: string, binding: string, network: Endpoint["network"]): Promise<BoundEndpoint | undefined>;
+}
 
 /** Desired endpoints, including changes whose publication outcome is uncertain. */
-export interface IEndpointsStore {
+export interface IEndpointsStore extends IBoundEndpointReader {
 	/** Effective routes exclude paused services; pause-state read failures reject the whole snapshot. */
 	getAll(): Promise<Record<string, Endpoint>>;
 	/** Withdraws moved hostnames and the former alias atomically with the pending marker. */
@@ -26,6 +32,28 @@ export class EndpointsStore implements IEndpointsStore {
 		private readonly listServices: () => Promise<string[]>,
 		private readonly state?: IReconciliationStateStore,
 	) {}
+
+	async getBoundEndpoint(
+		hostId: string,
+		binding: string,
+		network: Endpoint["network"],
+	): Promise<BoundEndpoint | undefined> {
+		const id = binding.split(";", 1).at(0);
+		if (!id || !routeId.safeParse(id).success) return undefined;
+		const service = id.split(".").at(1)!;
+		if (hostId !== id && hostId !== service) return undefined;
+		try {
+			if ((await this.state?.read(service))?.paused) return undefined;
+			const { routes, cutover } = await this.readService(service);
+			const saved = routes[id];
+			if (!saved || saved.network !== network || routeBinding(id, saved) !== binding) return undefined;
+			const endpoint = this.effectiveEndpoint(id, saved, this.unpersisted.get(service) ?? cutover);
+			if (!endpoint || (hostId === service && !endpoint.primary)) return undefined;
+			return [id, endpoint];
+		} catch (cause) {
+			throw new Error("Cannot read reconciliation data; check platform state files and permissions", { cause });
+		}
+	}
 
 	async getAll(): Promise<Record<string, Endpoint>> {
 		try {
@@ -116,10 +144,15 @@ export class EndpointsStore implements IEndpointsStore {
 		if (!cutover) return routes;
 		return Object.fromEntries(
 			Object.entries(routes).flatMap(([id, endpoint]) => {
-				if (cutover.resources.includes(id)) return [];
-				return [[id, cutover.alias && endpoint.primary ? { ...endpoint, primary: false } : endpoint]];
+				const effective = this.effectiveEndpoint(id, endpoint, cutover);
+				return effective ? [[id, effective]] : [];
 			}),
 		);
+	}
+
+	private effectiveEndpoint(id: string, endpoint: Endpoint, cutover: Cutover | undefined): Endpoint | undefined {
+		if (cutover?.resources.includes(id)) return undefined;
+		return cutover?.alias && endpoint.primary ? { ...endpoint, primary: false } : endpoint;
 	}
 
 	private async updateService(owner: string, update: (snapshot: ServiceRoutes) => ServiceRoutes): Promise<void> {

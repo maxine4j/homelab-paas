@@ -7,6 +7,7 @@ import { InMemoryKeyValueStore } from "../../store/in-memory-store.ts";
 import { testConfig } from "../../util/test/config.ts";
 import { EndpointsStore } from "./endpoints-store.ts";
 import { NetworkingError, NetworkingService } from "./networking-service.ts";
+import { routeBinding } from "./route-binding.ts";
 import type { Endpoint } from "./types.ts";
 
 const old: Endpoint = {
@@ -91,6 +92,49 @@ test("keeps public auth admitted when gateway forwarding is lost and reconfirmed
 	expect(admission.current().internalAuth).toBeUndefined();
 	expect(admission.current().publicAuth).toBe(publicAuth);
 	expect(disconnected).toHaveBeenCalledOnce();
+});
+
+test("tailnet checks scope reads to a ready gateway and require confirmation of the bound route and alias", async () => {
+	const { endpoints, service, envoy } = fixture();
+	const inventory = vi.spyOn(endpoints, "getAll");
+	const lookup = vi.spyOn(endpoints, "getBoundEndpoint");
+	const tailnet: Endpoint = { ...old, network: "tailscale", primary: false };
+	const binding = routeBinding("app.demo", tailnet);
+	const canonical = () => service.getBoundTailnetEndpoint("app.demo", binding);
+	const alias = () => service.getBoundTailnetEndpoint("demo", binding);
+	await service.routeTo("app.demo", tailnet);
+	expect(await canonical()).toBeUndefined();
+	expect(lookup).not.toHaveBeenCalled();
+	await service.setGatewayAddress("172.27.0.2", async () => true);
+	inventory.mockClear();
+	expect(await canonical()).toEqual(["app.demo", tailnet]);
+	expect(lookup).toHaveBeenLastCalledWith("app.demo", binding, "tailscale");
+	expect(await alias()).toBeUndefined();
+	expect(inventory).not.toHaveBeenCalled();
+
+	const primary = { ...tailnet, primary: true };
+	const hold = Promise.withResolvers<void>();
+	const publishing = Promise.withResolvers<void>();
+	vi.spyOn(envoy, "configureRoutes").mockImplementationOnce(() => {
+		publishing.resolve();
+		return hold.promise;
+	});
+	const transfer = service.routeTo("app.demo", primary);
+	await publishing.promise;
+	expect(await alias()).toBeUndefined();
+	expect(await canonical()).toEqual(["app.demo", tailnet]);
+	hold.resolve();
+	await transfer;
+	expect(await alias()).toEqual(["app.demo", primary]);
+	await endpoints.set("app.demo", { ...primary, auth: true });
+	expect(await canonical()).toBeUndefined();
+	expect(
+		await service.getBoundTailnetEndpoint("demo", routeBinding("app.demo", { ...primary, auth: true })),
+	).toBeUndefined();
+	await service.setGatewayAddress("172.27.0.2", async () => false);
+	lookup.mockClear();
+	expect(await alias()).toBeUndefined();
+	expect(lookup).not.toHaveBeenCalled();
 });
 
 test("gateway bind changes and ordinary routes publish the same serialized snapshot", async () => {
