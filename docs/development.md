@@ -136,6 +136,8 @@ Use `pnpm test:containers integration` for containerized integration only, or `p
 
 The test runner starts a local Headscale coordinator and an independent Tailscale peer. It launches one control plane against the private Engine. The control plane creates Envoy, the userspace Tailscale gateway and the workloads. A test-only composition injects the coordinator, local image IDs and a DigitalOcean fixture with its own record inventory. The production entry point accepts none of these overrides.
 
+The E2E runner maps `ghcr.io` to a fixed private registry address before starting Docker. Update tests start a TLS registry at that address, publish fixture images and exercise digest pulls with the same reference format used in production.
+
 A private test CA signs a certificate for the two wildcard names. Chromium trusts it through an isolated NSS database. Internal requests traverse a TCP relay to the peer's SOCKS listener. Internet requests reach the published Docker ports. The browser verifies the original hostname in both cases. Tests leave the host trust store unchanged. The browser image version must match the pinned Playwright dependency.
 
 Run `pnpm test:containers e2e --grep 'passkey|audiences|listener admission'` for the authentication and exposure checks. Chromium uses a virtual authenticator with resident keys and user verification for first registration and subsequent sign-in. Tests of unrelated management actions use an already initialized administrator and real database-backed sessions. Use `pnpm test:containers integration tailscale-gateway` to exercise enrollment, device approval and repairs.

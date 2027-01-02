@@ -9,7 +9,6 @@ import type {
 import { Layers, Server, UserRound } from "lucide-react";
 
 import { GitRefreshControl } from "./components/git-refresh.tsx";
-import { ServiceDetailShell } from "./components/service-detail-shell.tsx";
 import { useApi } from "./hooks/use-api.ts";
 import { useRoute } from "./hooks/use-route.ts";
 import { AccountPage } from "./pages/account-page.tsx";
@@ -204,19 +203,17 @@ export const AppView = ({
 							events={events.data}
 							error={events.error}
 						/>
-					) : route.page === "service" && !snapshot.data ? (
-						<ServiceDetailShell serviceId={route.serviceId} tab={route.tab ?? "overview"} actions={actions}>
-							{snapshot.error ? (
-								<div className='empty' role='alert'>
-									<p>{snapshot.error}</p>
-									<button onClick={snapshot.refresh}>Retry</button>
-								</div>
-							) : (
-								<p role='status' className='empty'>
-									Loading service data…
-								</p>
-							)}
-						</ServiceDetailShell>
+					) : route.page === "service" ? (
+						<ServicePage
+							serviceId={route.serviceId}
+							service={snapshot.data as UiService | undefined}
+							actions={actions}
+							tab={route.tab}
+							events={events.data}
+							eventError={events.error}
+							error={snapshot.error}
+							onRetry={snapshot.refresh}
+						/>
 					) : snapshot.error ? (
 						<div className='empty' role='alert'>
 							<h1>Unable to load cluster data</h1>
@@ -240,14 +237,6 @@ export const AppView = ({
 									}}
 								/>
 							}
-						/>
-					) : route.page === "service" ? (
-						<ServicePage
-							service={snapshot.data as UiService}
-							actions={actions}
-							tab={route.tab}
-							events={events.data}
-							eventError={events.error}
 						/>
 					) : (
 						<ResourcePage

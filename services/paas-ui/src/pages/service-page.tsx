@@ -13,17 +13,37 @@ import type { ServiceTab } from "../types.ts";
 
 export const ServicePage = ({
 	service,
+	serviceId,
 	events,
 	eventError,
 	tab = "overview",
 	actions,
+	error,
+	onRetry,
 }: {
-	service: UiService;
 	events?: UiServiceEvent[];
 	eventError?: string;
 	tab?: ServiceTab;
 	actions?: ReactNode;
-}) => {
+	error?: string;
+	onRetry?: () => void;
+} & ({ service: UiService; serviceId?: never } | { service?: UiService; serviceId: string })) => {
+	const id = serviceId === undefined ? service.serviceId : serviceId;
+	if (!service || error)
+		return (
+			<ServiceDetailShell serviceId={id} tab={tab} actions={actions}>
+				{error ? (
+					<div className='empty' role='alert'>
+						<p>{error}</p>
+						<button onClick={onRetry}>Retry</button>
+					</div>
+				) : (
+					<p role='status' className='empty'>
+						Loading service data…
+					</p>
+				)}
+			</ServiceDetailShell>
+		);
 	return (
 		<ServiceDetailShell serviceId={service.serviceId} service={service} tab={tab} actions={actions}>
 			{service.descriptorStatus === "unavailable" && (

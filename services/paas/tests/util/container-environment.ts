@@ -11,6 +11,7 @@ import { AuthStore } from "../../src/ingress/auth/auth-store.ts";
 import { ingressTlsDirectory } from "../../src/store/platform-paths.ts";
 import { atomicWriteFile, mkdir, mkdtemp, readFile, rm, writeFile } from "../../src/util/file.ts";
 import { parseYaml, stringifyYaml } from "../../src/util/yaml.ts";
+import { fixtureRegistryAddress, fixtureRegistryHost, fixtureRegistrySubnet } from "../fixtures/registry.ts";
 import { artifactDirectory, TestGit } from "./git.ts";
 import { ImageRetention } from "./image-retention.ts";
 import { TestTailnet } from "./test-tailnet.ts";
@@ -20,8 +21,7 @@ import { waitFor } from "./wait.ts";
 const execute = promisify(execFile);
 const fixtures = resolve(import.meta.dirname, "../fixtures");
 const root = resolve(import.meta.dirname, "../../../..");
-const registryHost = "ghcr.io";
-const registryTrust = `/etc/docker/certs.d/${registryHost}`;
+const registryTrust = `/etc/docker/certs.d/${fixtureRegistryHost}`;
 
 interface UpdateFixture {
 	image: string;
@@ -51,9 +51,7 @@ export class ContainerEnvironment {
 	internalToken = "";
 	private readonly descriptions: Record<string, string> = {};
 	private browserImage = process.env["PLAYWRIGHT_IMAGE"] ?? "homelab-paas/playwright:ci";
-	private originalHosts: string | undefined;
 	private registryTrustCreated = false;
-	private registryAddress?: string;
 	private relay?: { host: string; port: number };
 	private readonly gateway = "homelab-paas/test-gateway:ci";
 	private readonly tailnet = new TestTailnet(this.cluster, (args) => this.docker(args), this.gateway);
@@ -348,7 +346,7 @@ export class ContainerEnvironment {
 			const relay =
 				!options.internet && target.hostname.endsWith(`.internal.${this.domain}`) ? this.relay : undefined;
 			const address =
-				relay?.host ?? (target.hostname === registryHost ? this.registryAddress : undefined) ?? "127.0.0.1";
+				relay?.host ?? (target.hostname === fixtureRegistryHost ? fixtureRegistryAddress : "127.0.0.1");
 			const req = httpsRequest(
 				url,
 				{
@@ -494,24 +492,32 @@ export class ContainerEnvironment {
 			.filter(Boolean);
 		if (networks.length) await attempt(() => this.docker(["network", "rm", ...networks]));
 		// Image IDs are shared test inputs; keep their bytes available for later tests.
-		const hosts = this.originalHosts;
-		if (hosts !== undefined) await attempt(() => writeFile("/etc/hosts", hosts));
 		if (this.registryTrustCreated) await attempt(() => rm(registryTrust, { recursive: true }));
 		if (failures.length) throw new AggregateError(failures, "Test cluster cleanup failed");
 	}
 
 	private async prepareUpdate(candidateTarget = "replacement"): Promise<UpdateFixture> {
-		// Docker resolves the production-shaped reference entirely within this disposable runner.
+		// The runner installs this address before dockerd starts so its resolver never sees public GHCR.
+		const addresses = await lookup(fixtureRegistryHost, { all: true });
+		if (addresses.length !== 1 || addresses[0]?.address !== fixtureRegistryAddress)
+			throw new Error("The fixture registry must resolve to the private registry address");
 		const tlsDirectory = join(this.directory, "registry-tls");
-		const tls = await createTls(tlsDirectory, registryHost, true);
+		const tls = await createTls(tlsDirectory, fixtureRegistryHost, true);
 		await mkdir("/etc/docker/certs.d", { recursive: true });
 		await mkdir(registryTrust);
 		this.registryTrustCreated = true;
 		await writeFile(join(registryTrust, "ca.crt"), tls.ca);
-		this.originalHosts = await readFile("/etc/hosts");
-		if (this.originalHosts === undefined) throw new Error("The private Engine's hosts file is missing");
-
 		const registry = `${this.cluster}-registry`;
+		await this.docker([
+			"network",
+			"create",
+			"--internal",
+			"--subnet",
+			fixtureRegistrySubnet,
+			"--label",
+			`homelab-paas.cluster=${this.cluster}`,
+			registry,
+		]);
 		await this.docker([
 			"run",
 			"-d",
@@ -519,6 +525,10 @@ export class ContainerEnvironment {
 			registry,
 			"--label",
 			`homelab-paas.cluster=${this.cluster}`,
+			"--network",
+			registry,
+			"--ip",
+			fixtureRegistryAddress,
 			"-e",
 			"REGISTRY_HTTP_ADDR=0.0.0.0:443",
 			"-v",
@@ -529,20 +539,14 @@ export class ContainerEnvironment {
 			"REGISTRY_HTTP_TLS_KEY=/tls/leaf.key",
 			"registry:2",
 		]);
-		this.registryAddress = (
-			await this.docker(["inspect", "-f", "{{.NetworkSettings.IPAddress}}", registry])
-		).trim();
-		await writeFile("/etc/hosts", `${this.originalHosts}\n${this.registryAddress} ${registryHost}\n`);
-		if (!(await lookup(registryHost, { all: true })).every(({ address }) => address === this.registryAddress))
-			throw new Error("The fixture registry must resolve to the private registry container");
 		await waitFor(
 			"fixture registry",
-			async () => (await this.request(`https://${registryHost}/v2/`, "", { ca: tls.ca })).status === 200,
+			async () => (await this.request(`https://${fixtureRegistryHost}/v2/`, "", { ca: tls.ca })).status === 200,
 		);
 
 		const base = `${this.cluster}-paas-base:fixture`;
-		const previous = `${registryHost}/fixture/${this.cluster}:previous`;
-		const candidate = `${registryHost}/fixture/${this.cluster}:replacement`;
+		const previous = `${fixtureRegistryHost}/fixture/${this.cluster}:previous`;
+		const candidate = `${fixtureRegistryHost}/fixture/${this.cluster}:replacement`;
 		await this.docker(["tag", this.paasImage, base]);
 		for (const [tag, version, target] of [
 			[previous, "v1.0.0", "fixture"],

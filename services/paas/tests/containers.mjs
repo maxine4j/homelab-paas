@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { mkdir, rm, writeFile } from "../src/util/file.ts";
+import { fixtureRegistryAddress, fixtureRegistryHost } from "./fixtures/registry.ts";
 import { artifactDirectory } from "./util/git.ts";
 import { waitFor } from "./util/wait.ts";
 
@@ -166,6 +167,9 @@ const deploy = async () => {
 			"-e",
 			`PLAYWRIGHT_IMAGE=${browser}`,
 			...(development ? ["--publish", "127.0.0.1::9443"] : []),
+			...(mode === "e2e" || mode === "all"
+				? ["--add-host", `${fixtureRegistryHost}:${fixtureRegistryAddress}`]
+				: []),
 			...(archive ? ["--mount", `type=bind,source=${resolve(archive)},target=${mountedArchive},readonly`] : []),
 			image,
 			"dockerd",
