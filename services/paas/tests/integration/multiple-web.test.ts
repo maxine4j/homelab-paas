@@ -1,7 +1,6 @@
 import { expect, test } from "vitest";
 
-import { AuthService } from "../../src/ingress/auth/auth-service.ts";
-import { JwtClient } from "../../src/ingress/auth/jwt-client.ts";
+import { authorizeWorkload } from "../../src/ingress/auth/auth-service.ts";
 import { readFile } from "../../src/util/file.ts";
 import { testConfig } from "../../src/util/test/config.ts";
 import { parseYaml } from "../../src/util/yaml.ts";
@@ -71,26 +70,17 @@ test.each([false, true])(
 					.map((container) => container.Id);
 			const ids = workloadIds();
 			expect(ids).toHaveLength(2);
-			const auth = new AuthService(
-				{
-					getLoginUrl: () => "",
-					fetchAccessToken: async () => "",
-					fetchUserDetails: async () => ({ userId: "Alice" }),
-				},
-				new JwtClient(config, Date.now),
-				config,
-				() => "nonce",
-				paas.endpoints,
-			);
-			expect(await auth.authorize("demo", undefined, "app.demo;v2-internet-anonymous-web")).toBe("allowed");
-			expect(await auth.authorize("admin.demo", undefined, "admin.demo;v2-internet-session-web")).toBe("login");
+			const authorize = (id: string, binding: string) =>
+				authorizeWorkload(paas.endpoints, "internet", id, binding, () => undefined);
+			expect(await authorize("demo", "app.demo;v2-internet-anonymous-web")).toBe("allowed");
+			expect(await authorize("admin.demo", "admin.demo;v2-internet-session-web")).toBe("login");
 			await git.commit({ "demo.sd.yaml": descriptor("admin") });
 			await paas.refresh.refreshAll();
 			expect(await paas.checkpoints.read("demo")).toMatchObject({ phase: "ready" });
 			expect(workloadIds()).toEqual(ids);
-			expect(await auth.authorize("demo", undefined, "app.demo;v2-internet-anonymous-web")).toBe("missing");
-			expect(await auth.authorize("demo", undefined, "admin.demo;v2-internet-session-web")).toBe("login");
-			expect(await auth.authorize("app.demo", undefined, "app.demo;v2-internet-anonymous-web")).toBe("allowed");
+			expect(await authorize("demo", "app.demo;v2-internet-anonymous-web")).toBe("missing");
+			expect(await authorize("demo", "admin.demo;v2-internet-session-web")).toBe("login");
+			expect(await authorize("app.demo", "app.demo;v2-internet-anonymous-web")).toBe("allowed");
 			const endpoints = await paas.endpoints.getAll();
 			expect(
 				Object.entries(endpoints)
@@ -98,15 +88,15 @@ test.each([false, true])(
 					.map(([id]) => id),
 			).toEqual(["admin.demo"]);
 			const text = (await readFile(`${directory}/state/rds-https.yaml`))!;
-			expect(text).toContain("admin.demo.example.test");
-			expect(text).toContain("app.demo.example.test");
+			expect(text).toContain("admin--demo.public.example.test");
+			expect(text).toContain("app--demo.public.example.test");
 			const document = parseYaml(text, "routes") as {
 				resources: { virtual_hosts: { name: string; domains: string[] }[] }[];
 			};
 			const hosts = document.resources.flatMap(({ virtual_hosts }) => virtual_hosts);
 			expect(
 				hosts
-					.filter((host) => host.name !== "redirect" && host.domains.includes("demo.example.test"))
+					.filter((host) => host.name !== "redirect" && host.domains.includes("demo.public.example.test"))
 					.map((host) => host.name),
 			).toEqual(["admin.demo"]);
 			const restarted = await inProcessPaas(

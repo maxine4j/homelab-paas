@@ -6,6 +6,7 @@ import { INGRESS_HTTP_PORT, INGRESS_HTTPS_PORT, resourceHostnames } from "../ing
 import type { IInternetIngressProxy } from "../ingress/internet-ingress-proxy.ts";
 import { platformAuthPaths } from "../ingress/platform-http.ts";
 import { selectPlatformIngress } from "../ingress/platform-ingress.ts";
+import { hasPublishedInternetRoutes } from "../ingress/public-routing-intent.ts";
 import type { PlatformAuthority, PlatformIngress } from "../ingress/types.ts";
 import { routeBinding, routeBindingHeader } from "../reconciler/networking/route-binding.ts";
 import type { Endpoint } from "../reconciler/networking/types.ts";
@@ -62,14 +63,13 @@ export class EnvoyService implements IEnvoyService {
 		const services = this.config.getServices();
 		const eligible = Object.entries(endpoints)
 			.filter(([id]) => {
-				const serviceId = id.split(".").at(1);
-				return serviceId !== undefined && Object.hasOwn(services, serviceId);
+				const [resource, service, extra] = id.split(".");
+				return resource && service && extra === undefined && Object.hasOwn(services, service);
 			})
 			.sort(([a], [b]) => a.localeCompare(b));
 		const internet = eligible.filter(([, endpoint]) => endpoint.network === "internet");
-		const tailscale = gatewayAddress && gatewayReady
-			? eligible.filter(([, endpoint]) => endpoint.network === "tailscale")
-			: [];
+		const tailscale =
+			gatewayAddress && gatewayReady ? eligible.filter(([, endpoint]) => endpoint.network === "tailscale") : [];
 		const entries = [...internet, ...tailscale].sort(([a], [b]) => a.localeCompare(b));
 		for (const [, endpoint] of entries) {
 			if (
@@ -137,7 +137,7 @@ export class EnvoyService implements IEnvoyService {
 			})),
 			...workloadClusters,
 		];
-		await this.setPublicBindings?.(internet.length > 0);
+		await this.setPublicBindings?.(hasPublishedInternetRoutes(endpoints, services));
 		await this.client.apply(
 			{
 				clusters,
@@ -319,10 +319,15 @@ export class EnvoyService implements IEnvoyService {
 	) {
 		const { baseDomain } = this.config.getIngressConfig();
 		const peerAddress = {
-			request_headers_to_add: [{
-				header: { key: passkeyClientAddressHeader, value: "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%" },
-				append_action: "OVERWRITE_IF_EXISTS_OR_ADD",
-			}],
+			request_headers_to_add: [
+				{
+					header: {
+						key: passkeyClientAddressHeader,
+						value: "%DOWNSTREAM_DIRECT_REMOTE_ADDRESS_WITHOUT_PORT%",
+					},
+					append_action: "OVERWRITE_IF_EXISTS_OR_ADD",
+				},
+			],
 		};
 		const authHost = (authority: PlatformAuthority) => {
 			const cluster = platformCluster(authority.network);
@@ -348,17 +353,23 @@ export class EnvoyService implements IEnvoyService {
 			return [
 				...(platform.internalAuth?.network === "tailscale" ? [authHost(platform.internalAuth)] : []),
 				...(platform.management?.network === "tailscale"
-					? [{
-						name: "management",
-						domains: [platform.management.authority],
-						typed_per_filter_config: authDisabled,
-						routes: [
-							this.liveRoute(cluster),
-							this.lifecycleRoute(cluster),
-							{ match: { path: "/auth/passkey/options" }, route: { cluster, timeout: requestTimeout }, ...peerAddress },
-							{ match: { prefix: "/" }, route: { cluster, timeout: requestTimeout } },
-						],
-					}]
+					? [
+							{
+								name: "management",
+								domains: [platform.management.authority],
+								typed_per_filter_config: authDisabled,
+								routes: [
+									this.liveRoute(cluster),
+									this.lifecycleRoute(cluster),
+									{
+										match: { path: "/auth/passkey/options" },
+										route: { cluster, timeout: requestTimeout },
+										...peerAddress,
+									},
+									{ match: { prefix: "/" }, route: { cluster, timeout: requestTimeout } },
+								],
+							},
+						]
 					: []),
 			];
 		};
@@ -408,7 +419,13 @@ export class EnvoyService implements IEnvoyService {
 				...workloads.flatMap(([id, endpoint]) => resourceHostnames(id, endpoint, baseDomain)),
 			].flatMap((hostname) => [hostname, `${hostname}:${INGRESS_HTTP_PORT}`]);
 			return domains.length
-				? [{ name: "redirect", domains, routes: [{ match: { prefix: "/" }, redirect: { https_redirect: true } }] }]
+				? [
+						{
+							name: "redirect",
+							domains,
+							routes: [{ match: { prefix: "/" }, redirect: { https_redirect: true } }],
+						},
+					]
 				: [];
 		};
 		const gatewayHealth = (port: number) => ({
@@ -417,38 +434,42 @@ export class EnvoyService implements IEnvoyService {
 			routes: [{ match: { path: "/_paas/tailscale-ready" }, direct_response: { status: 204 } }],
 		});
 		return [
-			...(entries.length ? [{
-				"@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
-				name: "http",
-				address: socket("0.0.0.0", INGRESS_HTTP_PORT),
-				filter_chains: [
-					{
-						filters: [
-							manager("redirect", redirectHosts("internet", entries), [router]),
-						],
-					},
-				],
-			},
-			{
-				"@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
-				name: "https",
-				address: socket("0.0.0.0", INGRESS_HTTPS_PORT),
-				filter_chains: [
-					{
-						transport_socket: tlsTransport,
-						filters: [
-							manager(
-								"https",
-								[
-									...platformHosts("internet"),
-									...entries.flatMap(([id, endpoint]) => this.resourceHosts(id, endpoint)),
-								],
-								[this.authorizationFilter("internet"), router],
-							),
-						],
-					},
-				],
-			}] : []),
+			...(entries.length
+				? [
+						{
+							"@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
+							name: "http",
+							address: socket("0.0.0.0", INGRESS_HTTP_PORT),
+							filter_chains: [
+								{
+									filters: [manager("redirect", redirectHosts("internet", entries), [router])],
+								},
+							],
+						},
+						{
+							"@type": "type.googleapis.com/envoy.config.listener.v3.Listener",
+							name: "https",
+							address: socket("0.0.0.0", INGRESS_HTTPS_PORT),
+							filter_chains: [
+								{
+									transport_socket: tlsTransport,
+									filters: [
+										manager(
+											"https",
+											[
+												...platformHosts("internet"),
+												...entries.flatMap(([id, endpoint]) =>
+													this.resourceHosts(id, endpoint),
+												),
+											],
+											[this.authorizationFilter("internet"), router],
+										),
+									],
+								},
+							],
+						},
+					]
+				: []),
 			...(gatewayAddress
 				? [
 						{

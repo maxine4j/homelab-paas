@@ -321,6 +321,7 @@ function fixture() {
 		const config = testConfig({
 			services: services,
 			reconciliation: deps.retry,
+			dns: { digitalOcean: { apiToken: "secret" } },
 		});
 		return new ReconcilerService(
 			config,
@@ -336,7 +337,7 @@ function fixture() {
 			deps.now,
 			{ type: "worker", lifecycle: "deployment", reconcile: reconcileWorker },
 			{ append: appendEvent, list: async () => [] },
-			new EventDiagnostics(testConfig()),
+			new EventDiagnostics(config),
 			bus,
 			{ reconciliation },
 			{ reconcile: reconcileStatic },
@@ -856,7 +857,6 @@ test.each([
 	{ ...descriptor.resources, queue: { type: "rabbitmq", image: "rabbitmq:4" } },
 	{},
 	{ app: { ...descriptor.resources.app, replicas: 2 } },
-	{ app: { ...descriptor.resources.app, ingress: { network: "internet", auth: true, port: 8080 } } },
 	{ app: { ...descriptor.resources.app, egress: ["other"] } },
 ])("rejects unsupported runtime capabilities before changing any workloads: %j", async (resources) => {
 	const f = fixture();

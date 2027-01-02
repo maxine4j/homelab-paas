@@ -68,7 +68,7 @@ test.each([
 	expect(policy.staticEndpoint({ ...site, ingress })).toMatchObject(ingress);
 });
 
-test("semantic equality normalizes absent primary, static and null healthcheck without depending on object order", () => {
+test("semantic equality normalizes absent static and null healthcheck without depending on object order", () => {
 	const expected: Endpoint = {
 		address: "10.0.0.2",
 		port: 80,
@@ -81,6 +81,7 @@ test("semantic equality normalizes absent primary, static and null healthcheck w
 		policy.matches(expected, {
 			network: "internet" as const,
 			auth: true,
+			primary: true,
 			port: 80,
 			address: "10.0.0.2",
 			healthcheckPath: null,

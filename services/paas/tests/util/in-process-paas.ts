@@ -188,6 +188,8 @@ export const inProcessPaas = async (
 		checkpoints,
 		events,
 		health,
+		undefined,
+		() => networking.getLoginRoutes(),
 	);
 	const cache = new CachedPaasUiService(
 		inspection,

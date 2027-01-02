@@ -10,7 +10,6 @@ import { IngressDnsPolicy } from "../../src/ingress/dns/ingress-dns-policy.ts";
 import { IngressDnsReconciler } from "../../src/ingress/dns/ingress-dns-reconciler.ts";
 import { IngressDnsSnapshotReader } from "../../src/ingress/dns/ingress-dns-snapshot-reader.ts";
 import { IngressDnsStore } from "../../src/ingress/dns/ingress-dns-store.ts";
-import type { DnsAction } from "../../src/ingress/dns/types.ts";
 import { PlatformAdmission } from "../../src/ingress/platform-admission.ts";
 import { selectPlatformIngress } from "../../src/ingress/platform-ingress.ts";
 import { EndpointsStore } from "../../src/reconciler/networking/endpoints-store.ts";
@@ -19,7 +18,6 @@ import type { Endpoint } from "../../src/reconciler/networking/types.ts";
 import { atomicWriteFile, mkdtemp, readFile, rm, type FileWriter } from "../../src/util/file.ts";
 import type { ISleep } from "../../src/util/sleep.ts";
 import { testConfig } from "../../src/util/test/config.ts";
-import { stringifyYaml } from "../../src/util/yaml.ts";
 import { MockHttpServer } from "../util/http-server.ts";
 
 const zone = "example.test";
@@ -67,14 +65,7 @@ const setup = async (initial: Record<number, Row>, initialPublicAddress?: string
 	const config = testConfig({
 		services: { demo: { remote: "https://example.test/demo", descriptorPath: "paas.yaml" } },
 	});
-	const tls = config.getTlsConfig()!;
-	let enabled = true;
 	let publicAddress = initialPublicAddress;
-	config.getTlsConfig = () => ({
-		...tls,
-		dns: { ...tls.dns, reconcileTailscale: enabled, reconcileIngress: initialPublicAddress !== undefined },
-	});
-	let gatewayEnabled = true;
 	let gateway: UiTailscaleStatus = {
 		state: "enrolled",
 		reason: "ready",
@@ -122,7 +113,6 @@ const setup = async (initial: Record<number, Row>, initialPublicAddress?: string
 		() => network.getConfirmedDnsRoutes(),
 		() => endpoints.getAll(),
 		async (service) => paused.has(service),
-		() => gatewayEnabled,
 		() => gateway,
 		{ discover: async () => publicAddress },
 	);
@@ -163,15 +153,6 @@ const setup = async (initial: Record<number, Row>, initialPublicAddress?: string
 		setPublicAddress: (address: string | undefined) => {
 			publicAddress = address;
 		},
-		disable: () => {
-			enabled = false;
-		},
-		disableGateway: () => {
-			gatewayEnabled = false;
-			gateway = { ...gateway, state: "disabled", reason: "disabled", forwardingReady: false, addresses: [] };
-		},
-		actions: (actions: DnsAction[]) =>
-			atomicWriteFile(join(directory, "ingress-dns-actions.yaml"), stringifyYaml({ actions })),
 		close: async () => {
 			await Promise.all(workers.map((dns) => dns.stop()));
 			await server.close();
@@ -184,371 +165,131 @@ const pass = async (worker: IngressDnsReconciler) => {
 	worker.trigger();
 	await worker.settle();
 };
-const intent = (primary: "web" | "site" = "web") =>
-	new Map([
-		["web.demo", "tailscale"],
-		["site.demo", "internet"],
-		["demo", primary === "web" ? "tailscale" : "internet"],
-	] as const);
-
-test("publishes exact public resource names and aliases over a wildcard pointing to Tailscale", async () => {
-	const wildcard = row("*", "CNAME", `${zone}.`);
-	const management = row("@", "A", "100.64.0.8", 300);
+test("publishes exact hosts and withdraws public auth through workload policy and pause changes", async () => {
 	const edge = "192.0.2.40";
-	const f = await setup({ 1: wildcard, 2: management, 3: row("auth", "CNAME", `${zone}.`) }, edge);
+	const wildcard = row("*", "CNAME", "edge.example.org.");
+	const f = await setup({ 1: wildcard }, edge);
 	const dns = f.worker();
+	const target = (name: string) => [...f.records.values()].find((record) => record.name === name);
 	try {
-		const ingress = f.config.getIngressConfig();
-		f.config.getIngressConfig = () => ({ ...ingress, management: { network: "tailscale" } });
-		f.disable();
 		await f.network.setGatewayAddress("172.20.0.2", async () => true);
-		await f.network.routeTo("web.demo", { ...web, auth: true });
+		await pass(dns);
+		expect(target("paas.internal")).toEqual(row("paas.internal", "A", "100.64.0.8", 300));
+		expect(target("auth.internal")).toEqual(row("auth.internal", "A", "100.64.0.8", 300));
+		expect(target("auth.public")).toBeUndefined();
+
+		await f.network.routeTo("web.demo", web);
 		await f.network.routeTo("site.demo", { ...web, network: "tailscale", static: true, primary: false });
 		await pass(dns);
-		expect([...f.records.values()]).toEqual(
-			expect.arrayContaining([
-				wildcard,
-				management,
-				row("auth", "A", edge, 300),
-				row("web.demo", "A", edge, 300),
-				row("demo", "A", edge, 300),
-				row("site.demo", "A", "100.64.0.8", 300),
-			]),
-		);
-		expect(dns.getStatus(`demo.${zone}`).code).toBe("verified");
-		const before = new Map(f.records);
-		f.setPublicAddress("192.0.2.41");
-		await pass(dns);
-		expect(f.records).toEqual(
-			new Map(
-				[...before].map(([id, record]) => [
-					id,
-					record.data === edge ? { ...record, data: "192.0.2.41" } : record,
-				]),
-			),
-		);
-		const updated = new Map(f.records);
-		f.setPublicAddress(undefined);
-		await pass(dns);
-		expect(f.records).toEqual(updated);
-		expect(dns.getStatus(`demo.${zone}`).code).toBe("provider-retry");
-	} finally {
-		await f.close();
-	}
-});
+		expect(target("web--demo.public")).toEqual(row("web--demo.public", "A", edge, 300));
+		expect(target("demo.public")).toEqual(row("demo.public", "A", edge, 300));
+		expect(target("site--demo.internal")).toEqual(row("site--demo.internal", "A", "100.64.0.8", 300));
+		expect(target("auth.public")).toBeUndefined();
 
-test("waits for targeted withdrawal, restores exact baselines, and cleans up confirmed lifecycle changes", async () => {
-	const untouched = {
-		1: row("@", "NS", "ns1.example.test."),
-		3: row("site.demo", "A", "192.0.2.3"),
-		5: row("@", "MX", "mail.example.test."),
-		6: row("auth", "A", "192.0.2.6"),
-		7: row("_acme-challenge", "TXT", "fixture"),
-	};
-	const f = await setup({
-		...untouched,
-		2: row("demo", "A", "192.0.2.2"),
-		4: row("web.demo", "CNAME", "edge.other.test."),
-	});
-	const dns = f.worker();
-	const terminated = Promise.withResolvers<void>();
-	const entered = Promise.withResolvers<void>();
-	try {
+		await f.network.routeTo("web.demo", { ...web, auth: true });
+		await pass(dns);
+		expect(target("auth.public")).toEqual(row("auth.public", "A", edge, 300));
+		expect(dns.getStatus(`auth.public.${zone}`).code).toBe("verified");
+
 		await f.network.routeTo("web.demo", web);
-		await f.network.routeTo("site.demo", { ...web, static: true, primary: false });
 		await pass(dns);
-		expect(f.journal.every((event) => event.startsWith("xDS"))).toBe(true);
-		f.setRevoke(async () => {
-			entered.resolve();
-			await terminated.promise;
-			f.journal.push("terminated");
-		});
-		const cutover = f.network.prepareIngress("demo", ["web"], true, intent());
-		await entered.promise;
-		// Read-only observation while the barrier is pending.
-		const early = f.worker();
-		await pass(early);
-		await early.stop();
-		expect(f.journal.every((event) => event.startsWith("xDS"))).toBe(true);
-		terminated.resolve();
-		await cutover;
-		await f.network.setGatewayAddress("172.20.0.2", async () => true);
-		await f.network.routeTo("web.demo", { ...web, network: "tailscale" });
-		await pass(dns);
-		expect((await f.store.read()).owners).toEqual([]);
-		const adopt: DnsAction[] = [
-			{
-				id: "web",
-				action: "adopt",
-				zone,
-				name: `web.demo.${zone}`,
-				expected: [{ id: 4, type: "CNAME", data: "edge.other.test", ttl: 7200 }],
-			},
-			{
-				id: "alias",
-				action: "adopt",
-				zone,
-				name: `demo.${zone}`,
-				expected: [{ id: 2, type: "A", data: "192.0.2.2", ttl: 7200 }],
-			},
-		];
-		await f.actions(adopt);
-		await pass(dns);
-		const writes = () => f.journal.filter((event) => /^(POST|PUT|DELETE)/.test(event));
-		expect(writes()).toEqual([
-			"DELETE example.test 4 web.demo CNAME",
-			"POST example.test 20 web.demo A",
-			"PUT example.test 2 demo A",
-		]);
-		expect(f.journal.indexOf("terminated")).toBeLessThan(f.journal.indexOf(writes()[0]!));
-		const deployed = f.applied.mock.calls.length;
-		await pass(dns);
-		expect(writes()).toHaveLength(3);
-		expect(f.applied).toHaveBeenCalledTimes(deployed);
+		expect(target("auth.public")).toBeUndefined();
+		expect(target("web--demo.public")).toEqual(row("web--demo.public", "A", edge, 300));
 
-		f.setAddresses(["fd7a:115c:a1e0::8"]);
+		await f.network.routeTo("web.demo", { ...web, auth: true });
 		await pass(dns);
-		expect(writes().slice(3)).toEqual([
-			"POST example.test 21 web.demo AAAA",
-			"DELETE example.test 20 web.demo A",
-			"POST example.test 22 demo AAAA",
-			"DELETE example.test 2 demo A",
-		]);
-		await f.network.prepareIngress("demo", ["web"], false, intent("site"));
-		await f.network.routeTo("site.demo", { ...web, static: true });
-		await pass(dns);
-		expect(writes().slice(7)).toEqual(["POST example.test 23 demo A", "DELETE example.test 22 demo AAAA"]);
-		expect(f.records.get(23)).toEqual(row("demo", "A", "192.0.2.2"));
-
+		expect(target("auth.public")).toBeDefined();
 		f.paused.add("demo");
 		await f.network.withdraw("demo");
 		await pass(dns);
-		expect(writes().slice(9)).toEqual([
-			"DELETE example.test 21 web.demo AAAA",
-			"POST example.test 24 web.demo CNAME",
-		]);
-		expect((await f.store.read()).owners).toEqual([]);
-		expect(f.records.get(24)).toEqual(row("web.demo", "CNAME", "edge.other.test."));
-
-		f.paused.delete("demo");
-		await f.network.routeTo("site.demo", { ...web, static: true });
-		await f.network.routeTo("web.demo", { ...web, network: "tailscale", primary: false });
-		await pass(dns);
-		expect(writes()).toHaveLength(11);
-		await f.actions([
-			...adopt,
-			{ ...adopt[0]!, id: "resume-web", expected: [{ ...adopt[0]!.expected[0]!, id: 24 }] },
-		]);
-		await pass(dns);
-		f.disableGateway();
-		await f.network.setGatewayAddress(undefined);
-		await pass(dns);
-		expect(writes().slice(11)).toEqual([
-			"DELETE example.test 24 web.demo CNAME",
-			"POST example.test 25 web.demo AAAA",
-			"DELETE example.test 25 web.demo AAAA",
-			"POST example.test 26 web.demo CNAME",
-		]);
-		for (const [id, record] of Object.entries(untouched)) expect(f.records.get(Number(id))).toEqual(record);
+		expect([...f.records.values()].map(({ name }) => name)).toEqual(["*", "paas.internal", "auth.internal"]);
+		expect(f.records.get(1)).toEqual(wildcard);
 	} finally {
-		terminated.resolve();
 		await f.close();
 	}
 });
 
-test("preflights public wildcard siblings and leaves a missing public return pending", async () => {
-	const f = await setup({ 1: row("*", "A", "192.0.2.1"), 2: row("*", "AAAA", "2001:db8::1") });
+test("waits for old public route withdrawal then restores owned baselines and publishes new tailnet names", async () => {
+	const baseline = row("web--demo.public", "A", "192.0.2.2");
+	const f = await setup({ 1: baseline }, "192.0.2.40");
 	const dns = f.worker();
+	const blocked = Promise.withResolvers<void>();
+	const revoking = Promise.withResolvers<void>();
 	try {
 		await f.network.setGatewayAddress("172.20.0.2", async () => true);
-		await f.network.prepareIngress("demo", ["web"], false, intent("site"));
-		await f.network.routeTo("site.demo", { ...web, static: true });
-		await f.network.routeTo("web.demo", { ...web, network: "tailscale", primary: false });
+		await f.network.routeTo("web.demo", { ...web, auth: true });
 		await pass(dns);
-		expect(f.records.size).toBe(2);
-		f.records.set(3, row("demo", "A", "192.0.2.3"));
-		f.records.set(4, row("*.demo", "CNAME", "edge.other.test."));
-		await pass(dns);
-		expect(f.records.get(20)).toEqual(row("web.demo", "A", "100.64.0.8", 300));
+		expect(f.records.get(1)).toEqual({ ...baseline, data: "192.0.2.40", ttl: 300 });
 
-		f.records.delete(4);
-		await f.network.prepareIngress(
+		f.setRevoke(async () => {
+			revoking.resolve();
+			await blocked.promise;
+		});
+		const cutover = f.network.prepareIngress(
 			"demo",
-			[],
-			false,
-			new Map([
-				["web.demo", "internet"],
-				["site.demo", "internet"],
-				["demo", "internet"],
-			]),
-		);
-		await f.network.routeTo("web.demo", { ...web, primary: false });
-		await pass(dns);
-		expect(f.records.has(20)).toBe(true);
-		expect((await f.store.read()).owners).toHaveLength(1);
-		f.records.set(4, row("*.demo", "CNAME", "edge.other.test."));
-		await pass(dns);
-		expect(f.records.has(20)).toBe(false);
-		expect((await f.store.read()).owners).toEqual([]);
-
-		await f.network.prepareIngress("demo", ["web"], false, intent("site"));
-		await f.network.routeTo("web.demo", { ...web, network: "tailscale", primary: false });
-		await pass(dns);
-		expect(f.records.get(21)?.data).toBe("100.64.0.8");
-		f.disable();
-		await pass(dns);
-		expect(f.records.has(21)).toBe(false);
-		expect(f.applied.mock.lastCall?.[0]["web.demo"]?.network).toBe("tailscale");
-	} finally {
-		await f.close();
-	}
-});
-
-test("recovers partial failures and ambiguous updates without deployment churn, and requires adoption for lost create receipts", async () => {
-	const f = await setup({ 1: row("*", "A", "192.0.2.1") });
-	const retry = Promise.withResolvers<void>();
-	const sleep = vi.fn<ISleep>(() => retry.promise);
-	const first = f.worker({ sleep });
-	try {
-		await f.network.setGatewayAddress("172.20.0.2", async () => true);
-		await f.network.prepareIngress("demo", ["web"], false, new Map([["web.demo", "tailscale"]]));
-		await f.network.routeTo("web.demo", { ...web, network: "tailscale", primary: false });
-		const deployments = f.applied.mock.calls.length;
-		f.setAddresses(["100.64.0.8", "fd7a:115c:a1e0::8"]);
-		f.setRejection((_method, record) =>
-			record?.type === "AAAA" ? new Response(null, { status: 429, headers: { "Retry-After": "3" } }) : undefined,
-		);
-		await pass(first);
-		expect(sleep).toHaveBeenCalledWith(3000, expect.any(AbortSignal));
-		expect(f.records.get(20)?.type).toBe("A");
-		expect(f.records.has(21)).toBe(false);
-		f.setRejection(() => undefined);
-		retry.resolve();
-		await vi.waitFor(() => expect(f.records.get(21)?.type).toBe("AAAA"));
-		await first.settle();
-		await first.stop();
-
-		f.setAddresses(["100.64.0.9", "fd7a:115c:a1e0::8"]);
-		const disconnect: typeof fetch = async (url, init) => {
-			const response = await fetch(url, init);
-			if (init?.method === "PUT") {
-				await response.body?.cancel();
-				throw new DOMException("fixture timeout after commit", "TimeoutError");
-			}
-			return response;
-		};
-		const timedOut = f.worker({ request: disconnect });
-		await pass(timedOut);
-		expect((await f.store.read()).owners[0]?.pending).toMatchObject({ kind: "update", id: 20 });
-		await timedOut.stop();
-		const recovered = f.worker();
-		await pass(recovered);
-		expect(f.journal.filter((event) => event.startsWith("PUT"))).toEqual(["PUT example.test 20 web.demo A"]);
-		expect((await f.store.read()).owners[0]?.pending).toBeUndefined();
-		expect(f.applied).toHaveBeenCalledTimes(deployments);
-
-		// Lose a local commit after an acknowledged create on a second exact name.
-		await f.network.prepareIngress(
-			"demo",
-			["web", "site"],
-			false,
+			["web"],
+			true,
 			new Map([
 				["web.demo", "tailscale"],
-				["site.demo", "tailscale"],
+				["demo", "tailscale"],
 			]),
 		);
-		await f.network.routeTo("site.demo", { ...web, static: true, network: "tailscale", primary: false });
-		let failed = false;
-		const crash = f.worker({
-			write: async (path, value, options) => {
-				if (!failed && f.records.has(22)) {
-					failed = true;
-					throw new Error("fixture state commit interrupted");
-				}
-				await atomicWriteFile(path, value, options);
-			},
-		});
-		await pass(crash);
-		await crash.stop();
-		const writesBeforeRecovery = f.journal.length;
-		await pass(recovered);
-		expect(f.journal).toHaveLength(writesBeforeRecovery);
-		const site = `site.demo.${zone}`;
-		const adopt: DnsAction = {
-			id: "adopt-site",
-			zone,
-			name: site,
-			action: "adopt",
-			expected: [{ id: 22, type: "A", data: "100.64.0.9", ttl: 300 }],
-		};
-		await f.actions([adopt]);
-		await pass(recovered);
-		expect(f.records.get(23)?.type).toBe("AAAA");
-
-		const records = (await f.store.read()).owners.find(({ name }) => name === site)!.records;
-		f.records.set(22, { ...f.records.get(22)!, ttl: 351 });
-		await f.actions([adopt, { ...adopt, id: "stale-handoff", action: "handoff", expected: records }]);
-		await pass(recovered);
-		expect((await f.store.read()).actions["stale-handoff"]).toBe("stale");
-		expect(f.records.get(22)?.ttl).toBe(351);
-		const handoff = {
-			...adopt,
-			id: "handoff",
-			action: "handoff",
-			expected: [...records.filter(({ id }) => id !== 22), { ...adopt.expected[0]!, ttl: 351 }],
-		} satisfies DnsAction;
-		await f.actions([adopt, handoff]);
-		await pass(recovered);
-		expect((await f.store.read()).owners.find(({ name }) => name === site)?.held).toBe(true);
-		f.records.set(99, f.records.get(22)!);
-		f.records.delete(22);
-		const resume = {
-			...handoff,
-			id: "resume",
-			action: "resume",
-			expected: handoff.expected.map((record) => (record.id === 22 ? { ...record, id: 99 } : record)),
-		} satisfies DnsAction;
-		const writeCount = f.journal.length;
-		await f.actions([adopt, handoff, resume]);
-		await pass(recovered);
-		expect((await f.store.read()).actions["resume"]).toBe("applied");
-		expect(f.journal).toHaveLength(writeCount);
-		expect(f.records.get(99)?.ttl).toBe(351);
-
-		f.config.getServices = () => ({});
-		await f.network.pruneServices(() => false);
-		await pass(recovered);
-		expect(f.records.has(20)).toBe(false);
-		expect(f.records.has(21)).toBe(false);
-		expect(f.records.has(99)).toBe(true);
+		await revoking.promise;
+		const before = new Map(f.records);
+		const early = f.worker();
+		await pass(early);
+		await early.stop();
+		expect(f.records).toEqual(before);
+		blocked.resolve();
+		await cutover;
+		await f.network.routeTo("web.demo", { ...web, auth: true, network: "tailscale" });
+		await pass(dns);
+		expect(f.records.get(1)).toEqual(baseline);
+		expect([...f.records.values()]).toEqual(
+			expect.arrayContaining([
+				row("web--demo.internal", "A", "100.64.0.8", 300),
+				row("demo.internal", "A", "100.64.0.8", 300),
+			]),
+		);
+		expect([...f.records.values()].some(({ name }) => name === "auth.public" || name === "demo.public")).toBe(
+			false,
+		);
 	} finally {
+		blocked.resolve();
 		await f.close();
 	}
 });
 
-test("retains and recovers a cleanup journal when the provider commits a delete before failing", async () => {
-	const f = await setup({ 1: row("*", "A", "192.0.2.1") });
+test("keeps a public address while discovery is uncertain and recovers a committed withdrawal", async () => {
+	const f = await setup({}, "192.0.2.40");
 	const dns = f.worker();
 	try {
-		await f.network.setGatewayAddress("172.20.0.2", async () => true);
-		await f.network.prepareIngress("demo", ["web"], false, new Map([["web.demo", "tailscale"]]));
-		await f.network.routeTo("web.demo", { ...web, network: "tailscale", primary: false });
+		await f.network.routeTo("web.demo", { ...web, auth: true });
 		await pass(dns);
-		expect(f.records.get(20)?.data).toBe("100.64.0.8");
-
-		f.setReply((method) => (method === "DELETE" ? new Response(null, { status: 503 }) : undefined));
-		await f.network.prepareIngress("demo", [], false, new Map([["web.demo", "internet"]]));
-		await f.network.routeTo("web.demo", { ...web, primary: false });
+		const initial = new Map(f.records);
+		f.setPublicAddress(undefined);
 		await pass(dns);
-		expect(f.records.has(20)).toBe(false);
-		expect((await f.store.read()).owners[0]?.pending).toEqual({ kind: "delete", id: 20 });
+		expect(f.records).toEqual(initial);
+		expect(dns.getStatus(`auth.public.${zone}`).code).toBe("provider-retry");
 		await dns.stop();
 
-		const restarted = f.worker();
-		await pass(restarted);
-		expect((await f.store.read()).owners).toEqual([]);
-		expect(f.journal.filter((event) => event.startsWith("DELETE"))).toEqual(["DELETE example.test 20 web.demo A"]);
-		expect(f.records.get(1)).toEqual(row("*", "A", "192.0.2.1"));
+		f.setPublicAddress("192.0.2.40");
+		f.setReply((method) => (method === "DELETE" ? new Response(null, { status: 503 }) : undefined));
+		await f.network.routeTo("web.demo", web);
+		const fail = f.worker();
+		await pass(fail);
+		expect((await f.store.read()).owners.find(({ name }) => name === `auth.public.${zone}`)?.pending?.kind).toBe(
+			"delete",
+		);
+		expect([...f.records.values()].some(({ name }) => name === "auth.public")).toBe(false);
+		await fail.stop();
+		f.setReply(() => undefined);
+		const recovered = f.worker();
+		await pass(recovered);
+		expect((await f.store.read()).owners.some(({ name }) => name === `auth.public.${zone}`)).toBe(false);
+		expect(f.journal.filter((event) => event.startsWith("DELETE") && event.includes("auth.public"))).toHaveLength(
+			1,
+		);
 	} finally {
 		await f.close();
 	}
