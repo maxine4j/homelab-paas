@@ -12,6 +12,7 @@ import { z } from "zod";
 
 import type { IChangeBus } from "../events/change-bus.ts";
 import type { GitFileSource } from "../git/types.ts";
+import { dnsName, inZone, isTailnetAddress, normalizeAddress, normalizeName } from "../ingress/dns/record-schema.ts";
 import { createLogger } from "../util/logger.ts";
 import { parseYaml } from "../util/yaml.ts";
 import { ConfigRevisionConflict, type IConfigStore } from "./config-store.ts";
@@ -41,6 +42,7 @@ export interface IPaasConfig {
 	getIngressConfig(): PlatformConfig["ingress"];
 	getAuthConfig(): PlatformConfig["auth"];
 	getTlsConfig(): PlatformConfig["tls"];
+	getRevision(): string;
 	getGitConfig(): PlatformConfig["git"];
 	getGitEnvironment(): Readonly<Record<string, string | undefined>>;
 	getReconciliationConfig(): PlatformConfig["reconciliation"];
@@ -500,7 +502,22 @@ const tls = z.strictObject({
 	acme: z.strictObject({ email: z.email() }),
 	dns: z.strictObject({
 		provider: z.literal("digitalocean"),
+		reconcileIngress: z.boolean().default(true),
 		reconcileTailscale: z.boolean().default(false),
+		publicIngressTarget: z
+			.union([
+				z.ipv4().refine((data) => !isTailnetAddress({ type: "A", data })),
+				z
+					.ipv6()
+					.transform((data) => normalizeAddress("AAAA", data))
+					.refine((data) => !isTailnetAddress({ type: "AAAA", data })),
+				z
+					.string()
+					.transform(normalizeName)
+					.pipe(dnsName)
+					.refine((value) => /\.[a-z][a-z0-9-]*$/.test(value)),
+			])
+			.optional(),
 		credentials: z.strictObject({ apiToken: z.string().min(1) }),
 	}),
 });
@@ -566,6 +583,9 @@ export function parseConfig(value: unknown): PlatformConfig {
 		throw new Error("Invalid platform configuration: auth and TLS must be configured together");
 	if (data.ingress.management.network === "tailscale" && !data.tls)
 		throw new Error("Invalid platform configuration: Tailscale management ingress requires TLS");
+	const publicIngressTarget = data.tls?.dns.publicIngressTarget;
+	if (publicIngressTarget && inZone(publicIngressTarget, data.ingress.baseDomain))
+		throw new Error("Invalid platform configuration: the public ingress target must be outside the base domain");
 	if (data.auth) {
 		data.ingress.httpsPort ??= 443;
 		if (

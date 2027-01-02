@@ -20,6 +20,7 @@ tls:
         email: ci@example.test
     dns:
         provider: digitalocean
+        reconcileIngress: false
         credentials:
             apiToken: unused-test-token
 git:

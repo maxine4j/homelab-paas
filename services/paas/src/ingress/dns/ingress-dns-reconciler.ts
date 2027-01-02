@@ -147,29 +147,35 @@ export class IngressDnsReconciler implements IIngressDnsReconciler {
 			const state = await this.store.read();
 			const actions = (await this.store.readActions()).filter(({ id }) => !Object.hasOwn(state.actions, id));
 			const names = new Set([
-				...intent.protectedNames,
+				...intent.managedNames,
 				...state.owners.filter(({ held }) => !held).map(({ name }) => name),
 			]);
 			if (!current()) return generation === this.generation;
 			for (const name of names) {
 				if (intent.target(name) !== "hold") continue;
-				this.observed.set(name, { code: "waiting-for-route", hostname: name });
+				const waitingForPublicAddress = intent.publicDiscoveryPending && intent.publicNames.has(name);
+				this.observed.set(name, {
+					code: waitingForPublicAddress ? "provider-retry" : "waiting-for-route",
+					hostname: name,
+				});
 				const own = state.owners.find((entry) => entry.name === name);
 				if (!own?.held)
 					this.log.info(
 						{
 							targetHost: name,
 							zone: own?.zone,
-							reason: "awaiting ingress or gateway confirmation",
+							reason: waitingForPublicAddress
+								? "awaiting verified public ingress address"
+								: "awaiting ingress or gateway confirmation",
 							action: "retry",
 						},
 						"Ingress DNS work pending",
 					);
 				names.delete(name);
 			}
-			if (!actions.length && !names.size) return false;
+			let retry = intent.publicDiscoveryPending === true;
+			if (!actions.length && !names.size) return retry;
 			const zones = (await this.client.zones(this.cancellation.signal)).sort((a, b) => b.length - a.length);
-			let retry = false;
 			for (const action of actions) {
 				if (!current() || this.providerDelay) break;
 				try {
@@ -226,16 +232,17 @@ export class IngressDnsReconciler implements IIngressDnsReconciler {
 				// Fresh reconciliation still rejects edits to tuples or replacement IDs.
 				if (entry.zone === zone) replacement = { ...entry, held: false };
 				outcome = "applied";
-			} else if (action.action === "handoff" && (entry || intent.protectedNames.has(name))) {
+			} else if (action.action === "handoff" && (entry || intent.managedNames.has(name))) {
 				replacement = { ...(entry ?? { zone, name, records: [], baseline: [] }), held: true };
 				outcome = "applied";
-			} else if (action.action === "adopt" && !entry?.held && (entry || intent.protectedNames.has(name))) {
+			} else if (action.action === "adopt" && !entry?.held && (entry || intent.managedNames.has(name))) {
 				await this.checkDelegation(name, zones, zone, authority);
 				const target = intent.target(name);
 				const publicRecords = actual.filter(
 					(record) =>
 						!isTailnetAddress(record)
-						&& (!Array.isArray(target)
+						&& (intent.publicNames.has(name)
+							|| !Array.isArray(target)
 							|| !target.some((wanted) => record.type === wanted.type && record.data === wanted.data)),
 				);
 				if (action.publicBaseline !== true || publicRecords.length === actual.length) {
@@ -284,11 +291,19 @@ export class IngressDnsReconciler implements IIngressDnsReconciler {
 		const { zone, name } = owner;
 		const owned = entry ? structuredClone(entry) : { ...owner, records: [], baseline: [], held: false };
 		const desired = Array.isArray(target) ? target : owned.baseline;
+		const publishPublic = target === "internet" || (Array.isArray(target) && intent.publicNames.has(name));
 		let acknowledged = false;
 		while (current()) {
 			const authority = await this.readZone(zone);
 			await this.checkDelegation(name, zones, zone, authority);
 			const actual = authority.exact(name);
+			if (!entry && !acknowledged && intent.autoAdopt && intent.managedNames.has(name) && actual.length) {
+				if (!current()) return;
+				owned.records = actual;
+				owned.baseline = actual.filter((record) => !isTailnetAddress(record)).map(tuple);
+				await this.saveEntry(state, owned);
+				acknowledged = true;
+			}
 			if (acknowledged && !sameRecords(actual, owned.records))
 				throw new DnsProviderError("Acknowledged mutation is not yet visible in DigitalOcean inventory");
 			if (owned.pending) await this.recover(state, owned, actual);
@@ -301,16 +316,16 @@ export class IngressDnsReconciler implements IIngressDnsReconciler {
 			const changes = this.changes(actual, desired);
 			if (changes.length && desired.some(({ type }) => type === "CNAME") && !authority.cnameAllowed(name))
 				throw new DnsConflict(
-					"Operator records or an apex prevent CNAME restoration; repair public DNS or hand off",
+					"Operator records or an apex prevent a CNAME; configure an IP address for an apex or hand off",
 				);
 			const final = changes.length ? authority.project(name, changes) : authority;
 			const read = this.zoneReader(zone, authority);
-			if (target === "internet") {
-				const restored = await this.answers(name, zones, read, { zone, authority: final });
-				const last = restored.at(-1);
-				if (!last || restored.some(isTailnetAddress) || (last.type === "CNAME" && zoneFor(zones, last.data)))
+			if (publishPublic) {
+				const answers = await this.answers(name, zones, read, { zone, authority: final });
+				const last = answers.at(-1);
+				if (!last || answers.some(isTailnetAddress) || (last.type === "CNAME" && zoneFor(zones, last.data)))
 					throw new DnsConflict(
-						"Public fallback missing or points to Tailscale; repair the wildcard or hand off",
+						"Public DNS is missing or points to Tailscale; check the public target or hand off",
 					);
 			}
 			const change = changes.at(0);
@@ -318,7 +333,20 @@ export class IngressDnsReconciler implements IIngressDnsReconciler {
 				if (!Array.isArray(target) && current()) await this.saveEntry(state, owned, true);
 				return;
 			}
-			await this.preflight(owner, changes, authority, intent.publicNames, zones, read, target === "internet");
+			const publicNamesToPreserve = [...intent.publicNames].filter((publicName) => {
+				if (publishPublic && publicName === name) return false;
+				// Creating an exact public name can shadow wildcard answers at its parents or descendants.
+				// The same pass publishes exact answers for confirmed public names without an owner hold.
+				return (
+					!publishPublic
+					|| !Array.isArray(target)
+					|| !intent.managedNames.has(publicName)
+					|| zoneFor(zones, publicName) !== zone
+					|| authority.exact(publicName).length > 0
+					|| state.owners.some(({ name, held }) => name === publicName && held)
+				);
+			});
+			await this.preflight(owner, changes, authority, publicNamesToPreserve, zones, read);
 			if (!current()) return;
 			owned.records = actual;
 			owned.pending = change;
@@ -379,7 +407,7 @@ export class IngressDnsReconciler implements IIngressDnsReconciler {
 			return false;
 		});
 		const exclusive =
-			missing.some(({ type }) => type === "CNAME") || remaining.some(({ type }) => type === "CNAME");
+			missing.some(({ type }) => type === "CNAME") !== remaining.some(({ type }) => type === "CNAME");
 		if (exclusive && remaining.length)
 			return [
 				...remaining.map(({ id }): DnsMutation => ({ kind: "delete", id })),
@@ -397,14 +425,12 @@ export class IngressDnsReconciler implements IIngressDnsReconciler {
 		{ zone, name }: DnsOwner,
 		changes: DnsMutation[],
 		authority: IDnsZone,
-		publicNames: ReadonlySet<string>,
+		publicNames: readonly string[],
 		zones: string[],
 		read: (zone: string) => Promise<IDnsZone>,
-		restore: boolean,
 	): Promise<void> {
 		const projections = changes.map((_, index) => authority.project(name, changes.slice(0, index + 1)));
 		for (const publicName of publicNames) {
-			if (restore && publicName === name) continue;
 			const current = await this.answers(publicName, zones, read);
 			const signature = this.answerSignature(current);
 			for (const projected of projections) {

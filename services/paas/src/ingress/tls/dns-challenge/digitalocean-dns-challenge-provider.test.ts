@@ -44,7 +44,12 @@ test("discovers the managed zone, creates the correct TXT record and deletes onl
 			ingress: { ...testConfig().getIngressConfig(), baseDomain: "apps.example.com" },
 			tls: {
 				...testConfig().getTlsConfig()!,
-				dns: { provider: "digitalocean", credentials: { apiToken: "SECRET" }, reconcileTailscale: false },
+				dns: {
+					provider: "digitalocean",
+					credentials: { apiToken: "SECRET" },
+					reconcileIngress: false,
+					reconcileTailscale: false,
+				},
 			},
 		}),
 		request,
@@ -73,7 +78,12 @@ test("handles a base-domain zone and rejects malformed responses or unrelated id
 			ingress: { ...testConfig().getIngressConfig(), baseDomain: "example.com" },
 			tls: {
 				...testConfig().getTlsConfig()!,
-				dns: { provider: "digitalocean", credentials: { apiToken: "SECRET" }, reconcileTailscale: false },
+				dns: {
+					provider: "digitalocean",
+					credentials: { apiToken: "SECRET" },
+					reconcileIngress: false,
+					reconcileTailscale: false,
+				},
 			},
 		}),
 		request,

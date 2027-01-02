@@ -1,9 +1,10 @@
 import { expect, test, vi } from "vitest";
 
 import { DnsProviderError, type IIngressDnsClient } from "./digitalocean-ingress-dns-client.ts";
+import { IngressDnsPolicy } from "./ingress-dns-policy.ts";
 import { IngressDnsReconciler } from "./ingress-dns-reconciler.ts";
 import type { IIngressDnsStore } from "./ingress-dns-store.ts";
-import type { DnsState, DnsTuple, ZoneRecord } from "./types.ts";
+import type { DnsAction, DnsState, DnsTuple, IngressDnsIntent, ZoneRecord } from "./types.ts";
 
 const apex = "demo.example.test";
 const parent = "example.test";
@@ -14,14 +15,20 @@ const tailnet = { type: "A", data: "100.64.0.7", ttl: 300 } satisfies DnsTuple;
 const setup = (
 	inventory: Record<string, ZoneRecord[]>,
 	initial?: DnsState,
-	options: { invalidateOnSave?: boolean; rejectFirstSave?: boolean; providerFailure?: boolean } = {},
+	options: {
+		invalidateOnSave?: boolean;
+		rejectFirstSave?: boolean;
+		providerFailure?: boolean;
+		intent?: IngressDnsIntent;
+		actions?: DnsAction[];
+	} = {},
 ) => {
 	let valid = true;
 	let rejectSave = options.rejectFirstSave;
 	let state: DnsState = initial ?? { version: 1, owners: [], actions: {} };
 	const store: IIngressDnsStore = {
 		read: async () => structuredClone(state),
-		readActions: async () => [],
+		readActions: async () => options.actions ?? [],
 		save: async (next) => {
 			if (rejectSave) {
 				rejectSave = false;
@@ -32,8 +39,9 @@ const setup = (
 		},
 	};
 	const mutate = vi.fn<IIngressDnsClient["mutate"]>(async ({ zone, name }, change) => {
-		if (change.kind !== "create") throw new Error("Unexpected mutation");
-		const result = { id: 500, ...change.after };
+		if (change.kind === "delete") throw new Error("Unexpected deletion");
+		if (change.kind === "update") inventory[zone] = inventory[zone]!.filter(({ id }) => id !== change.id);
+		const result = { id: change.kind === "update" ? change.id : 500, ...change.after };
 		inventory[zone]?.push({ name, ...result });
 		return result;
 	});
@@ -49,13 +57,62 @@ const setup = (
 		store,
 		async () => ({
 			isCurrent: () => valid,
-			intent: { protectedNames: new Set([apex, outside]), publicNames: new Set(), target: () => [tailnet] },
+			intent: options.intent ?? {
+				managedNames: new Set([apex, outside]),
+				publicNames: new Set(),
+				target: () => [tailnet],
+			},
 		}),
 		() => ({ retryBackoffSeconds: 1, maxRetryBackoffSeconds: 4 }),
 		() => new Promise(() => {}),
 	);
 	return { dns, mutate, store };
 };
+
+test("adopts and updates a public auth CNAME independently of tailnet management", async () => {
+	const auth = `auth.${apex}`;
+	const existing = { id: 2, type: "CNAME", data: apex, ttl: 300 } as const;
+	const intent = new IngressDnsPolicy().project({
+		baseDomain: apex,
+		managementNetwork: "tailscale",
+		authNetwork: "internet",
+		enabled: false,
+		publicIngressTarget: "proxy.example.net",
+		gateway: "ready",
+		addresses: [tailnet.data],
+		expected: new Map(),
+		pausedOrRemoved: () => false,
+		routes: {},
+	});
+	const f = setup({ [parent]: [{ ...existing, name: auth }] }, undefined, {
+		intent,
+		actions: [
+			{
+				id: "adopt-auth",
+				action: "adopt",
+				zone: parent,
+				name: auth,
+				expected: [existing],
+				publicBaseline: false,
+			},
+		],
+	});
+	f.dns.trigger();
+	await f.dns.settle();
+	expect(f.mutate.mock.calls).toEqual([
+		[
+			{ zone: parent, name: auth },
+			{ kind: "update", id: 2, after: { type: "CNAME", data: "proxy.example.net", ttl: 300 } },
+		],
+		[
+			{ zone: parent, name: apex },
+			{ kind: "create", after: tailnet },
+		],
+	]);
+	expect(f.dns.getStatus(auth)).toEqual({ code: "verified", hostname: auth });
+	expect(f.dns.getStatus(apex)).toEqual({ code: "verified", hostname: apex });
+	await f.dns.stop();
+});
 
 test("uses the longest managed zone even at its apex and preserves a matching unowned RRset", async () => {
 	const f = setup({

@@ -69,6 +69,7 @@ import { IngressDnsPolicy } from "./ingress/dns/ingress-dns-policy.ts";
 import { IngressDnsReconciler } from "./ingress/dns/ingress-dns-reconciler.ts";
 import { IngressDnsSnapshotReader } from "./ingress/dns/ingress-dns-snapshot-reader.ts";
 import { IngressDnsStore } from "./ingress/dns/ingress-dns-store.ts";
+import { PublicIngressClient } from "./ingress/dns/public-ingress-client.ts";
 import { InternetIngressProxy } from "./ingress/internet-ingress-proxy.ts";
 import { PlatformAdmission } from "./ingress/platform-admission.ts";
 import { PlatformHttp } from "./ingress/platform-http.ts";
@@ -240,7 +241,8 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 				storage,
 			),
 			sleep,
-			{ attempts: 30, intervalMs: 1000, drainAttempts: 90 },
+			// Check immediately and after each second of Envoy's 60-second drain.
+			{ attempts: 30, intervalMs: 1000, drainAttempts: 61 },
 		),
 		config,
 		internetProxy,
@@ -295,6 +297,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		async (serviceId) => (await store.read(serviceId))?.paused === true,
 		() => config.getTailscaleClaim() !== undefined,
 		() => tailscale.getStatus(),
+		new PublicIngressClient(fetch),
 	);
 	const ingressDns = new IngressDnsReconciler(
 		new DigitalOceanIngressDnsClient(() => config.getTlsConfig()?.dns.credentials.apiToken, fetch, Date.now),
@@ -634,6 +637,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		{
 			getStatus: () => {
 				const { baseDomain, management } = config.getIngressConfig();
+				const dns = config.getTlsConfig()?.dns;
 				const { management: active, auth } = platform();
 				const route =
 					active?.network === management.network
@@ -650,9 +654,10 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 						active: active && { origin: active.origin, network: active.network },
 						auth: auth && { origin: auth.origin, network: auth.network },
 					},
-					dns: config.getTlsConfig()?.dns.reconcileTailscale
-						? ingressDns.getStatus(baseDomain)
-						: { code: "manual", hostname: baseDomain },
+					dns:
+						dns?.reconcileTailscale || dns?.reconcileIngress
+							? ingressDns.getStatus(baseDomain)
+							: { code: "manual", hostname: baseDomain },
 				};
 			},
 		},

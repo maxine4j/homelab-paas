@@ -29,7 +29,7 @@ services:
         networks: [platform]
     envoy:
         image: envoyproxy/envoy:v1.37.0
-        command: [-c, /var/homelab-paas/_paas/envoy/envoy.yaml]
+        command: [-c, /var/homelab-paas/_paas/envoy/envoy.yaml, --drain-time-s, "60"]
         restart: unless-stopped
         environment:
             ENVOY_UID: "0"

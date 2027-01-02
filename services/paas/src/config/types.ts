@@ -19,7 +19,13 @@ export interface PlatformConfig {
 	};
 	tls?: {
 		acme: { email: string };
-		dns: { provider: "digitalocean"; credentials: { apiToken: string }; reconcileTailscale: boolean };
+		dns: {
+			provider: "digitalocean";
+			credentials: { apiToken: string };
+			reconcileIngress: boolean;
+			reconcileTailscale: boolean;
+			publicIngressTarget?: string;
+		};
 	};
 	git: { pollIntervalSeconds: number; operationTimeoutSeconds: number };
 	reconciliation: { retryBackoffSeconds: number; maxRetryBackoffSeconds: number };

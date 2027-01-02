@@ -564,7 +564,12 @@ test("session and TLS environment values override YAML before validation", async
 	expect(loaded.auth?.session.signingKey).toBe("s".repeat(32));
 	expect(loaded.tls).toEqual({
 		acme: { email: "local@example.test" },
-		dns: { provider: "digitalocean", credentials: { apiToken: "local-token" }, reconcileTailscale: false },
+		dns: {
+			provider: "digitalocean",
+			credentials: { apiToken: "local-token" },
+			reconcileIngress: true,
+			reconcileTailscale: false,
+		},
 	});
 });
 
@@ -588,5 +593,24 @@ test("accepts paired auth/TLS configuration and validates secrets without a conf
 		{ auth: { ...value.auth, session: { ...value.auth.session, signingKey: "short" } } },
 	]) {
 		expect(() => parseConfig({ ...value, ...change })).toThrow("Invalid platform configuration");
+	}
+});
+
+test("accepts a public ingress target outside the platform domain", () => {
+	const parseTarget = (publicIngressTarget: string) =>
+		parseConfig({
+			...authenticatedConfig,
+			tls: { ...authenticatedConfig.tls, dns: { ...authenticatedConfig.tls.dns, publicIngressTarget } },
+		}).tls?.dns.publicIngressTarget;
+	expect(parseTarget("Proxy.Example.NET.")).toBe("proxy.example.net");
+	expect(parseTarget("198.51.100.7")).toBe("198.51.100.7");
+	expect(parseTarget("2001:0DB8::7")).toBe("2001:db8::7");
+	for (const target of [
+		authenticatedConfig.ingress.baseDomain,
+		`auth.${authenticatedConfig.ingress.baseDomain}`,
+		"100.83.184.122",
+		"https://proxy.example.net",
+	]) {
+		expect(() => parseTarget(target)).toThrow("Invalid platform configuration");
 	}
 });

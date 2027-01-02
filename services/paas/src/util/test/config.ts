@@ -50,7 +50,12 @@ export const testConfigValue = ({ ingress, ...overrides }: TestConfigOverrides =
 		},
 		tls: {
 			acme: { email: "admin@example.com" },
-			dns: { provider: "digitalocean", credentials: { apiToken: "token" }, reconcileTailscale: false },
+			dns: {
+				provider: "digitalocean",
+				credentials: { apiToken: "token" },
+				reconcileIngress: false,
+				reconcileTailscale: false,
+			},
 		},
 		git: { pollIntervalSeconds: 5, operationTimeoutSeconds: 60 },
 		reconciliation: { retryBackoffSeconds: 1, maxRetryBackoffSeconds: 4 },
@@ -96,6 +101,7 @@ export const testConfig = (
 		getIngressConfig: () => value.ingress,
 		getAuthConfig: () => value.auth,
 		getTlsConfig: () => value.tls,
+		getRevision: () => "fixture",
 		getGitConfig: () => value.git,
 		getGitEnvironment: () => environment,
 		getReconciliationConfig: () => value.reconciliation,

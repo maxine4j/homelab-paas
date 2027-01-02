@@ -60,11 +60,15 @@ export interface IngressDnsInput {
 	gateway: "ready" | "disabled" | "uncertain";
 	addresses: readonly string[];
 	enabled: boolean;
+	automatic?: boolean;
+	publicIngressTarget?: string;
 }
 
 export interface IngressDnsIntent {
 	publicNames: ReadonlySet<string>;
-	protectedNames: ReadonlySet<string>;
+	managedNames: ReadonlySet<string>;
+	autoAdopt?: boolean;
+	publicDiscoveryPending?: boolean;
 	target(name: string): "internet" | "withdrawn" | "hold" | DnsTuple[];
 }
 

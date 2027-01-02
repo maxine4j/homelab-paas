@@ -28,7 +28,7 @@ type Row = z.infer<typeof fields>;
 const web: Endpoint = { address: "127.0.0.1", port: 8080, auth: false, network: "internet", primary: true };
 const row = (name: string, type: string, data: string, ttl = 7200): Row => ({ name, type, data, ttl });
 
-const setup = async (initial: Record<number, Row>) => {
+const setup = async (initial: Record<number, Row>, initialPublicAddress?: string) => {
 	const directory = await mkdtemp(join(tmpdir(), "ingress-dns-"));
 	const records = new Map(Object.entries(initial).map(([id, value]) => [Number(id), value]));
 	const journal: string[] = [];
@@ -69,7 +69,11 @@ const setup = async (initial: Record<number, Row>) => {
 	});
 	const tls = config.getTlsConfig()!;
 	let enabled = true;
-	config.getTlsConfig = () => ({ ...tls, dns: { ...tls.dns, reconcileTailscale: enabled } });
+	let publicAddress = initialPublicAddress;
+	config.getTlsConfig = () => ({
+		...tls,
+		dns: { ...tls.dns, reconcileTailscale: enabled, reconcileIngress: initialPublicAddress !== undefined },
+	});
 	let gatewayEnabled = true;
 	let gateway: UiTailscaleStatus = {
 		state: "enrolled",
@@ -120,6 +124,7 @@ const setup = async (initial: Record<number, Row>) => {
 		async (service) => paused.has(service),
 		() => gatewayEnabled,
 		() => gateway,
+		{ discover: async () => publicAddress },
 	);
 	const store = new IngressDnsStore(directory, readFile, atomicWriteFile);
 	const workers: IngressDnsReconciler[] = [];
@@ -155,6 +160,9 @@ const setup = async (initial: Record<number, Row>) => {
 		setAddresses: (addresses: string[]) => {
 			gateway = { ...gateway, addresses };
 		},
+		setPublicAddress: (address: string | undefined) => {
+			publicAddress = address;
+		},
 		disable: () => {
 			enabled = false;
 		},
@@ -182,6 +190,52 @@ const intent = (primary: "web" | "site" = "web") =>
 		["site.demo", "internet"],
 		["demo", primary === "web" ? "tailscale" : "internet"],
 	] as const);
+
+test("publishes exact public resource names and aliases over a wildcard pointing to Tailscale", async () => {
+	const wildcard = row("*", "CNAME", `${zone}.`);
+	const management = row("@", "A", "100.64.0.8", 300);
+	const edge = "192.0.2.40";
+	const f = await setup({ 1: wildcard, 2: management, 3: row("auth", "CNAME", `${zone}.`) }, edge);
+	const dns = f.worker();
+	try {
+		const ingress = f.config.getIngressConfig();
+		f.config.getIngressConfig = () => ({ ...ingress, management: { network: "tailscale" } });
+		f.disable();
+		await f.network.setGatewayAddress("172.20.0.2", async () => true);
+		await f.network.routeTo("web.demo", { ...web, auth: true });
+		await f.network.routeTo("site.demo", { ...web, network: "tailscale", static: true, primary: false });
+		await pass(dns);
+		expect([...f.records.values()]).toEqual(
+			expect.arrayContaining([
+				wildcard,
+				management,
+				row("auth", "A", edge, 300),
+				row("web.demo", "A", edge, 300),
+				row("demo", "A", edge, 300),
+				row("site.demo", "A", "100.64.0.8", 300),
+			]),
+		);
+		expect(dns.getStatus(`demo.${zone}`).code).toBe("verified");
+		const before = new Map(f.records);
+		f.setPublicAddress("192.0.2.41");
+		await pass(dns);
+		expect(f.records).toEqual(
+			new Map(
+				[...before].map(([id, record]) => [
+					id,
+					record.data === edge ? { ...record, data: "192.0.2.41" } : record,
+				]),
+			),
+		);
+		const updated = new Map(f.records);
+		f.setPublicAddress(undefined);
+		await pass(dns);
+		expect(f.records).toEqual(updated);
+		expect(dns.getStatus(`demo.${zone}`).code).toBe("provider-retry");
+	} finally {
+		await f.close();
+	}
+});
 
 test("waits for targeted withdrawal, restores exact baselines, and cleans up confirmed lifecycle changes", async () => {
 	const untouched = {
