@@ -110,6 +110,7 @@ export class EnvoyService implements IEnvoyService {
 									{
 										timeout: "2s",
 										interval: "5s",
+										no_traffic_interval: "5s",
 										unhealthy_threshold: 1,
 										healthy_threshold: 1,
 										http_health_check: { path: endpoint.healthcheckPath },
