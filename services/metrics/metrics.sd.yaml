@@ -19,8 +19,8 @@ resources:
               ownership:
                   uid: 472
                   gid: 0
-            - hostPath: /etc/homelab-paas/grafana
-              mountPath: /etc/homelab-paas/grafana
+            - hostPath: /var/lib/paas/platform/grafana/dashboards
+              mountPath: /etc/grafana/dashboards
               readOnly: true
     victoriametrics:
         type: worker
@@ -56,7 +56,7 @@ resources:
             cpus: 0.1
             memoryMiB: 128
         volumes:
-            - hostPath: /var/homelab-paas/_paas/telemetry/client
+            - hostPath: /var/lib/paas/platform/telemetry/client
               mountPath: /etc/telegraf/telemetry
               readOnly: true
             - mountPath: /var/lib/telegraf

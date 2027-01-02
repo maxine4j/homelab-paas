@@ -12,6 +12,22 @@ test("Forgejo keeps authenticated internet HTTP and a separate SSH host port", a
 	expect(decodeDescriptorYaml(content!, "git", undefined, "example.test").resources["forgejo"]).toMatchObject({
 		ingress: { network: "internet", auth: true, port: 3000 },
 		hostPorts: [{ protocol: "tcp", containerPort: 22, hostPort: 2222, bindAddress: "0.0.0.0" }],
+		env: expect.arrayContaining([
+			{ name: "FORGEJO__server__ROOT_URL", value: "https://git.public.example.test/" },
+			{ name: "FORGEJO__service__ENABLE_REVERSE_PROXY_EMAIL", value: "true" },
+		]),
+	});
+});
+
+test.each([
+	["test-service", "test-service.sd.yaml", "internet"],
+	["test-service-tailscale", "test-service.tailscale.sd.yaml", "tailscale"],
+])("%s uses the published commit image and explicit ingress", async (serviceId, filename, network) => {
+	const content = await readFile(fileURLToPath(new URL(`../../../test-service/${filename}`, import.meta.url)));
+	const revision = "abcdef0123456789abcdef0123456789abcdef01";
+	expect(decodeDescriptorYaml(content!, serviceId, revision).resources["app"]).toMatchObject({
+		image: `ghcr.io/maxine4j/homelab-paas/test-service:${revision}`,
+		ingress: { network, auth: true, port: 8080 },
 	});
 });
 
@@ -204,8 +220,21 @@ test("validates the committed metrics descriptor and its built-in dashboard reso
 		type: "web",
 		volumes: [
 			{ mountPath: "/var/lib/grafana", ownership: { uid: 472, gid: 0 } },
-			{ hostPath: "/etc/homelab-paas/grafana", mountPath: "/etc/homelab-paas/grafana", readOnly: true },
+			{
+				hostPath: "/var/lib/paas/platform/grafana/dashboards",
+				mountPath: "/etc/grafana/dashboards",
+				readOnly: true,
+			},
 		],
+	});
+	expect(parsed.resources["telegraf"]).toMatchObject({
+		volumes: expect.arrayContaining([
+			{
+				hostPath: "/var/lib/paas/platform/telemetry/client",
+				mountPath: "/etc/telegraf/telemetry",
+				readOnly: true,
+			},
+		]),
 	});
 });
 

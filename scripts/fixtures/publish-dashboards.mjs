@@ -1,7 +1,7 @@
 // Runs inside the fixture control-plane container. Commits the real
 // metrics.sd.yaml and its referenced dashboard sources into a disposable Git
 // fixture, then publishes them through the compiled descriptor decoder, Git
-// reader and dashboard reconciler to /etc/homelab-paas/grafana.
+// reader and dashboard reconciler to the platform dashboard directory.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -16,6 +16,7 @@ import {
 	DashboardResourceReconciler,
 	dashboardUid,
 } from "./dist/reconciler/resources/dashboard/dashboard-reconciler.js";
+import { dashboardDirectory } from "./dist/store/platform-paths.js";
 import * as files from "./dist/util/file.js";
 import { parseYaml, stringifyYaml } from "./dist/util/yaml.js";
 
@@ -24,7 +25,7 @@ const ACTION = process.argv[2];
 const REPO = "/fixture/repo";
 const SOURCE = "/fixture-src/services/metrics";
 const DESCRIPTOR = "services/metrics/metrics.sd.yaml";
-const PUBLICATION_ROOT = "/etc/homelab-paas/grafana";
+const PUBLICATION_ROOT = dashboardDirectory;
 
 const runGit = async (...args) =>
 	(

@@ -4,7 +4,7 @@ metadata:
 resources:
     app:
         type: web
-        image: ghcr.io/maxine4j/homelab-paas/test-service:latest
+        image: ghcr.io/maxine4j/homelab-paas/test-service:${COMMIT_ID:40}
         ingress:
             network: tailscale
             auth: true

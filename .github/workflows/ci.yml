@@ -121,7 +121,7 @@ jobs:
         outputs:
             archive: ${{ steps.archive.outputs.artifact-id }}
             paas: ${{ steps.image.outputs.ref }}
-            workload: ${{ steps.image.outputs.test-service-image }}:${{ steps.image.outputs.short-sha }}
+            workload: ${{ steps.image.outputs.test-service-image }}:${{ github.sha }}
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
             - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -139,7 +139,6 @@ jobs:
                   {
                       echo "ref=$image:$tag"
                       echo "test-service-image=$image/test-service"
-                      echo "short-sha=${GITHUB_SHA:0:7}"
                   } >> "$GITHUB_OUTPUT"
             - name: Build control-plane image
               uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -163,9 +162,7 @@ jobs:
                   context: .
                   file: services/test-service/Dockerfile
                   platforms: linux/amd64
-                  tags: |
-                      ${{ steps.image.outputs.test-service-image }}:latest
-                      ${{ steps.image.outputs.test-service-image }}:${{ steps.image.outputs.short-sha }}
+                  tags: ${{ steps.image.outputs.test-service-image }}:${{ github.sha }}
                   labels: |
                       org.opencontainers.image.source=https://github.com/${{ github.repository }}
                       org.opencontainers.image.revision=${{ github.sha }}
@@ -191,7 +188,7 @@ jobs:
             - name: Export E2E images
               env:
                   PAAS_IMAGE: ${{ steps.image.outputs.ref }}
-                  TEST_SERVICE_IMAGE: ${{ steps.image.outputs.test-service-image }}:${{ steps.image.outputs.short-sha }}
+                  TEST_SERVICE_IMAGE: ${{ steps.image.outputs.test-service-image }}:${{ github.sha }}
               run: |
                   set -o pipefail
                   docker pull envoyproxy/envoy:v1.37.0
@@ -287,7 +284,6 @@ jobs:
                   {
                       echo "ref=$image:$tag"
                       echo "test-service-image=$image/test-service"
-                      echo "short-sha=${GITHUB_SHA:0:7}"
                   } >> "$GITHUB_OUTPUT"
             - name: Log in to GHCR
               env:
@@ -307,12 +303,16 @@ jobs:
             - name: Build and publish test-service image
               env:
                   IMAGE: ${{ steps.image.outputs.test-service-image }}
-                  SHORT_SHA: ${{ steps.image.outputs.short-sha }}
-              run: >-
-                  docker buildx build --platform linux/amd64
-                  --file services/test-service/Dockerfile --tag "$IMAGE:$SHORT_SHA" --tag "$IMAGE:latest"
-                  --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
-                  --label "org.opencontainers.image.revision=$GITHUB_SHA" --push .
+              shell: bash
+              run: |
+                  tags=(--tag "$IMAGE:$GITHUB_SHA")
+                  if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+                      tags+=(--tag "$IMAGE:$GITHUB_REF_NAME")
+                  fi
+                  docker buildx build --platform linux/amd64 \
+                      --file services/test-service/Dockerfile "${tags[@]}" \
+                      --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+                      --label "org.opencontainers.image.revision=$GITHUB_SHA" --push .
             - name: Build and publish metrics images
               shell: bash
               run: |
@@ -321,8 +321,6 @@ jobs:
                       tags=(--tag "$image/metrics-$component:$GITHUB_SHA")
                       if [[ "$GITHUB_REF_TYPE" == tag ]]; then
                           tags+=(--tag "$image/metrics-$component:$GITHUB_REF_NAME")
-                      else
-                          tags+=(--tag "$image/metrics-$component:latest")
                       fi
                       docker buildx build --platform linux/amd64 \
                           --build-arg "BUILD_SHA=$GITHUB_SHA" \
