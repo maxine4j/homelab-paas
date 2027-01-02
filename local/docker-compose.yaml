@@ -9,6 +9,7 @@ services:
             - label=type:spc_t
             - label=level:s0
         environment:
+            PAAS_EXTERNAL_ENVOY: "1"
             GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID}
             GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET}
             SESSION_SIGNING_KEY: ${SESSION_SIGNING_KEY}

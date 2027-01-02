@@ -8,16 +8,14 @@ import { BootstrapStore } from "./bootstrap-store.ts";
 
 const image = `ghcr.io/example/paas@sha256:${"a".repeat(64)}`;
 const previous = "ghcr.io/example/paas:v1.2.3";
-const source = Buffer.from(
-	`\uFEFF# installed bootstrap\r\nservices:\r\n  paas: { image: '${previous}', environment: { KEY: 'é' } } # retain\r\n  envoy: { image: envoy:v1 }\r\n`,
-);
+const source = Buffer.from(`${previous}\n`);
 let directory: string;
 let path: string;
 let store: BootstrapStore;
 
 beforeEach(async () => {
 	directory = await files.mkdtemp(join(tmpdir(), "paas-bootstrap-test-"));
-	path = join(directory, "docker-compose.yaml");
+	path = join(directory, "image");
 	store = new BootstrapStore(files, path);
 });
 
@@ -25,12 +23,12 @@ afterEach(async () => {
 	await files.rm(directory, { recursive: true, force: true });
 });
 
-it("changes only the scalar and restores the original bytes from a fresh instance", async () => {
+it("updates the pin and restores the original bytes from a fresh instance", async () => {
 	await files.atomicWriteFile(path, source);
 	const snapshot = await store.snapshot();
 	expect(snapshot.image).toBe(previous);
 	await store.writePin(snapshot.bytes, image);
-	expect(await files.readFileBytes(path)).toEqual(Buffer.from(source.toString().replace(previous, image)));
+	expect(await files.readFileBytes(path)).toEqual(Buffer.from(`${image}\n`));
 	expect((await files.stat(path)).mode & 0o777).toBe(0o600);
 	await new BootstrapStore(files, path).restore(snapshot.bytes, image);
 	expect(await files.readFileBytes(path)).toEqual(source);
@@ -73,19 +71,13 @@ it("rejects a missing bootstrap", async () => {
 	await expect(store.snapshot()).rejects.toThrow(/bootstrap/);
 });
 
-it.each([
-	"services: [",
-	"services: { envoy: { image: envoy:v1 } }",
-	"services: { paas: { image: 123 } }",
-	"services: { paas: { image: '${PAAS_IMAGE}' } }",
-	"services: { paas: { image: foo:v1, image: foo:v2 } }",
-	"services: { paas: { image: foo:v1 } }\n---\nservices: {}",
-	"include: other.yaml\nservices: { paas: { image: foo:v1 } }",
-	"services: { paas: { extends: { file: other.yaml, service: paas }, image: foo:v1 } }",
-])("rejects unsupported bootstrap %s", async (invalid) => {
-	await files.atomicWriteFile(path, invalid);
-	await expect(store.snapshot()).rejects.toThrow(/bootstrap/);
-});
+it.each(["", "${PAAS_IMAGE}", "foo:v1\nfoo:v2\n", "foo:v1 # comment", "foo:v1\n\n", "foo:v1\r\n"])(
+	"rejects unsupported bootstrap %s",
+	async (invalid) => {
+		await files.atomicWriteFile(path, invalid);
+		await expect(store.snapshot()).rejects.toThrow(/bootstrap/);
+	},
+);
 
 it("rejects a symlink at the bootstrap path", async () => {
 	const target = join(directory, "other.yaml");

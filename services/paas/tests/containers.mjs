@@ -97,8 +97,6 @@ try {
 		`TEST_SERVICE_IMAGE=${workload}`,
 		"-e",
 		`PLAYWRIGHT_IMAGE=${browser}`,
-		"-v",
-		`${directory}:/workspace/artifacts`,
 		image,
 		"dockerd",
 		"--host=unix:///var/run/docker.sock",
@@ -140,6 +138,8 @@ try {
 		}
 	};
 	if (created) {
+		// Keep Unix sockets on the runner's Linux filesystem and export artifacts after the tests.
+		await attempt(() => run(["cp", `${id}:/workspace/artifacts/.`, directory]));
 		await attempt(async () => {
 			for (const [name, args] of [
 				["engine.log", ["logs", id]],
@@ -155,26 +155,6 @@ try {
 			}
 		});
 		await attempt(() => run(["rm", "-fv", id]));
-		// Change ownership only after every inner process has stopped writing artifacts.
-		if (process.getuid && process.getgid)
-			await attempt(() =>
-				run([
-					"run",
-					"--rm",
-					"--network",
-					"none",
-					"--label",
-					`homelab-paas.test-run=${id}`,
-					"--entrypoint",
-					"chown",
-					"-v",
-					`${directory}:/artifacts`,
-					image,
-					"-R",
-					`${process.getuid()}:${process.getgid()}`,
-					"/artifacts",
-				]),
-			);
 	}
 	if (built) await attempt(() => run(["image", "rm", image]));
 }

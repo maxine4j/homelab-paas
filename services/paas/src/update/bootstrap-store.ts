@@ -1,15 +1,6 @@
-import { z } from "zod";
-
 import type * as files from "../util/file.ts";
-import { editableYamlString, parseYaml } from "../util/yaml.ts";
 import { type BootstrapSnapshot, updateImagePattern } from "./types.ts";
 
-const composeSchema = z.object({
-	include: z.undefined().optional(),
-	services: z.object({
-		paas: z.object({ extends: z.undefined().optional() }),
-	}),
-});
 const literalPin =
 	/^(?:[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]+)?\/)?(?:[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*\/)*[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})$/;
 
@@ -24,7 +15,7 @@ export class BootstrapStoreError extends Error {
 }
 
 export interface IBootstrapStore {
-	/** Reads a single installed Compose file and its explicit control-plane image pin. */
+	/** Reads the installed control-plane image pin and its original bytes. */
 	snapshot(): Promise<BootstrapSnapshot>;
 	/** Changes the pin only if the file still matches the supplied snapshot. */
 	writePin(original: Uint8Array, image: string): Promise<void>;
@@ -35,12 +26,12 @@ export interface IBootstrapStore {
 export class BootstrapStore implements IBootstrapStore {
 	constructor(
 		private readonly fs: typeof files,
-		private readonly path = "/etc/homelab-paas/docker-compose.yaml",
+		private readonly path = "/etc/homelab-paas/image",
 	) {}
 
 	async snapshot(): Promise<BootstrapSnapshot> {
 		const bytes = await this.read();
-		return { bytes, image: this.editablePin(bytes).value };
+		return { bytes, image: this.readPin(bytes) };
 	}
 
 	async writePin(original: Uint8Array, image: string): Promise<void> {
@@ -59,21 +50,15 @@ export class BootstrapStore implements IBootstrapStore {
 	}
 
 	private replacement(original: Uint8Array, image: string): Buffer {
-		const pin = this.editablePin(original);
+		this.readPin(original);
 		if (!updateImagePattern.test(image)) throw new BootstrapStoreError("unsupported");
-		return Buffer.from(pin.replace(image));
+		return Buffer.from(`${image}\n`);
 	}
 
-	private editablePin(bytes: Uint8Array): ReturnType<typeof editableYamlString> {
-		try {
-			const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-			composeSchema.parse(parseYaml(source, this.path));
-			const pin = editableYamlString(source, this.path, ["services", "paas", "image"]);
-			if (!literalPin.test(pin.value)) throw new Error("Expected a literal image pin");
-			return pin;
-		} catch (cause) {
-			throw new BootstrapStoreError("unsupported", { cause });
-		}
+	private readPin(bytes: Uint8Array): string {
+		const image = Buffer.from(bytes).toString("utf8").replace(/\n$/, "");
+		if (!literalPin.test(image) || /\s/.test(image)) throw new BootstrapStoreError("unsupported");
+		return image;
 	}
 
 	private async read(): Promise<Buffer> {

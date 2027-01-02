@@ -46,7 +46,6 @@ export class ContainerEnvironment {
 	private readonly descriptions: Record<string, string> = {};
 	private browserContainer: string | undefined;
 	private browserImage: string | undefined;
-	private installedBootstrap: string | undefined;
 	private originalHosts: string | undefined;
 	private registryTrustCreated = false;
 
@@ -113,6 +112,7 @@ export class ContainerEnvironment {
 			PAAS_IMAGE: this.paasImage,
 			TEST_CLUSTER: this.cluster,
 			TEST_DIRECTORY: this.directory,
+			TEST_EXTERNAL_ENVOY: mode === true ? "0" : "1",
 			TEST_HTTP_PORT: String(this.config.ingress.httpPort),
 			TEST_HTTPS_PORT: String(this.config.ingress.httpsPort),
 		};
@@ -142,7 +142,7 @@ export class ContainerEnvironment {
 				{ mode: 0o600 },
 			);
 		}
-		await this.compose(["up", "-d"]);
+		await this.compose(mode === true ? ["up", "-d", "--no-deps", "paas"] : ["up", "-d"]);
 		await this.waitReady("public", "v1");
 		for (const service of ["private", "second"])
 			await waitFor(
@@ -278,9 +278,8 @@ export class ContainerEnvironment {
 	}
 
 	async compose(args: string[]): Promise<string> {
-		const files = ["-f", this.installedBootstrap ?? join(fixtures, "compose.yaml")];
-		if (!this.installedBootstrap && (await readFile(`${this.directory}/override.yaml`)))
-			files.push("-f", `${this.directory}/override.yaml`);
+		const files = ["-f", join(fixtures, "compose.yaml")];
+		if (await readFile(`${this.directory}/override.yaml`)) files.push("-f", `${this.directory}/override.yaml`);
 		return this.docker(["compose", "-p", this.cluster, ...files, ...args], this.composeEnvironment);
 	}
 
@@ -467,9 +466,8 @@ export class ContainerEnvironment {
 
 		await writeFile(join(this.directory, "etc/update-candidate"), image, { mode: 0o600 });
 		this.composeEnvironment["PAAS_IMAGE"] = previousImageId;
-		const bootstrapPath = join(this.directory, "etc/docker-compose.yaml");
-		await writeFile(bootstrapPath, await this.compose(["config"]), { mode: 0o600 });
-		this.installedBootstrap = bootstrapPath;
+		const bootstrapPath = join(this.directory, "etc/image");
+		await writeFile(bootstrapPath, `${previousImageId}\n`, { mode: 0o600 });
 		return { image, previousImageId, replacementImageId, registry, bootstrapPath };
 	}
 }

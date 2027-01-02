@@ -11,7 +11,7 @@ main() (
     fail() { printf '❌ %s\n' "$1" >&2; exit 1; }
 
     [[ $(id -u) == 0 ]] || fail 'Run as root: curl -fsSL https://raw.githubusercontent.com/maxine4j/homelab-paas/refs/heads/main/prod/install.sh | sudo bash'
-    for tool in git install mkdir rm stty od tr sed; do
+    for tool in git docker install mkdir rm stty od tr; do
         command -v "$tool" >/dev/null || fail "Required command missing: $tool"
     done
 
@@ -109,21 +109,23 @@ main() (
         done
         printf '%s\n' "$line"
     done < "$templates/config.yaml" > "$checkout/config.yaml"
-    sed "s/replace-with-release-tag-or-commit-sha/$revision/" \
-        "$templates/docker-compose.yaml" > "$checkout/docker-compose.yaml"
     unset github_client_id github_client_secret signing_key digitalocean_token values REPLY line
 
+    image=ghcr.io/maxine4j/homelab-paas:$revision
+    source "$checkout/prod/control-plane.sh"
+    docker pull "$image" || fail 'Could not pull the control-plane image. Check image publication and GHCR access.'
     printf '📁 Creating private host directories and installing configuration…\n'
     # mkdir is exclusive: a concurrent/repeated installer cannot overwrite files.
     mkdir -m 0700 "$config_dir"
     install -d -m 0700 "$config_dir/env" "$state_dir"
-    for name in config.yaml docker-compose.yaml; do
-        install -m 0600 "$checkout/$name" "$config_dir/$name"
-    done
-    printf '✅ Configuration installed. No containers have been started.\n'
+    install -m 0600 "$checkout/config.yaml" "$config_dir/config.yaml"
+    printf '%s\n' "$image" > "$config_dir/image"
+    container=$(create_control_plane "$image" "$config_dir" "$state_dir") || fail 'Could not create the control plane. The installed configuration has been retained.'
+    docker start "$container" >/dev/null || fail 'Could not start the control plane. Check its Docker logs and the installed configuration.'
+    printf '✅ Control plane started. PaaS manages Envoy.\n'
     printf '✏️  Edit /etc/homelab-paas/config.yaml (for example: sudo nano /etc/homelab-paas/config.yaml).\n'
     printf '   Add only your service configurations under services; platform settings are ready.\n'
-    printf '🚀 Then follow https://github.com/maxine4j/homelab-paas/blob/main/prod/README.md#start-and-verify\n'
+    printf '🚀 Verify at https://github.com/maxine4j/homelab-paas/blob/main/prod/README.md#start-and-verify\n'
 )
 
 main "$@"

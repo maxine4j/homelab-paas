@@ -1,5 +1,4 @@
 import type { UiPaasUpdateAttempt, UiPaasUpdateFailureCode, UiPaasUpdatePhase } from "@homelab-paas/shared-contracts";
-import { z } from "zod";
 
 import { DockerClientError } from "../docker/docker-client.ts";
 import type {
@@ -9,7 +8,6 @@ import type {
 } from "../docker/types.ts";
 import { createLogger } from "../util/logger.ts";
 import type { ISleep } from "../util/sleep.ts";
-import { parseYaml } from "../util/yaml.ts";
 import { BootstrapStoreError, type IBootstrapStore } from "./bootstrap-store.ts";
 import type { IContainerHealth } from "./container-health.ts";
 import type { BootstrapSnapshot } from "./types.ts";
@@ -51,23 +49,6 @@ interface Replacement {
 }
 
 const attemptLabel = "homelab-paas.update-attempt";
-const bootstrapService = z.object({ services: z.object({ paas: z.record(z.string(), z.unknown()) }) });
-const overrideKeys = {
-	command: "command",
-	entrypoint: "entrypoint",
-	user: "user",
-	workingDirectory: "working_dir",
-	stopSignal: "stop_signal",
-	stopTimeout: "stop_grace_period",
-} as const;
-const healthcheckKeys = {
-	test: "test",
-	interval: "interval",
-	timeout: "timeout",
-	retries: "retries",
-	startPeriod: "start_period",
-	startInterval: "start_interval",
-} as const;
 
 export interface IUpdateRunner {
 	/** Executes the matching reserved attempt and persists its outcome before exiting. */
@@ -120,7 +101,6 @@ export class UpdateRunner implements IUpdateRunner {
 			const replacer = await this.prepareReplacement(reservation.clusterId, prior);
 			failure = "bootstrap-unavailable";
 			const snapshot = await this.bootstrap.snapshot();
-			const explicit = this.explicitOverrides(snapshot, prior.config, attempt.attemptId);
 			if ((await this.docker.inspectControlPlaneImage(snapshot.image))?.id !== prior.imageId)
 				throw new Error("Installed pin does not resolve to the running control-plane image");
 
@@ -160,12 +140,9 @@ export class UpdateRunner implements IUpdateRunner {
 			await this.docker.renameContainer(current.id, replacement.retiredName);
 			failure = "create-failed";
 			replacement.createRequested = true;
-			replacement.candidateId = await replacer.createControlPlaneReplacement(
-				current,
-				oldImage,
-				attempt.image,
-				explicit,
-			);
+			replacement.candidateId = await replacer.createControlPlaneReplacement(current, oldImage, attempt.image, {
+				labels: { [attemptLabel]: attempt.attemptId },
+			});
 			failure = "start-failed";
 			await this.docker.startContainer(replacement.candidateId);
 			failure = "storage-failed";
@@ -314,44 +291,6 @@ export class UpdateRunner implements IUpdateRunner {
 			container.config.labels?.["homelab-paas.cluster"] === clusterId
 			&& container.config.labels["homelab-paas.role"] === role
 		);
-	}
-
-	private explicitOverrides(
-		snapshot: BootstrapSnapshot,
-		effective: DockerControlPlaneConfig,
-		attemptId: string,
-	): DockerControlPlaneConfig {
-		const service = bootstrapService.parse(
-			parseYaml(Buffer.from(snapshot.bytes).toString("utf8"), "docker-compose.yaml"),
-		).services.paas;
-		const overrides = Object.fromEntries(
-			Object.entries(overrideKeys)
-				.filter(([, composeKey]) => service[composeKey] != null)
-				.map(([key]) => [key, effective[key as keyof typeof overrideKeys]]),
-		);
-		const keys = (raw: unknown): string[] => {
-			if (Array.isArray(raw))
-				return z
-					.array(z.string())
-					.parse(raw)
-					.map((entry) => entry.split("=", 1)[0] ?? "");
-			return Object.keys(z.record(z.string(), z.unknown()).parse(raw ?? {}));
-		};
-		const health = keys(service["healthcheck"]);
-		const labels = new Set(keys(service["labels"]));
-		return {
-			...overrides,
-			env: Object.fromEntries(keys(service["environment"]).map((key) => [key, effective.env?.[key]])),
-			labels: {
-				...Object.fromEntries(Object.entries(effective.labels ?? {}).filter(([key]) => labels.has(key))),
-				[attemptLabel]: attemptId,
-			},
-			healthcheck: Object.fromEntries(
-				Object.entries(healthcheckKeys)
-					.filter(([, composeKey]) => health.includes(composeKey))
-					.map(([key]) => [key, effective.healthcheck?.[key as keyof typeof healthcheckKeys]]),
-			),
-		};
 	}
 
 	private stopTimeout(container: DockerControlPlaneContainer): number {

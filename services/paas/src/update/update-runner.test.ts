@@ -89,7 +89,7 @@ const fixture = () => {
 		}),
 	};
 	const bootstrap = {
-		snapshot: vi.fn(async () => ({ image: pin, bytes: Buffer.from("services:\n  paas:\n    image: " + pin) })),
+		snapshot: vi.fn(async () => ({ image: pin, bytes: Buffer.from(`${pin}\n`) })),
 		writePin: vi.fn(async () => {
 			events.push("pin");
 		}),

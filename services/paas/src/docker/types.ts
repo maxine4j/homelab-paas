@@ -121,6 +121,7 @@ export interface DockerContainer {
 }
 
 export interface DockerContainerDetails {
+	startedAt?: string;
 	/** Fresh live mutable Engine settings, independent of specification labels. */
 	limits?: { nanoCpus: number; memoryBytes: number };
 	/** Internal mount metadata; never return wholesale in UI snapshots. */

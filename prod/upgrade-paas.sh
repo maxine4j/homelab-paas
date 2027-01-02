@@ -6,14 +6,17 @@ main() (
     umask 077
 
     fail() { printf '%s\n' "$1" >&2; exit 1; }
-
     [[ $(id -u) == 0 ]] || fail 'Run as root: sudo bash ~/upgrade-paas.sh'
-    for tool in git docker mktemp mv rm; do
+    for tool in git docker mktemp mv rm sleep; do
         command -v "$tool" >/dev/null || fail "Required command missing: $tool"
     done
     config_dir=/etc/homelab-paas
-    compose_file="$config_dir/docker-compose.yaml"
-    [[ -f "$compose_file" ]] || fail 'Existing /etc/homelab-paas/docker-compose.yaml is required.'
+    state_dir=/var/homelab-paas
+    pin="$config_dir/image"
+    [[ -f "$pin" && ! -L "$pin" ]] || fail 'A standalone installation with /etc/homelab-paas/image is required.'
+    previous_image=$(< "$pin")
+    repository=ghcr.io/maxine4j/homelab-paas
+    [[ "$previous_image" =~ ^ghcr\.io/maxine4j/homelab-paas(:[[:alnum:]_][[:alnum:]_.-]{0,127}|@sha256:[a-f0-9]{64})$ ]] || fail 'Invalid installed image pin.'
 
     checkout=$(mktemp -d /tmp/homelab-paas-upgrade.XXXXXXXXXX)
     proposal=
@@ -22,54 +25,52 @@ main() (
         [[ -z "$proposal" ]] || rm -f -- "$proposal"
     }
     trap cleanup EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    printf 'Cloning the latest main branch…\n'
     git clone --depth 1 --single-branch --branch main https://github.com/maxine4j/homelab-paas "$checkout"
     revision=$(git -C "$checkout" rev-parse HEAD)
     [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || fail 'Could not resolve the main commit SHA.'
+    source "$checkout/prod/control-plane.sh"
+    image="$repository:$revision"
+    docker pull "$image" || fail 'Could not pull the PaaS image. Check CI publication and GHCR access.'
 
-    # Stage beside the installed file so Compose uses the same project directory
-    # and the final rename is atomic.
-    proposal=$(mktemp "$config_dir/.docker-compose.upgrade.XXXXXXXXXX")
-    image=ghcr.io/maxine4j/homelab-paas
-    image_line="        image: $image:"
-    image_tag='^([[:alnum:]_][[:alnum:]_.-]{0,127})([[:blank:]]+([#].*)?)?$'
-    in_paas=false
-    matches=0
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        if [[ "$line" == '    paas:' ]]; then
-            in_paas=true
-        elif [[ "$line" =~ ^[[:space:]]{0,4}[^[:space:]#] ]]; then
-            in_paas=false
-        fi
-        if $in_paas && [[ "$line" == "$image_line"* && "${line#"$image_line"}" =~ $image_tag ]]; then
-            previous_image="$image:${BASH_REMATCH[1]}"
-            line="$image_line$revision${BASH_REMATCH[2]}"
-            matches=$((matches + 1))
-        fi
-        printf '%s\n' "$line"
-    done < "$compose_file" > "$proposal"
-    [[ "$matches" == 1 ]] || fail 'Expected one pinned PaaS image in the installed Compose file. Use the production template layout.'
-
-    compose=(docker compose -f "$proposal")
-    "${compose[@]}" config --quiet || fail 'Proposed Compose configuration is invalid. Correct the installed configuration and retry.'
-    printf 'Pulling %s:%s…\n' "$image" "$revision"
-    "${compose[@]}" pull --policy always paas || fail 'Could not pull the PaaS image. Check CI publication and GHCR access, then retry.'
-
-    replacement_failed() {
-        printf 'Inspect the PaaS logs: docker compose -f %s logs --tail=100 paas\n' "$compose_file" >&2
-        fail "The upgrade did not complete. The installed Compose file still references $previous_image. See the recovery steps in prod/README.md."
+    prior=$(docker container inspect --format '{{.Id}} {{.Image}} {{index .Config.Labels "homelab-paas.cluster"}} {{index .Config.Labels "homelab-paas.role"}}' "$control_plane_name")
+    read -r prior_id prior_image cluster role <<< "$prior"
+    [[ "$cluster" == prod && "$role" == control-plane && "$prior_image" == "$(docker image inspect --format '{{.Id}}' "$previous_image")" ]] || fail 'The installed pin and control-plane container do not match.'
+    retired="$control_plane_name-retired"
+    if docker container inspect "$retired" >/dev/null 2>&1 || docker container inspect paas-prod-control-plane-updater >/dev/null 2>&1; then
+        fail 'An earlier upgrade needs attention before another upgrade can start.'
+    fi
+    proposal=$(mktemp "$config_dir/.image.upgrade.XXXXXXXXXX")
+    printf '%s\n' "$image" > "$proposal"
+    candidate=
+    rollback() {
+        trap - INT TERM
+        if [[ -n "$candidate" ]]; then docker rm -f "$candidate" >/dev/null || fail 'Could not remove the replacement. See the production recovery instructions.'; fi
+        docker rename "$prior_id" "$control_plane_name" || fail 'Could not restore the prior container name.'
+        docker start "$prior_id" >/dev/null || fail 'Could not restart the prior control plane.'
+        fail "The upgrade failed. The previous container and image pin ($previous_image) were restored."
     }
-
-    printf 'Starting PaaS at %s and waiting for health…\n' "$revision"
-    "${compose[@]}" up -d --no-deps --pull never --wait --wait-timeout 120 paas || replacement_failed
-    container=$("${compose[@]}" ps -q paas) || replacement_failed
-    [[ -n "$container" ]] || replacement_failed
-    health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$container") || replacement_failed
-    [[ "$health" == healthy ]] || replacement_failed
-    mv -f -- "$proposal" "$compose_file" || replacement_failed
-    printf 'PaaS is healthy at %s. Verify logs, login, TLS and application routes.\n' "$revision"
+    docker stop "$prior_id" >/dev/null || fail 'Could not stop the control plane.'
+    if ! docker rename "$prior_id" "$retired"; then
+        docker start "$prior_id" >/dev/null || fail 'Could not restart the prior control plane.'
+        fail 'Could not reserve the control-plane container name.'
+    fi
+    trap rollback INT TERM
+    candidate=$(create_control_plane "$image" "$config_dir" "$state_dir") || rollback
+    docker start "$candidate" >/dev/null || rollback
+    deadline=$((SECONDS + 120))
+    while ((SECONDS < deadline)); do
+        health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$candidate") || rollback
+        case "$health" in
+            healthy) break ;;
+            unhealthy) rollback ;;
+        esac
+        sleep 1
+    done
+    [[ "$health" == healthy && $(< "$pin") == "$previous_image" ]] || rollback
+    mv -f -- "$proposal" "$pin" || rollback
+    trap - INT TERM
+    docker rm "$prior_id" >/dev/null || fail 'The new control plane is healthy, but the retired container could not be removed.'
+    printf 'PaaS is healthy at %s. Verify login and application routes.\n' "$revision"
 )
 
 main "$@"

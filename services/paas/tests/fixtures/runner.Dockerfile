@@ -19,4 +19,4 @@ COPY tsconfig.json ./
 COPY packages/shared-contracts packages/shared-contracts
 COPY packages/backend-infrastructure packages/backend-infrastructure
 COPY services/paas services/paas
-RUN pnpm --filter './packages/*' build
+RUN pnpm --filter './packages/*' build && mkdir /workspace/artifacts

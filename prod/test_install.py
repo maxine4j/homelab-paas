@@ -28,7 +28,7 @@ class InstallerTest(unittest.TestCase):
         self.var = self.root / "var"
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for name in ("bash", "install", "mkdir", "rm", "stty", "od", "tr", "sed"):
+        for name in ("bash", "install", "mkdir", "rm", "stty", "od", "tr"):
             (self.bin / name).symlink_to(shutil.which(name))
         self.executable("id", "#!/bin/sh\nprintf '0\\n'\n")
         self.executable("git", """#!/bin/sh
@@ -37,11 +37,21 @@ if [ "$1" = clone ]; then
     for arg do destination=$arg; done
     mkdir -p "$destination/prod/etc/homelab-paas"
     cp "$TEST_TEMPLATES/"* "$destination/prod/etc/homelab-paas/"
+    cp "$TEST_TEMPLATES/../../control-plane.sh" "$destination/prod/"
 elif [ "$1" = -C ]; then
     printf '%s\\n' "$TEST_SHA"
 else
     exit 99
 fi
+""")
+        self.executable("docker", """#!/bin/sh
+printf '%s\\n' "$*" >> "$TEST_DOCKER_LOG"
+case "$1" in
+    pull) [ "$2" = "ghcr.io/maxine4j/homelab-paas:$TEST_SHA" ] ;;
+    create) printf '%s\\n' test-controller ;;
+    start) [ "$2" = test-controller ] ;;
+    *) exit 98 ;;
+esac
 """)
         (self.bin / "cp").symlink_to(shutil.which("cp"))
         self.env = {
@@ -49,6 +59,7 @@ fi
             "PATH": str(self.bin),
             "TEST_TEMPLATES": str(ROOT / "prod/etc/homelab-paas"),
             "TEST_SHA": SHA,
+            "TEST_DOCKER_LOG": str(self.root / "docker.log"),
         }
 
     def executable(self, name, content):
@@ -126,10 +137,18 @@ fi
         signing_key = json.loads(fields["signingKey"])
         self.assertRegex(signing_key, r"^[0-9a-f]{64}$")
         self.assertNotIn(signing_key, output)
-        self.assertIn("ghcr.io/maxine4j/homelab-paas:" + SHA, (self.etc / "docker-compose.yaml").read_text())
+        image = "ghcr.io/maxine4j/homelab-paas:" + SHA
+        self.assertEqual((self.etc / "image").read_text(), image + "\n")
+        self.assertFalse((self.etc / "docker-compose.yaml").exists())
+        pull, create, start = (self.root / "docker.log").read_text().splitlines()
+        self.assertEqual(pull, "pull " + image)
+        self.assertIn("create --name homelab-paas-prod", create)
+        self.assertIn("homelab-paas.role=control-plane", create)
+        self.assertNotIn("--publish", create)
+        self.assertEqual(start, "start test-controller")
         for path in (self.etc, self.etc / "env", self.var):
             self.assertEqual(path.stat().st_mode & 0o777, 0o700)
-        for name in ("config.yaml", "docker-compose.yaml"):
+        for name in ("config.yaml", "image"):
             self.assertEqual((self.etc / name).stat().st_mode & 0o777, 0o600)
         self.assertIn("services", output)
         self.assertIn("https://auth." + SETTINGS[0] + "/auth/callback", output)

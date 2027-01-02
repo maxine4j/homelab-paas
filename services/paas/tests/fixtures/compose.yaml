@@ -2,6 +2,8 @@ services:
     paas:
         image: ${PAAS_IMAGE:?required}
         init: true
+        environment:
+            PAAS_EXTERNAL_ENVOY: ${TEST_EXTERNAL_ENVOY:-1}
         security_opt:
             - label=type:spc_t
             - label=level:s0

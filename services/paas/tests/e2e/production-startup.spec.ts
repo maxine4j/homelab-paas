@@ -1,3 +1,5 @@
+import { telemetryClientDirectory, telemetryDirectory } from "../../src/docker/docker-telemetry-certificates.ts";
+import { envoyDrainSeconds } from "../../src/envoy/envoy-docker.ts";
 import { envoyAdminSocketPath } from "../../src/store/internal-storage.ts";
 import { atomicWriteFile, readFile, mkdir, readdir } from "../../src/util/file.ts";
 import { parseYaml, stringifyYaml } from "../../src/util/yaml.ts";
@@ -9,7 +11,7 @@ test.use({ production: true });
 test("production startup uses the isolated Envoy directory and cleans obsolete internal output only", async ({
 	environment: env,
 }) => {
-	const [envoy] = JSON.parse(await env.docker(["inspect", (await env.compose(["ps", "-q", "envoy"])).trim()]));
+	const [envoy] = JSON.parse(await env.docker(["inspect", `paas-${env.cluster}-envoy`]));
 	const telemetryPaths = [
 		`${telemetryDirectory}/authority.pem`,
 		`${telemetryDirectory}/server.pem`,
@@ -28,7 +30,12 @@ test("production startup uses the isolated Envoy directory and cleans obsolete i
 			expect.objectContaining({ Destination: "/var/homelab-paas/_paas/static-ingress", RW: false }),
 		]),
 	);
-	expect(envoy.Config.Cmd).toEqual(["-c", "/var/homelab-paas/_paas/envoy/envoy.yaml"]);
+	expect(envoy.Config.Cmd).toEqual([
+		"-c",
+		"/var/homelab-paas/_paas/envoy/envoy.yaml",
+		"--drain-time-s",
+		String(envoyDrainSeconds),
+	]);
 	await env.compose(["stop", "paas"]);
 	const root = `${env.directory}/var`;
 	const obsolete = [
@@ -63,6 +70,7 @@ test("production startup uses the isolated Envoy directory and cleans obsolete i
 });
 
 test("Envoy admin stays private and confirms xDS across container restarts", async ({ environment: env }) => {
+	const envoyName = `paas-${env.cluster}-envoy`;
 	const dumpMatchesDiscovery = async () => {
 		const { configs } = JSON.parse(await env.envoyConfigDump());
 		for (const [file, type] of [
@@ -79,7 +87,7 @@ test("Envoy admin stays private and confirms xDS across container restarts", asy
 		return true;
 	};
 	await waitFor("initial CDS and LDS acceptance over the admin socket", dumpMatchesDiscovery);
-	expect((await env.compose(["exec", "-T", "envoy", "stat", "-c", "%a %F", envoyAdminSocketPath])).trim()).toBe(
+	expect((await env.docker(["exec", envoyName, "stat", "-c", "%a %F", envoyAdminSocketPath])).trim()).toBe(
 		"600 socket",
 	);
 	expect(
@@ -99,7 +107,7 @@ test("Envoy admin stays private and confirms xDS across container restarts", asy
 	).toBe("403");
 
 	const [workload] = await env.workloadIds("public");
-	const [envoy] = JSON.parse(await env.docker(["inspect", (await env.compose(["ps", "-q", "envoy"])).trim()]));
+	const [envoy] = JSON.parse(await env.docker(["inspect", envoyName]));
 	const [app] = JSON.parse(await env.docker(["inspect", workload!]));
 	const [bridge] = Object.keys(app.NetworkSettings.Networks);
 	const address = envoy.NetworkSettings.Networks[bridge!].IPAddress;
@@ -126,16 +134,22 @@ test("Envoy admin stays private and confirms xDS across container restarts", asy
 	]);
 	expect(probe.trim()).toBe("admin unreachable");
 
-	for (const [container, version] of [
-		["envoy", "v2"],
-		["paas", "v3"],
-	] as const) {
-		await env.compose(["restart", container]);
-		await waitFor(`persisted CDS and LDS after ${container} restart`, dumpMatchesDiscovery);
-		await env.update("public", version);
-		await env.waitReady("public", version);
-		await waitFor(`updated CDS and LDS after ${container} restart`, dumpMatchesDiscovery);
-	}
+	await env.docker(["rm", "-f", envoy.Id]);
+	await waitFor(
+		"PaaS recreates the removed Envoy",
+		async () => {
+			const id = (await env.docker(["inspect", "--format", "{{.Id}}", envoyName])).trim();
+			return id !== envoy.Id && (await dumpMatchesDiscovery());
+		},
+		45_000,
+	);
+	await env.waitReady("public", "v1");
+	expect(await env.workloadIds("public")).toEqual([workload]);
+	await env.compose(["restart", "paas"]);
+	await waitFor("persisted CDS and LDS after PaaS restart", dumpMatchesDiscovery);
+	await env.update("public", "v2");
+	await env.waitReady("public", "v2");
+	await waitFor("updated CDS and LDS after PaaS restart", dumpMatchesDiscovery);
 });
 
 test("the built image's production command deploys and authorizes without test composition", async ({
@@ -210,4 +224,3 @@ test("the built image's production command deploys and authorizes without test c
 		await atomicWriteFile(path, original, { mode: 0o600 });
 	}
 });
-import { telemetryClientDirectory, telemetryDirectory } from "../../src/docker/docker-telemetry-certificates.ts";

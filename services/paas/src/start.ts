@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,7 @@ import { NodeDockerTransport } from "./docker/docker-transport.ts";
 import { OpenSslTelemetryIssuer } from "./docker/openssl-telemetry-issuer.ts";
 import { ScraperNetworking } from "./docker/scraper-networking.ts";
 import { EnvoyClient } from "./envoy/envoy-client.ts";
+import { EnvoyDocker, envoyDrainSeconds } from "./envoy/envoy-docker.ts";
 import { EnvoyService } from "./envoy/envoy-service.ts";
 import { NodeEnvoyTransport } from "./envoy/envoy-transport.ts";
 import { ChangeBus } from "./events/change-bus.ts";
@@ -225,6 +226,25 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	lifecycle.registerShutdownHandler(() => scraperNetworking.stop());
 	const hostPaths = new DockerHostPathResolver(dockerClient, config.getClusterId());
 	const docker = new DockerService(dockerClient, config, scraperNetworking, hostPaths, discoveryToken);
+	const envoyDocker =
+		process.env["PAAS_EXTERNAL_ENVOY"] === "1"
+			? undefined
+			: new EnvoyDocker(
+					dockerClient,
+					hostPaths,
+					config.getClusterId(),
+					STATE_DIRECTORY,
+					config.getIngressConfig(),
+					async () =>
+						(
+							await Promise.all(
+								Object.keys(config.getServices()).map((id) => docker.inspectServiceNetwork(id)),
+							)
+						).filter((network) => network !== null),
+					createHash("sha256")
+						.update(await readFileBytes(`${STATE_DIRECTORY}/envoy/envoy.yaml`))
+						.digest("hex"),
+				);
 	const dockerLogs = new DockerLogService(docker, new DockerLogClient(dockerTransport), config);
 	const internetProxy = new InternetIngressProxy(dirname(staticSocket("internet")));
 	lifecycle.registerShutdownHandler(() => internetProxy.stop());
@@ -242,7 +262,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			),
 			sleep,
 			// Check immediately and after each second of Envoy's 60-second drain.
-			{ attempts: 30, intervalMs: 1000, drainAttempts: 61 },
+			{ attempts: 30, intervalMs: 1000, drainAttempts: envoyDrainSeconds + 1 },
 		),
 		config,
 		internetProxy,
@@ -755,6 +775,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		await once(privateServer, "listening");
 		await chmod(path, 0o600);
 	}
+	let envoyIdentity = await envoyDocker?.ensure();
 	const tcpApp = secureIngress ? new Koa().use(createHealthCheckRouter().routes()) : app;
 	const server = tcpApp.listen(8080, "0.0.0.0");
 	if (!secureIngress) live.attach(server);
@@ -920,6 +941,25 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 				logger.error({ err }, "Configuration reload task failed; retaining previous configuration"),
 		}),
 	];
+	if (envoyDocker)
+		runners.push(
+			new PeriodicTaskRunner({
+				lifecycle,
+				periodMs: 15_000,
+				taskName: "envoy-reconciliation",
+				generateTaskId: nanoid,
+				task: {
+					run: async () => {
+						const identity = await envoyDocker.ensure();
+						if (identity === envoyIdentity) return;
+						await audit.run();
+						envoyIdentity = identity;
+					},
+				},
+				pause,
+				report: (err) => logger.error({ err }, "Managed Envoy reconciliation failed; will retry"),
+			}),
+		);
 	if (renewal)
 		runners.push(
 			new PeriodicTaskRunner({

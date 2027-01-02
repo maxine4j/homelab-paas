@@ -279,6 +279,7 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 					}
 				: {}),
 			running: data.State.Running,
+			...(data.State.StartedAt ? { startedAt: data.State.StartedAt } : {}),
 			labels: data.Config.Labels,
 			...(data.Config.Env
 				? {
@@ -780,7 +781,7 @@ const network = z.object({
 const container = z.object({
 	Id: z.string().min(1),
 	Image: z.string().min(1),
-	State: z.object({ Running: z.boolean() }),
+	State: z.object({ Running: z.boolean(), StartedAt: z.string().optional() }),
 	HostConfig: z.object({ NanoCpus: z.number().nonnegative(), Memory: z.number().nonnegative() }),
 	Config: z.object({ Labels: labels, Env: z.array(z.string().includes("=")).nullish() }),
 	Mounts: z
