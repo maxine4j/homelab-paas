@@ -7,20 +7,25 @@ import { EnvoyDocker } from "./envoy-docker.ts";
 const labels = { "homelab-paas.cluster": "demo", "homelab-paas.role": "envoy" };
 const name = "paas-demo-envoy";
 const networkName = `${name}-public`;
-const service: DockerNetwork = { name: "workload", id: "service-id", driver: "bridge", labels: {}, containerIds: [] };
 
 const fixture = () => {
+	const service: DockerNetwork = {
+		name: "workload",
+		id: "service-id",
+		driver: "bridge",
+		labels: {},
+		containerIds: [],
+	};
 	const containers = new Map<string, DockerContainerDetails>();
 	const ready = vi.fn(async () => true);
 	let publicNetwork: DockerNetwork | null = null;
-	const inspect = async (id: string) => containers.get(id === name ? "new" : id) ?? null;
 	const docker = {
 		listContainers: vi.fn(async () =>
 			[...containers.values()]
 				.filter((container) => container.labels["homelab-paas.role"] === "envoy")
 				.map((container) => ({ ...container, names: [], state: "running" })),
 		),
-		inspectContainer: inspect,
+		inspectContainer: vi.fn(async (id: string) => containers.get(id === name ? "new" : id) ?? null),
 		inspectNetwork: vi.fn(async () => publicNetwork),
 		createNetwork: vi.fn(async ({ name, labels }: { name: string; labels?: Record<string, string> }) => {
 			publicNetwork = { id: "public-id", name, labels: labels ?? {}, driver: "bridge", containerIds: [] };
@@ -68,15 +73,9 @@ const fixture = () => {
 		}),
 		exec: vi.fn(async (_id: string, _command: string[]) => ({ exitCode: 0, output: "" })),
 	};
-	const manager = new EnvoyDocker(
-		docker,
-		{ resolve: async (path) => `/host${path}` },
-		"demo",
-		async () => [service],
-		"fixture-bootstrap",
-		ready,
-	);
-	return { manager, docker, containers, ready };
+	const resolveAll = vi.fn(async (paths: readonly string[]) => paths.map((path) => `/host${path}`));
+	const manager = new EnvoyDocker(docker, { resolveAll }, "demo", async () => [service], "fixture-bootstrap", ready);
+	return { manager, docker, containers, ready, resolveAll, service };
 };
 
 test("replaces outdated owned Envoy, attaches the service bridge, and reuses the running replacement", async () => {
@@ -132,6 +131,23 @@ test("checks authenticated management routing through the private HTTPS listener
 	]);
 	docker.exec.mockResolvedValueOnce({ exitCode: 0, output: 'HTTP/1.1 200 OK\r\n\r\n{"status":"up"}' });
 	await expect(manager.managementReady("paas.internal.example.org")).resolves.toBe(false);
+});
+
+test("batches mount paths and observes the running Envoy once at each end of a healthy pass", async () => {
+	const { manager, docker, resolveAll, service } = fixture();
+	await manager.ensure();
+	expect(resolveAll).toHaveBeenCalledExactlyOnceWith([
+		"/var/lib/paas/platform/envoy",
+		"/run/paas/envoy-admin",
+		"/run/paas/static-ingress",
+		"/var/lib/paas/platform/tls/ingress",
+	]);
+	resolveAll.mockClear();
+	docker.inspectContainer.mockClear();
+	service.containerIds.push("new");
+	await manager.ensure();
+	expect(resolveAll).toHaveBeenCalledTimes(1);
+	expect(docker.inspectContainer.mock.calls).toEqual([[name], ["new"]]);
 });
 
 test("starts closed, opens both ports in one replacement and unpublishes both when intent is withdrawn", async () => {

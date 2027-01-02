@@ -5,7 +5,7 @@ import { join } from "node:path/posix";
 import { z } from "zod";
 
 import type { CreateContainerOptions, IDockerClient } from "../docker/docker-client.ts";
-import type { IHostPathResolver } from "../docker/docker-host-path-resolver.ts";
+import type { IHostPathBatchResolver } from "../docker/docker-host-path-resolver.ts";
 import type { DockerContainerDetails, DockerNetwork, Labels } from "../docker/types.ts";
 import {
 	envoyAdminDirectory,
@@ -58,7 +58,7 @@ export class EnvoyDocker implements IEnvoyDocker {
 
 	constructor(
 		private readonly docker: Engine,
-		private readonly hostPaths: IHostPathResolver,
+		private readonly hostPaths: IHostPathBatchResolver,
 		clusterId: string,
 		private readonly serviceNetworks: () => Promise<DockerNetwork[]>,
 		private readonly bootstrapRevision: string,
@@ -114,9 +114,9 @@ export class EnvoyDocker implements IEnvoyDocker {
 
 	private async converge(checkHealth: boolean): Promise<string> {
 		const peers = await this.docker.listContainers({ all: true, labels: this.labels });
-		const named = await this.docker.inspectContainer(this.name);
-		if (named && !peers.some(({ id }) => id === named.id)) throw new Error("Managed Envoy name is already in use");
-		const existing = named && (await this.owned(named.id));
+		const existing = await this.docker.inspectContainer(this.name);
+		if (existing && (!peers.some(({ id }) => id === existing.id) || !this.matches(existing.labels, this.labels)))
+			throw new Error("Managed Envoy name is already in use");
 		const options = await this.specification();
 		await this.publicNetwork();
 		await Promise.all(peers.filter(({ id }) => id !== existing?.id).map(({ id }) => this.retire(id)));
@@ -209,15 +209,13 @@ export class EnvoyDocker implements IEnvoyDocker {
 			image = await this.docker.inspectImage(this.image);
 		}
 		if (!image) throw new Error("Envoy image is unavailable");
-		const volumes = await Promise.all(
-			[envoyDirectory, envoyAdminDirectory, staticIngressDirectory, ingressTlsDirectory].map(
-				async (mountPath) => {
-					const hostPath = await this.hostPaths.resolve(mountPath);
-					if (!hostPath) throw new Error(`Cannot resolve the Envoy bind mount for ${mountPath}`);
-					return { hostPath, mountPath, readOnly: mountPath !== envoyAdminDirectory };
-				},
-			),
-		);
+		const mountPaths = [envoyDirectory, envoyAdminDirectory, staticIngressDirectory, ingressTlsDirectory];
+		const hostPaths = await this.hostPaths.resolveAll(mountPaths);
+		const volumes = mountPaths.map((mountPath, index) => {
+			const hostPath = hostPaths.at(index);
+			if (!hostPath) throw new Error(`Cannot resolve the Envoy bind mount for ${mountPath}`);
+			return { hostPath, mountPath, readOnly: mountPath !== envoyAdminDirectory };
+		});
 		const options: CreateContainerOptions = {
 			name: this.name,
 			image: image.id,
