@@ -200,9 +200,9 @@ healthcheckUrl: /healthcheck
 
 The URL is relative to the configured application port. Only an explicitly configured URL enables HTTP checks; only HTTP `200` indicates readiness, matching Envoy's health checks. Omitting `healthcheckUrl` or setting it to undefined or null disables startup and periodic HTTP probes and Envoy active health checks. Resource health then depends on the expected number of containers being running. Rollout readiness still requires a running container with a service-network address so web routing and worker connectivity can be established. Disabling checks allows traffic and surge predecessor retirement before the application begins accepting requests.
 
-This replaces the previous implicit `/healthcheck` default. Descriptors that relied on that default must explicitly set `healthcheckUrl: /healthcheck` to retain HTTP checks. Changing between disabled and enabled checks changes the resource specification and triggers replacement. Omission and null have the same specification identity. Persisted routes retain their existing explicit check paths until reconciliation republishes the resource endpoint; absent paths remain disabled when read from state.
+Changing between disabled and enabled checks changes the resource specification and triggers replacement. Omission and null have the same specification identity. Persisted routes retain their existing explicit check paths until reconciliation republishes the resource endpoint; absent paths remain disabled when read from state.
 
-Health-check timing, startup allowance, and failure thresholds are managed by the platform.
+The platform manages health-check timing, startup allowance and failure thresholds. Envoy checks configured web endpoints every five seconds, including before they receive traffic. This lets a route recover promptly if its first check runs while the control plane is recreating runtime sockets.
 
 Only ready web containers receive Envoy traffic.
 
