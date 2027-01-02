@@ -1,56 +1,34 @@
 # Production installation
 
-The installer starts one standalone Docker container named `homelab-paas-prod`. PaaS creates and reconciles Envoy, the optional Tailscale gateway, and service workloads through Docker Engine.
-
 ## Prepare the host
 
-Install Docker Engine and Git on a Linux host. Reserve the configured HTTP and HTTPS ports, normally TCP 80 and 443, and allow ingress through the firewall. Keep the Docker API and control-plane port 8080 private. Configure DigitalOcean DNS and a GitHub OAuth application for the selected domain.
+Use a Linux host with Docker Engine 28 or newer, Bash, curl and the standard Linux utilities used by the installer, including `flock`. Run from an interactive terminal with sudo. Keep the Docker API and control-plane port 8080 private.
+
+Use a base domain managed by DigitalOcean DNS. Prepare a DigitalOcean token with access to its DNS records and a one-time, non-ephemeral Tailscale enrollment key. The browser you use for onboarding must be on the same tailnet as the gateway. Reserve TCP 80 and 443 if you plan to publish internet workloads.
 
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/maxine4j/homelab-paas/refs/heads/main/prod/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/maxine4j/homelab-paas/main/prod/install.sh | sudo bash
 ```
 
-The installer asks for the domain, GitHub administrator, ACME email, GitHub OAuth credentials, and DigitalOcean token. It prints the derived OAuth callback, hides credential input, and generates a session signing key. It clones `main` into a temporary directory, pulls the image tagged with that commit, installs the private configuration and image pin, and starts the control plane. If the image is unavailable, wait for CI publication and check GHCR access. Run the installer with an interactive terminal. It refuses an existing `/etc/homelab-paas`.
+Enter the base domain and DigitalOcean token when prompted. The installer finds the newest published main commit, pins its GHCR digest, and runs the image to initialize configuration and authentication storage. It starts the control plane, then requests the Tailscale key when the gateway is ready. Both credentials are entered with terminal echo disabled.
 
-Add service sources under `services` in `/etc/homelab-paas/config.yaml`. Use [private Git repository configuration](../docs/configuration.md#private-git-repositories) for private sources, and write application secrets to `/etc/homelab-paas/env/{serviceId}.env`. Restrict credential files to mode `0600`. Provision host bind mounts according to the [volume contract](../docs/configuration.md#volumes-and-resource-limits).
+If your tailnet requires approval, approve the device in the Tailscale admin console. The installer reports gateway enrollment, Envoy readiness, DNS and TLS. When the management HTTPS endpoint is ready, the installer prints its URL and a single-use setup code. Open the URL from the tailnet and enter the code, your username and email. Register one passkey to open the dashboard. The code expires after 30 minutes. See [first sign-in](../docs/management-ui.md#first-sign-in).
 
-The control plane mounts `/etc/homelab-paas`, `/var/homelab-paas`, and the Docker socket. The first two binds use shared SELinux relabeling. PaaS generates Envoy’s bootstrap, discovery, TLS, and socket paths in the state directory, and mounts only the required ingress directories into Envoy. Docker socket access grants the control plane host-level control. Both containers use `unless-stopped`. [Ingress lifecycle](../docs/networking-and-auth.md#networking)
+Rerun the same command after an interruption or to issue a replacement code while onboarding is incomplete. The installer resumes from the saved configuration and pinned image. A gateway awaiting approval retains its enrollment. Completed onboarding uses the existing administrator passkey.
 
-## Start and verify
+## Manage the appliance
+
+Register service sources and manage secrets in the dashboard. See [platform configuration](../docs/configuration.md) and the [filesystem layout](../docs/architecture.md#configuration-and-filesystem-layout). Preserve `/etc/paas`, `/var/lib/paas` and all application mounts across outages and upgrades.
+
+For startup or ingress failures, locate the labelled containers and inspect their logs.
 
 ```sh
-sudo docker ps --filter label=homelab-paas.cluster=prod
-sudo docker logs --tail=100 homelab-paas-prod
-sudo docker logs --tail=100 paas-prod-envoy
+sudo docker ps -a --filter label=homelab-paas.role
+sudo docker logs --tail=100 <container-name>
 ```
 
-Check the management URL from its configured network. Verify the trusted certificate, sign-in, and each published application’s URL. Initial TLS provisioning requires working DigitalOcean access. The control-plane Docker health check reports process availability. Envoy’s logs and the application URLs verify ingress.
+Verify the gateway approval and the DigitalOcean DNS zone if installation remains pending. Check the management URL and its TLS certificate from a device on the tailnet. [Ingress lifecycle](../docs/networking-and-auth.md#networking)
 
-Live settings reload after edits. For restart-required changes, run `sudo docker restart homelab-paas-prod`. Keep `/etc/homelab-paas`, `/var/homelab-paas`, and all application mounts across upgrades or recovery.
-
-## Host-side control-plane upgrade and recovery
-
-Use the management UI’s [Versions workflow](../docs/management-ui.md#control-plane-update-api) for normal upgrades. For a standalone installation without UI access, download and run [`upgrade-paas.sh`](upgrade-paas.sh) as root. It pulls the published `main` commit, replaces the control-plane container, verifies Docker health, then updates `/etc/homelab-paas/image`. If startup or health fails, it restarts the previous container. Schedule ingress maintenance for changes to the Envoy specification because PaaS replaces Envoy when that specification changes.
-
-Do not run a host upgrade or prune Docker objects while a management update is active. For an interrupted management update, inspect `/var/homelab-paas/_paas/update/` and the labelled updater and control-plane containers. Restore the intended prior container under its original name and the matching image pin, then verify its health and ingress. Keep the recovery record until both are verified. [Update transaction and rollback](../docs/reconciliation-and-deployments.md#control-plane-updates)
-
-### Switch an existing Compose installation
-
-Use a maintenance window. Keep the existing configuration, state and Compose file until the standalone container passes verification. Check that no updater is active and pull a published image from the new release before stopping anything. From a checkout of that release, run the following on the host with the release’s image reference substituted for `<published-image>`.
-
-```sh
-sudo docker pull <published-image>
-sudo docker compose -f /etc/homelab-paas/docker-compose.yaml rm -sf paas
-sudo bash -s -- <published-image> "$PWD/prod/control-plane.sh" <<'SH'
-set -euo pipefail
-umask 077
-source "$2"
-printf '%s\n' "$1" > /etc/homelab-paas/image
-container=$(create_control_plane "$1" /etc/homelab-paas /var/homelab-paas)
-docker start "$container"
-SH
-```
-
-PaaS replaces the uniquely labelled Envoy peer and reattaches existing service bridges. The Tailscale reconciler repairs its own bridge. After verifying login and application routes, archive the old Compose file outside the active configuration directory. Leave workload containers, networks, volumes, and gateway state in place.
+Use the [Versions workflow](upgrade.md) to upgrade the control plane.

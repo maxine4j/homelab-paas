@@ -583,6 +583,9 @@ function fixture(
 		async startContainer(...args) {
 			record("startContainer", ...args);
 		},
+		async unpauseContainer(...args) {
+			record("unpauseContainer", ...args);
+		},
 		async stopContainer(...args) {
 			record("stopContainer", ...args);
 		},

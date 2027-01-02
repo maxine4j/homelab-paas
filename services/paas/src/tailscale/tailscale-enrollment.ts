@@ -7,7 +7,7 @@ import type { DaemonStatus, EnrollmentRecord, GatewayEndpoint } from "./types.ts
 type Observation = Pick<UiTailscaleStatus, "state" | "reason" | "addresses"> & { gateway?: GatewayEndpoint };
 
 export interface ITailscaleEnrollment {
-	observe(): Promise<Observation>;
+	observe(onSubmitting?: () => void): Promise<Observation>;
 }
 
 export class TailscaleEnrollment implements ITailscaleEnrollment {
@@ -19,7 +19,7 @@ export class TailscaleEnrollment implements ITailscaleEnrollment {
 		private readonly mayEnroll: () => boolean,
 	) {}
 
-	async observe(): Promise<Observation> {
+	async observe(onSubmitting?: () => void): Promise<Observation> {
 		let record = await this.storage.readRecord();
 		const hasState = await this.storage.hasState();
 		const wasRegistered = record?.phase === "registered" || record?.phase === "approval";
@@ -48,6 +48,7 @@ export class TailscaleEnrollment implements ITailscaleEnrollment {
 				};
 			if (!(await this.docker.coordinatorAvailable(gateway.id)))
 				return { state: "outage", reason: "coordinator-unavailable", addresses: [] };
+			onSubmitting?.();
 			const key = await this.storage.takeEnrollmentKey();
 			if (key) {
 				record = await this.submit(gateway.id, key);

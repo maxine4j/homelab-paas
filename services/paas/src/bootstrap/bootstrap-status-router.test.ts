@@ -33,7 +33,7 @@ const fixture = () => {
 		const response = new ServerResponse(req);
 		response.statusCode = 404;
 		const context = new Koa({ proxy: true }).createContext(req, response);
-		await routes(context, async () => {});
+		await routes(context as Parameters<typeof routes>[0], async () => {});
 		return context;
 	};
 	return { read, request };
