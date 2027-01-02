@@ -57,7 +57,6 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 	private appliedGatewayAddress: string | undefined;
 	private gatewayConfirmed = true;
 	private gatewayReady = false;
-	private gatewayProbe: (() => Promise<boolean>) | undefined;
 	private confirmedPlatform: PlatformIngress | undefined;
 	private confirmedTailnet: Record<string, Endpoint> = {};
 	private confirmedRoutes: Record<string, Endpoint> | undefined;
@@ -122,7 +121,6 @@ export class NetworkingService implements INetworkingService, IRouteVerifier, IR
 		const operation = this.pending.then(async () => {
 			changed = !this.gatewayConfirmed || this.appliedGatewayAddress !== address;
 			this.gatewayAddress = address;
-			this.gatewayProbe = probe;
 			this.gatewayConfirmed = false;
 			try {
 				if (changed) {
