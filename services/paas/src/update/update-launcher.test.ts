@@ -58,9 +58,9 @@ const fixture = (targetVersion = preparing.targetVersion) => {
 		removeContainer: vi.fn(async () => {
 			helper = null;
 		}),
-		pruneUnused: vi.fn(async () => 42),
 	};
 	const infrastructure = {
+		pruneVolumeHelpers: vi.fn(async () => 42),
 		controlPlaneUpdaterName: () => helperName,
 		inspectControlPlaneContainer: vi.fn(async () => ({ id: priorId })),
 		createControlPlaneUpdater: vi.fn(async (options: Omit<CreateControlPlaneUpdaterOptions, "name" | "labels">) => {
@@ -178,12 +178,13 @@ it("preserves the previous record when Docker cannot create the reservation", as
 });
 
 it("cleans up a confirmed never-started helper and records launch failure", async () => {
-	const { launcher, docker, store } = fixture();
+	const { launcher, docker, store, infrastructure } = fixture();
 	docker.startContainer.mockRejectedValueOnce(new Error("start failed"));
 	await expect(launcher.launch(image)).rejects.toMatchObject({ code: "unavailable" });
 	expect(docker.removeContainer).toHaveBeenCalledExactlyOnceWith(helperId);
 	expect(await store.readLatest()).toMatchObject({ phase: "failed", failureCode: "launch-failed" });
 	await expect(launcher.pruneUnused()).resolves.toBe(42);
+	expect(infrastructure.pruneVolumeHelpers).toHaveBeenCalledOnce();
 });
 
 it("preserves the reservation and record if a failed start cannot be verified", async () => {
@@ -212,10 +213,10 @@ it("accepts a running helper after a lost start response", async () => {
 });
 
 it("waits for an in-progress prune before reserving a helper", async () => {
-	const { launcher, docker, infrastructure } = fixture();
+	const { launcher, infrastructure } = fixture();
 	const entered = Promise.withResolvers<void>();
 	const finish = Promise.withResolvers<number>();
-	docker.pruneUnused.mockImplementationOnce(() => {
+	infrastructure.pruneVolumeHelpers.mockImplementationOnce(() => {
 		entered.resolve();
 		return finish.promise;
 	});
@@ -230,17 +231,17 @@ it("waits for an in-progress prune before reserving a helper", async () => {
 });
 
 it("defers startup prune in a new process while the helper is still active, even with terminal status", async () => {
-	const { launcher, newLauncher, store, docker } = fixture();
+	const { launcher, newLauncher, store, docker, infrastructure } = fixture();
 	await launcher.launch(image);
 	await store.writeLatest({ ...preparing, phase: "succeeded" });
 	await expect(newLauncher().pruneUnused()).resolves.toBeUndefined();
-	expect(docker.pruneUnused).not.toHaveBeenCalled();
+	expect(infrastructure.pruneVolumeHelpers).not.toHaveBeenCalled();
 	await docker.removeContainer();
 	await expect(newLauncher().pruneUnused()).resolves.toBe(42);
 });
 
 it("defers prune when the finished helper left a recovery snapshot", async () => {
-	const { launcher, store, docker } = fixture();
+	const { launcher, store, infrastructure } = fixture();
 	await store.writeLatest({ ...preparing, phase: "succeeded" });
 	store.readRecovery.mockResolvedValue({
 		priorContainerId: priorId,
@@ -250,7 +251,7 @@ it("defers prune when the finished helper left a recovery snapshot", async () =>
 	});
 	await expect(launcher.pruneUnused()).resolves.toBeUndefined();
 	await expect(launcher.launch(image)).rejects.toMatchObject({ code: "recovery-required", attemptId: "attempt" });
-	expect(docker.pruneUnused).not.toHaveBeenCalled();
+	expect(infrastructure.pruneVolumeHelpers).not.toHaveBeenCalled();
 });
 
 it("reports admission unavailable when the reservation cannot be inspected", async () => {
@@ -265,11 +266,11 @@ it("reports admission unavailable when the reservation cannot be inspected", asy
 it.each(["replacing", "checking-health", "rolling-back", "rollback-failed"] as const)(
 	"protects an interrupted %s attempt after the helper disappears",
 	async (phase) => {
-		const { launcher, store, docker, infrastructure } = fixture();
+		const { launcher, store, infrastructure } = fixture();
 		await store.writeLatest({ ...preparing, phase });
 		await expect(launcher.pruneUnused()).resolves.toBeUndefined();
 		await expect(launcher.launch(image)).rejects.toMatchObject({ code: "recovery-required", attemptId: "attempt" });
-		expect(docker.pruneUnused).not.toHaveBeenCalled();
+		expect(infrastructure.pruneVolumeHelpers).not.toHaveBeenCalled();
 		expect(infrastructure.createControlPlaneUpdater).not.toHaveBeenCalled();
 		expect(await store.readLatest()).toMatchObject({ phase });
 	},

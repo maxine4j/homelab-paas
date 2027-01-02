@@ -269,6 +269,48 @@ test("redeploy forces web and worker resources without reconciling another servi
 	expect(f.states.get("demo")).toMatchObject({ phase: "failed", error: serviceEventMessages.web });
 });
 
+test("removal cancels a redeploy waiting for the deployment queue even if the service is re-added", async () => {
+	const f = fixture();
+	const services: Record<string, GitFileSource> = { ...f.deps.services };
+	const reconciler = f.createService(services);
+	const blocked = Promise.withResolvers<void>();
+	const cleanup = reconciler.serialize(() => blocked.promise);
+	const forced = reconciler.redeploy("demo");
+	delete services["demo"];
+	f.bus.publish({ desiredInputs: true });
+	services["demo"] = f.deps.services.demo;
+	f.bus.publish({ desiredInputs: true });
+	blocked.resolve();
+	await Promise.all([cleanup, forced]);
+	expect(f.fetchFile).not.toHaveBeenCalled();
+	await reconciler.redeploy("demo");
+	expect(f.reconcile).toHaveBeenCalledTimes(1);
+});
+
+test("orphan retirement and deployment cannot interleave, including on failed retirement", async () => {
+	const f = fixture();
+	const started = Promise.withResolvers<void>();
+	const finish = Promise.withResolvers<void>();
+	f.reconcile.mockImplementationOnce(() => {
+		started.resolve();
+		return finish.promise;
+	});
+	const running = f.service.redeploy("demo");
+	await started.promise;
+	const retire = vi.fn(async () => {
+		expect(f.reconcile).toHaveBeenCalledTimes(1);
+		throw new Error("retirement failed");
+	});
+	const cleanup = f.service.serialize(retire);
+	const retry = f.service.redeploy("demo");
+	await Promise.resolve();
+	expect(retire).not.toHaveBeenCalled();
+	finish.resolve();
+	await expect(cleanup).rejects.toThrow("retirement failed");
+	await Promise.all([running, retry]);
+	expect(f.reconcile).toHaveBeenCalledTimes(2);
+});
+
 test("redeploy queues behind an active reconciliation pass", async () => {
 	const f = fixture();
 	let finish = () => {};

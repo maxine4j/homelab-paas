@@ -16,7 +16,7 @@ test("services selecting different descriptors and branches share one repository
 const fixture = () => {
 	const refs = new Map<string, string>();
 	const client = {
-		readDirectory: vi.fn<IGitClient["readDirectory"]>().mockResolvedValue([]),
+		readDirectory: vi.fn<IGitClient["readDirectory"]>().mockResolvedValue({ files: [], contentId: "a".repeat(64) }),
 		initRepo: vi.fn<IGitClient["initRepo"]>().mockResolvedValue(undefined),
 		fetch: vi.fn<IGitClient["fetch"]>().mockResolvedValue(undefined),
 		locateFile: vi

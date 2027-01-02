@@ -4,6 +4,7 @@ import type { IDockerService } from "../../../docker/docker-service.ts";
 import type { DockerContainerDetails, ServiceContainer } from "../../../docker/types.ts";
 import type { INetworkingService } from "../../networking/networking-service.ts";
 import { ResourceRoutingPolicy } from "../../networking/resource-routing-policy.ts";
+import { ResourceSpecification } from "../../resource-specification.ts";
 import { DeploymentContainers } from "../deployment-containers.ts";
 import type { DeploymentRequest } from "../types.ts";
 import { RecreateDeploymentStrategy } from "./recreate-deployment-strategy.ts";
@@ -23,14 +24,6 @@ const request: DeploymentRequest = {
 		termination: { timeoutSeconds: 45 },
 	},
 };
-
-test("protects the resolved image while retiring containers before replacement creation", async () => {
-	const f = fixture();
-	await f.strategy.deploy(request);
-	expect(f.calls.filter(({ action }) => action === "remove")).toEqual([
-		{ action: "remove", args: ["demo", "old", "sha256:new"] },
-	]);
-});
 
 test("withdraws and publishes only the selected resource and its primary policy", async () => {
 	const f = fixture();
@@ -63,6 +56,8 @@ test.each([
 		f.docker,
 		f.routes,
 		new DeploymentContainers(f.docker, async () => false, f.pause),
+		() => "instance",
+		new ResourceSpecification(),
 	);
 	await expect(strategy.deploy(request)).rejects.toThrow(`Container readiness failed after 30 checks: ${reason}`);
 });
@@ -80,26 +75,32 @@ function fixture() {
 		spec: "old",
 		state: "running",
 	};
+	const current = new Map([[old.id, old]]);
+	let instance = 0;
 	const docker: IDockerService = {
 		async readServiceContainerLogs() {
 			return "";
 		},
 		async listServiceContainers(...args) {
 			record("list", ...args);
-			return [old];
+			return [...current.values()];
 		},
 		async inspectServiceNetwork(...args) {
 			record("network", ...args);
-			return { id: "n", name: "network", driver: "bridge", labels: {}, containerIds: ["new"] };
+			return { id: "n", name: "network", driver: "bridge", labels: {}, containerIds: [...current.keys()] };
 		},
-		async inspectServiceContainer(...args) {
-			record("inspect", ...args);
+		async inspectServiceContainer(serviceId, id) {
+			record("inspect", serviceId, id);
 			return {
-				id: "new",
-				imageId: "image",
-				running: true,
+				id,
+				imageId: current.get(id)?.imageId ?? "image",
+				running: current.get(id)?.state === "running",
 				labels: {},
-				networks: { network: { address: "10.0.0.2", aliases: [] }, other: { address: "wrong", aliases: [] } },
+				limits: { nanoCpus: 0, memoryBytes: 0 },
+				networks: {
+					network: { address: "10.0.0.2", aliases: ["app"] },
+					other: { address: "wrong", aliases: [] },
+				},
 			};
 		},
 		async prepareServiceNetwork(...args) {
@@ -109,18 +110,30 @@ function fixture() {
 			record("resolve", ...args);
 			return "sha256:new";
 		},
-		async createResourceContainer(...args) {
-			record("create", ...args);
+		async createResourceContainer(options) {
+			record("create", options);
+			current.set("new", {
+				id: "new",
+				imageId: options.imageId,
+				resourceId: options.resourceId,
+				revision: options.revision,
+				spec: options.spec,
+				state: "created",
+			});
 			return "new";
 		},
-		async startServiceContainer(...args) {
-			record("start", ...args);
+		async startServiceContainer(serviceId, id) {
+			record("start", serviceId, id);
+			current.get(id)!.state = "running";
 		},
-		async stopServiceContainer(...args) {
-			record("stop", ...args);
+		async stopServiceContainer(serviceId, id, timeout) {
+			record("stop", serviceId, id, timeout);
+			const container = current.get(id);
+			if (container) container.state = "exited";
 		},
 		async removeServiceContainer(...args) {
 			record("remove", ...args);
+			current.delete(args[1]);
 		},
 	};
 	const routes: INetworkingService = {
@@ -138,37 +151,43 @@ function fixture() {
 	const pause = async (ms: number) => {
 		record("pause", ms);
 	};
-	return {
-		docker,
-		calls,
-		routes,
-		strategy: new RecreateDeploymentStrategy(
+	const newStrategy = () =>
+		new RecreateDeploymentStrategy(
 			new ResourceRoutingPolicy(),
 			docker,
 			routes,
 			new DeploymentContainers(docker, probe, pause),
-		),
+			() => `instance-${++instance}`,
+			new ResourceSpecification(),
+		);
+	return {
+		docker,
+		calls,
+		current,
+		routes,
+		strategy: newStrategy(),
+		newStrategy,
 		probe,
 		pause,
 	};
 }
 
-test("recreate resolves first, withdraws routing, replaces scoped containers and publishes only after readiness", async () => {
+test("recreate withdraws the route and stops the previous container before startup, then retires it after publication", async () => {
 	const f = fixture();
 	await f.strategy.deploy(request);
 	expect(f.calls.map((c) => c.action)).toEqual([
 		"list",
-		"resolve",
 		"prepare",
 		"network",
+		"resolve",
 		"route",
 		"stop",
-		"remove",
 		"create",
 		"start",
 		"inspect",
 		"probe",
 		"route",
+		"remove",
 	]);
 	expect(f.calls.at(0)?.args).toEqual(["demo", "app"]);
 	expect(f.calls.find((c) => c.action === "stop")?.args).toEqual(["demo", "old", 45]);
@@ -178,6 +197,7 @@ test("recreate resolves first, withdraws routing, replaces scoped containers and
 			resourceId: "app",
 			revision: "rev",
 			spec: "spec",
+			instanceId: "instance-1",
 			imageId: "sha256:new",
 			command: ["node", "app.js"],
 			env: { FOO: "bar" },
@@ -207,7 +227,7 @@ test("uses default termination and skips omitted health checks", async () => {
 		resource: { type: "web", image: "app:1", ingress: { network: "internet", auth: false, port: 8080 } },
 	});
 	expect(f.calls.find((c) => c.action === "stop")?.args).toEqual(["demo", "old", 30]);
-	expect(f.calls.at(-1)?.args).toEqual([
+	expect(f.calls.findLast(({ action }) => action === "route")?.args).toEqual([
 		"app.demo",
 		{
 			address: "10.0.0.2",
@@ -225,7 +245,7 @@ test("null disables recreate readiness probes", async () => {
 	const f = fixture();
 	await f.strategy.deploy({ ...request, resource: { ...request.resource, healthcheckUrl: null } });
 	expect(f.calls.some(({ action }) => action === "probe")).toBe(false);
-	expect(f.calls.at(-1)?.action).toBe("route");
+	expect(f.calls.at(-1)?.action).toBe("remove");
 });
 
 test("propagates resolved secrets, arbitrary host mounts and CPU/memory limits to the replacement", async () => {
@@ -275,7 +295,7 @@ test.each([false, undefined])("publishes private policy when public is %s", asyn
 		...request,
 		resource: { ...request.resource, ingress: { port: 8080, network: "internet", auth: !publicPolicy } },
 	});
-	expect(f.calls.at(-1)?.args).toEqual([
+	expect(f.calls.findLast(({ action }) => action === "route")?.args).toEqual([
 		"app.demo",
 		expect.objectContaining({ network: "internet" as const, auth: true }),
 	]);
@@ -309,23 +329,21 @@ test("withdrawal failure prevents stopping containers", async () => {
 	expect(f.calls.some((c) => c.action === "stop")).toBe(false);
 });
 
-test.each([
-	"stopServiceContainer",
-	"removeServiceContainer",
-	"createResourceContainer",
-	"startServiceContainer",
-] as const)("deployment failures leave the route withdrawn: %s", async (method) => {
-	const f = fixture();
-	f.docker[method] = async () => {
-		throw new Error("deployment failed");
-	};
-	await expect(f.strategy.deploy(request)).rejects.toThrow(
-		method === "stopServiceContainer" || method === "removeServiceContainer"
-			? "Container retirement failed"
-			: "deployment failed",
-	);
-	expect(f.calls.filter((c) => c.action === "route").map((c) => c.args)).toEqual([["app.demo", undefined]]);
-});
+test.each(["stopServiceContainer", "createResourceContainer", "startServiceContainer"] as const)(
+	"prepublication failure retains the predecessor and leaves its route withdrawn: %s",
+	async (method) => {
+		const f = fixture();
+		f.docker[method] = async () => {
+			throw new Error("deployment failed");
+		};
+		await expect(f.strategy.deploy(request)).rejects.toThrow(
+			method === "stopServiceContainer" ? "Failed to stop previous containers" : "deployment failed",
+		);
+		expect(f.calls.filter((c) => c.action === "route").map((c) => c.args)).toEqual([["app.demo", undefined]]);
+		expect(f.current.get("old")?.state).toBe(method === "stopServiceContainer" ? "running" : "exited");
+		if (method === "stopServiceContainer") expect(f.calls.some(({ action }) => action === "create")).toBe(false);
+	},
+);
 
 test("readiness retries transient absence and never probes stopped containers or the wrong network", async () => {
 	const f = fixture();
@@ -366,6 +384,8 @@ test("readiness exhaustion is bounded and never publishes an unready endpoint", 
 			},
 			f.pause,
 		),
+		() => "instance",
+		new ResourceSpecification(),
 	);
 	await expect(strategy.deploy(request)).rejects.toThrow("Container readiness failed");
 	expect(probes).toBe(30);
@@ -373,8 +393,9 @@ test("readiness exhaustion is bounded and never publishes an unready endpoint", 
 	expect(f.calls.filter((c) => c.action === "route").map((c) => c.args)).toEqual([["app.demo", undefined]]);
 	expect(f.calls.slice(-2)).toEqual([
 		{ action: "stop", args: ["demo", "new", 45] },
-		{ action: "remove", args: ["demo", "new"] },
+		{ action: "remove", args: ["demo", "new", "retain-image"] },
 	]);
+	expect(f.current.get("old")?.state).toBe("exited");
 });
 
 test("publishes when the thirtieth readiness check succeeds", async () => {
@@ -385,23 +406,58 @@ test("publishes when the thirtieth readiness check succeeds", async () => {
 		f.docker,
 		f.routes,
 		new DeploymentContainers(f.docker, async () => ++probes === 30, f.pause),
+		() => "instance",
+		new ResourceSpecification(),
 	);
 	await strategy.deploy(request);
 	expect(probes).toBe(30);
 	expect(f.calls.filter(({ action }) => action === "pause")).toHaveLength(29);
-	expect(f.calls.at(-1)?.action).toBe("route");
+	expect(f.calls.at(-1)?.action).toBe("remove");
 });
 
-test("route publication failures propagate for the caller to retry", async () => {
+test("after uncertain route publication a fresh strategy rechecks and republishes the running replacement", async () => {
 	const f = fixture();
+	const routeTo = f.routes.routeTo;
 	f.routes.routeTo = async () => {
 		throw new Error("publication failed");
 	};
 	await expect(f.strategy.deploy(request)).rejects.toThrow("publication failed");
-	expect(f.calls.filter((c) => ["stop", "remove"].includes(c.action))).toEqual([
-		{ action: "stop", args: ["demo", "old", 45] },
-		{ action: "remove", args: ["demo", "old", "sha256:new"] },
+	expect(f.current.get("old")?.state).toBe("exited");
+	expect(f.current.get("new")?.state).toBe("running");
+	f.routes.routeTo = routeTo;
+	f.calls.length = 0;
+	await f.newStrategy().deploy(request);
+	expect([...f.current.keys()]).toEqual(["new"]);
+	expect(f.calls.filter(({ action }) => action === "route")).toEqual([
+		{ action: "route", args: ["app.demo", expect.objectContaining({ address: "10.0.0.2" })] },
 	]);
+	expect(f.calls.filter(({ action }) => ["resolve", "create", "start"].includes(action))).toEqual([]);
+	expect(f.calls.map(({ action }) => action).slice(-3)).toEqual(["probe", "route", "remove"]);
+});
+
+test("a retirement failure leaves the accepted replacement running for retry", async () => {
+	const f = fixture();
+	const remove = f.docker.removeServiceContainer;
+	f.docker.removeServiceContainer = async () => {
+		throw new Error("cannot remove predecessor");
+	};
+	await expect(f.strategy.deploy(request)).rejects.toThrow("Container retirement failed");
+	expect(f.current.get("old")?.state).toBe("exited");
+	expect(f.current.get("new")?.state).toBe("running");
+	f.docker.removeServiceContainer = remove;
+	await f.newStrategy().deploy(request);
+	expect([...f.current.keys()]).toEqual(["new"]);
+	expect(f.calls.filter(({ action }) => action === "create")).toHaveLength(1);
+});
+
+test("a forced same-spec rollout uses a fresh name and does not reuse the running predecessor", async () => {
+	const f = fixture();
+	f.current.get("old")!.spec = request.spec;
+	await f.strategy.deploy({ ...request, force: true });
+	expect(f.calls.find(({ action }) => action === "create")?.args).toEqual([
+		expect.objectContaining({ spec: request.spec, instanceId: "instance-1" }),
+	]);
+	expect([...f.current.keys()]).toEqual(["new"]);
 });
 
 test.each(["stopServiceContainer", "removeServiceContainer"] as const)(
@@ -421,9 +477,9 @@ test.each(["stopServiceContainer", "removeServiceContainer"] as const)(
 			};
 		} else {
 			const original = f.docker.removeServiceContainer;
-			f.docker.removeServiceContainer = async (serviceId, id, preserveImageId) => {
+			f.docker.removeServiceContainer = async (serviceId, id) => {
 				if (id === "new") throw cleanup;
-				await original(serviceId, id, preserveImageId);
+				await original(serviceId, id);
 			};
 		}
 		await expect(f.strategy.deploy(request)).rejects.toMatchObject({

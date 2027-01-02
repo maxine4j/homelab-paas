@@ -116,6 +116,11 @@ esac
             self.assertNotIn(secret, output)
             self.assertNotIn(secret, (self.root / "docker.log").read_text())
         self.assertIn(ANCESTOR, (self.root / "docker.log").read_text())
+        self.assertIn(
+            "--health-cmd wget -q -Y off -O /dev/null http://127.0.0.1:8080/health "
+            "--health-interval 5s --health-timeout 3s --health-retries 10",
+            (self.root / "docker.log").read_text(),
+        )
         self.assertEqual(
             (self.var / "platform/update/image").read_text(),
             "ghcr.io/maxine4j/homelab-paas@" + DIGEST + "\n",

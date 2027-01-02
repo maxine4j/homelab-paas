@@ -1,7 +1,7 @@
 import type { IngressNetwork } from "@homelab-paas/shared-contracts";
 import Router from "@koa/router";
 
-import type { IEndpointsStore } from "../../reconciler/networking/endpoints-store.ts";
+import type { IBoundEndpointReader } from "../../reconciler/networking/endpoints-store.ts";
 import { routeBindingHeader } from "../../reconciler/networking/route-binding.ts";
 import { logger } from "../../util/logger.ts";
 import type { AuthorizationLogFields } from "../../util/types.ts";
@@ -11,7 +11,7 @@ import { readSessionCookie, stripPlatformCookies } from "./session-cookie.ts";
 
 interface AuthorizationRouterDependencies {
 	network: IngressNetwork;
-	endpoints: { getAll: IEndpointsStore["getAll"] };
+	endpoints: IBoundEndpointReader;
 	sessions: { verifySession: IAuthService["verifySession"] };
 	workloadId: (host: string) => string | undefined;
 	authOrigin: () => string | undefined;

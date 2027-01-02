@@ -1,7 +1,7 @@
 import { request } from "node:http";
 
 import Koa from "koa";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { createStaticRouter } from "../../src/static/static-router.ts";
 import { StaticService } from "../../src/static/static-service.ts";
@@ -90,8 +90,18 @@ test("committed static bundles reconcile through real Git, disk, xDS and HTTP wi
 			containers: [],
 		});
 		await files.writeFile(`${directory}/state/demo/static/site/index.html`, "tampered");
+		const exportBundle = vi.spyOn(paas.git, "readDirectory");
 		await paas.audit.run("demo");
 		await paas.scheduler.settle();
+		await paas.reconciler.reconcile();
+		await paas.management.run();
+		expect(await paas.cache.getResource("demo", "site")).toMatchObject({ sync: "Synced", health: "Healthy" });
+		expect(exportBundle).not.toHaveBeenCalled();
+		expect(await get("/")).toEqual({ status: 200, body: "tampered" });
+		await files.rm(`${directory}/state/demo/static/site/index.html`);
+		expect((await get("/")).status).toBe(404);
+		await paas.scheduler.redeploy("demo");
+		expect(exportBundle).toHaveBeenCalledTimes(1);
 		expect(await get("/")).toEqual({ status: 200, body: "second" });
 	} finally {
 		await paas.stop();

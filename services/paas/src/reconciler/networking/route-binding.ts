@@ -8,21 +8,6 @@ export const routeBindingHeader = "x-paas-route-binding";
 export const routeBinding = (id: string, endpoint: Endpoint): string =>
 	`${id};v2-${endpoint.network}-${endpoint.auth ? "session" : "anonymous"}-${endpoint.static ? "static" : "web"}`;
 
-export const boundEndpoint = (
-	endpoints: Record<string, Endpoint>,
-	hostId: string,
-	binding: string,
-	network: Endpoint["network"],
-) => {
-	const entry = Object.entries(endpoints).find(
-		([id, endpoint]) =>
-			endpoint.network === network
-			&& routeBinding(id, endpoint) === binding
-			&& (id === hostId || (endpoint.primary && id.split(".").at(1) === hostId)),
-	);
-	return entry;
-};
-
 export const workloadHostId = (host: string, baseDomain: string, network: Endpoint["network"]): string | undefined => {
 	const portSuffix = `:${INGRESS_HTTPS_PORT}`;
 	const hostname = host.endsWith(portSuffix) ? host.slice(0, -portSuffix.length) : host;

@@ -7,7 +7,7 @@ import { ResourceRoutingPolicy } from "../../networking/resource-routing-policy.
 import { StaticResourceReconciler } from "./static-reconciler.ts";
 
 const fixture = () => {
-	const bundle = [{ path: "index.html", content: new Uint8Array([1]) }];
+	const bundle = { files: [{ path: "index.html", content: new Uint8Array([1]) }], contentId: "a".repeat(64) };
 	const readDirectory = vi.fn(async () => bundle);
 	const inspect = vi.fn(async () => "missing" as "missing" | "current");
 	const publish = vi.fn(async () => {});
@@ -51,17 +51,20 @@ test("publishes the exact bundle before routing with private ingress by default"
 	});
 	f.inspect.mockResolvedValue("current");
 	f.publish.mockClear();
+	f.readDirectory.mockClear();
 	await f.reconciler.reconcile({
 		...f.request,
 		resource: { ...f.request.resource, ingress: { network: "internet", auth: false }, primary: false },
 	});
 	expect(f.publish).not.toHaveBeenCalled();
+	expect(f.readDirectory).not.toHaveBeenCalled();
 	expect((await f.routes.getAll())["site.demo"]).toMatchObject({
 		network: "internet" as const,
 		auth: false,
 		primary: false,
 	});
 	await f.reconciler.reconcile({ ...f.request, force: true });
+	expect(f.readDirectory).toHaveBeenCalledTimes(1);
 	expect(f.publish).toHaveBeenCalledTimes(1);
 	expect(f.publish).toHaveBeenCalledWith(expect.anything(), f.bundle, { force: true });
 });

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import type { IDockerClient } from "../docker/docker-client.ts";
-import type { IHostPathResolver } from "../docker/docker-host-path-resolver.ts";
+import type { IHostPathBatchResolver } from "../docker/docker-host-path-resolver.ts";
 import type { DockerContainerDetails, DockerNetwork, Labels } from "../docker/types.ts";
 import { forwardingConfig } from "./tailscale-storage.ts";
 import type { DaemonStatus, GatewayEndpoint } from "./types.ts";
@@ -80,7 +80,7 @@ export class TailscaleDocker implements ITailscaleDocker {
 
 	constructor(
 		private readonly docker: Engine,
-		private readonly hostPaths: IHostPathResolver,
+		private readonly hostPaths: IHostPathBatchResolver,
 		private readonly clusterId: string,
 		private readonly directory: string,
 		private readonly coordinator?: string,
@@ -191,23 +191,25 @@ export class TailscaleDocker implements ITailscaleDocker {
 		const knownGateways = new Set(owned.map((entry) => entry.id));
 		const attachmentAllowed = (id: string, allowEnvoy: boolean): boolean =>
 			knownGateways.has(id) || (allowEnvoy && id === proxy?.id);
-		for (const network of [egress, link]) {
-			if (network.containerIds.some((id) => !attachmentAllowed(id, network === link)))
+		if (
+			egress.containerIds.some((id) => !attachmentAllowed(id, false))
+			|| link.containerIds.some((id) => !attachmentAllowed(id, true))
+		)
+			throw new UnsafeTailscaleTopology("unexpected-attachment");
+		for (const entry of containers) {
+			if (knownGateways.has(entry.id) || entry.state === "running") continue;
+			const stopped = await this.docker.inspectContainer(entry.id);
+			if (stopped?.networks[egress.name] || (entry.id !== proxy?.id && stopped?.networks[link.name]))
 				throw new UnsafeTailscaleTopology("unexpected-attachment");
-			for (const entry of containers) {
-				if (attachmentAllowed(entry.id, network === link) || entry.state === "running") continue;
-				const stopped = await this.docker.inspectContainer(entry.id);
-				if (stopped?.networks[network.name]) throw new UnsafeTailscaleTopology("unexpected-attachment");
-			}
 		}
 		if (proxy?.state !== "running") throw new Error("Envoy is unavailable");
 		let gateway = named && (await this.owned(named.id, this.labels));
 		for (const extra of owned) if (extra.id !== gateway?.id) await this.removeOwned(extra.id);
 		if (gateway && Object.keys(gateway.networks).some((name) => name !== egress.name && name !== link.name))
 			throw new UnsafeTailscaleTopology("unexpected-attachment");
-		const [node, forward] = await Promise.all([
-			this.hostPaths.resolve(join(this.directory, "node")),
-			this.hostPaths.resolve(join(this.directory, "forward")),
+		const [node, forward] = await this.hostPaths.resolveAll([
+			join(this.directory, "node"),
+			join(this.directory, "forward"),
 		]);
 		if (!node || !forward) throw new Error("Cannot resolve Tailscale storage mounts");
 		let image = await this.docker.inspectImage(this.image);
@@ -311,12 +313,13 @@ export class TailscaleDocker implements ITailscaleDocker {
 		const name = `${this.name}-${suffix}`;
 		const labels = this.role(`tailscale-${suffix}`);
 		const options = internal ? { [isolated]: "isolated" } : undefined;
-		const existing = await this.docker.inspectNetwork(name);
-		if (existing && !this.matches(existing.labels, labels)) throw new UnsafeTailscaleTopology("name-collision");
-		const id =
-			existing?.id ?? (await this.docker.createNetwork({ name, driver: "bridge", internal, labels, options }));
-		const network = await this.docker.inspectNetwork(id);
-		if (!network || network.id !== id) throw new Error("Tailscale bridge unavailable");
+		let network = await this.docker.inspectNetwork(name);
+		if (network && !this.matches(network.labels, labels)) throw new UnsafeTailscaleTopology("name-collision");
+		if (!network) {
+			const id = await this.docker.createNetwork({ name, driver: "bridge", internal, labels, options });
+			network = await this.docker.inspectNetwork(id);
+			if (!network || network.id !== id) throw new Error("Tailscale bridge unavailable");
+		}
 		if (
 			network.name !== name
 			|| network.driver !== "bridge"

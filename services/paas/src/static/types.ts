@@ -8,6 +8,6 @@ export interface StaticIdentity {
 export type StaticSnapshot = "current" | "missing" | "different";
 
 export interface StaticPublicationOptions {
-	/** Replaces files even when the existing bytes match the freshly exported bundle. */
+	/** Replaces files even when the manifest matches the freshly exported bundle. */
 	force?: boolean;
 }

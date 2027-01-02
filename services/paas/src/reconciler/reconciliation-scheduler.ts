@@ -64,8 +64,9 @@ export class ReconciliationScheduler implements IReconciliationScheduler {
 		if (this.unsubscribe || this.stopped) return;
 		this.unsubscribe = this.changes?.subscribe((change) => {
 			if (!change.desiredInputs) return;
-			for (const id of change.serviceId ? [change.serviceId] : Object.keys(this.config.getServices()))
-				void this.refreshInputs(id);
+			for (const id of this.forced.keys()) if (!this.config.hasService(id)) this.settleRemoved(id);
+			if (change.serviceId) void this.refreshInputs(change.serviceId);
+			else for (const id of Object.keys(this.config.getServices())) void this.refreshInputs(id);
 		});
 	}
 
@@ -79,13 +80,13 @@ export class ReconciliationScheduler implements IReconciliationScheduler {
 	}
 
 	invalidate(serviceId: string): void {
-		if (this.stopped || !Object.hasOwn(this.config.getServices(), serviceId)) return;
+		if (this.stopped || !this.config.hasService(serviceId)) return;
 		this.dirty.add(serviceId);
 		this.dispatch();
 	}
 
 	refreshInputs(serviceId: string): Promise<void> {
-		if (this.stopped || !Object.hasOwn(this.config.getServices(), serviceId)) return Promise.resolve();
+		if (this.stopped || !this.config.hasService(serviceId)) return Promise.resolve();
 		const pending = this.refreshes.get(serviceId);
 		if (pending) {
 			this.refreshAgain.add(serviceId);
@@ -98,7 +99,7 @@ export class ReconciliationScheduler implements IReconciliationScheduler {
 	}
 
 	redeploy(serviceId: string): Promise<void> {
-		if (!Object.hasOwn(this.config.getServices(), serviceId)) return Promise.reject(new RedeployError("not-found"));
+		if (!this.config.hasService(serviceId)) return Promise.reject(new RedeployError("not-found"));
 		if (this.stopped) return Promise.reject(new RedeployError("unavailable"));
 		this.inputs.invalidate(serviceId);
 		const result = new Promise<void>((resolve, reject) => {
@@ -157,7 +158,7 @@ export class ReconciliationScheduler implements IReconciliationScheduler {
 	}
 
 	private async executeLifecycle(serviceId: string, action: "pause" | "resume"): Promise<void> {
-		if (!Object.hasOwn(this.config.getServices(), serviceId)) throw new ServiceLifecycleError("not-found", action);
+		if (!this.config.hasService(serviceId)) throw new ServiceLifecycleError("not-found", action);
 		if (this.stopped || !this.lifecycle) throw new ServiceLifecycleError("unavailable", action);
 		let fallback: number | undefined;
 		try {
@@ -191,11 +192,11 @@ export class ReconciliationScheduler implements IReconciliationScheduler {
 	private async drain(): Promise<void> {
 		while (this.dirty.size && !this.stopped) {
 			const serviceId = this.dirty.values().next().value!;
-			this.dirty.delete(serviceId);
-			if (!Object.hasOwn(this.config.getServices(), serviceId)) {
-				this.deadlines.delete(serviceId);
+			if (!this.config.hasService(serviceId)) {
+				this.settleRemoved(serviceId);
 				continue;
 			}
+			this.dirty.delete(serviceId);
 			const waiters = this.forced.get(serviceId);
 			this.forced.delete(serviceId);
 			if (!waiters && (this.deadlines.get(serviceId) ?? 0) > this.now()) continue;
@@ -213,6 +214,14 @@ export class ReconciliationScheduler implements IReconciliationScheduler {
 				await this.recoverDeadline(serviceId, fallback);
 			});
 		}
+	}
+
+	private settleRemoved(serviceId: string): void {
+		this.dirty.delete(serviceId);
+		this.deadlines.delete(serviceId);
+		const waiters = this.forced.get(serviceId);
+		this.forced.delete(serviceId);
+		for (const waiter of waiters ?? []) waiter.resolve();
 	}
 
 	private async recoverDeadline(serviceId: string, fallback?: number): Promise<void> {

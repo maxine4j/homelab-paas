@@ -2,8 +2,8 @@ import type { IngressNetwork } from "@homelab-paas/shared-contracts";
 
 import type { IPaasConfig } from "../config/paas-config.ts";
 import type { FrontendResult } from "../frontend/frontend-service.ts";
-import type { IEndpointsStore } from "../reconciler/networking/endpoints-store.ts";
-import { boundEndpoint, workloadHostId } from "../reconciler/networking/route-binding.ts";
+import type { IBoundEndpointReader } from "../reconciler/networking/endpoints-store.ts";
+import { workloadHostId } from "../reconciler/networking/route-binding.ts";
 import type { IStaticStore } from "./static-store.ts";
 
 export interface IStaticService {
@@ -14,7 +14,7 @@ export interface IStaticService {
 export class StaticService implements IStaticService {
 	constructor(
 		private readonly config: IPaasConfig,
-		private readonly endpoints: { getAll: IEndpointsStore["getAll"] },
+		private readonly endpoints: IBoundEndpointReader,
 		private readonly store: { read: IStaticStore["read"] },
 		private readonly network: IngressNetwork,
 	) {}
@@ -29,7 +29,7 @@ export class StaticService implements IStaticService {
 		const { baseDomain } = this.config.getIngressConfig();
 		const id = workloadHostId(host, baseDomain, this.network);
 		if (!id || !binding) return { kind: "missing" };
-		const entry = boundEndpoint(await this.endpoints.getAll(), id, binding, this.network);
+		const entry = await this.endpoints.getBoundEndpoint(id, binding, this.network);
 		if (!entry?.[1].static) return { kind: "missing" };
 		const [resourceId, serviceId] = entry[0].split(".");
 		if (!resourceId || !serviceId) return { kind: "missing" };

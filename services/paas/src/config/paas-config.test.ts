@@ -344,6 +344,21 @@ test("enforces service ID reservations and length in configuration keys", () => 
 		);
 });
 
+test("service membership reflects accepted reloads and excludes inherited properties", async () => {
+	let content = JSON.stringify(minimumConfig);
+	const config = new PaasConfig(async () => content);
+	expect(() => config.hasService("demo")).toThrow("has not been loaded");
+	await config.load();
+	expect(config.hasService("constructor")).toBe(false);
+	expect(config.hasService("demo")).toBe(false);
+	content = JSON.stringify({ ...minimumConfig, services: { demo: { remote: "https://example.com/demo" } } });
+	await config.reload();
+	expect(config.hasService("demo")).toBe(true);
+	content = JSON.stringify(minimumConfig);
+	await config.reload();
+	expect(config.hasService("demo")).toBe(false);
+});
+
 test("reload publishes validated settings atomically and getters return independent values", async () => {
 	let content = JSON.stringify(minimumConfig);
 	const configuration = new PaasConfig(async () => content);

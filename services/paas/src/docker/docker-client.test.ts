@@ -266,7 +266,7 @@ test("exposes metrics TCP port without publishing it, preserving explicit host b
 	});
 });
 
-test("removes an image by immutable ID including multiple repository tags", async () => {
+test("requests non-force image removal without traversing parent images", async () => {
 	const calls: string[] = [];
 	const client = new DockerClient({
 		async request(method, path) {
@@ -275,7 +275,7 @@ test("removes an image by immutable ID including multiple repository tags", asyn
 		},
 	});
 	await client.removeImage("sha256:old");
-	expect(calls).toEqual(["DELETE /images/sha256%3Aold?force=true"]);
+	expect(calls).toEqual(["DELETE /images/sha256%3Aold?noprune=true"]);
 });
 
 test.each([404, 409, 500])("reports image removal status %i", async (status) => {
@@ -326,57 +326,22 @@ test("returns live HostConfig CPU and memory settings independently of specifica
 	expect((await f.client.inspectContainer("id"))?.limits).toEqual({ nanoCpus: 500000000, memoryBytes: 268435456 });
 });
 
-test("prunes host-wide unused containers, networks, all images and build cache without removing volumes", async () => {
-	const calls: { method: string; path: string; body: unknown }[] = [];
-	const client = new DockerClient({
-		async request(method, path, body) {
-			calls.push({ method, path, body });
-			return {
-				status: 200,
-				body: JSON.stringify(path === "/networks/prune" ? { NetworksDeleted: null } : { SpaceReclaimed: 100 }),
-			};
+test("decodes image protection and references from Docker metadata", async () => {
+	const f = fixture(200, {
+		Id: "sha256:a",
+		Config: { Labels: { "homelab-paas.protected": "true" } },
+		RepoTags: ["app:current", "app:backup"],
+		RepoDigests: ["app@sha256:a"],
+	});
+	expect(await f.client.inspectImage("sha256:a")).toEqual({
+		id: "sha256:a",
+		metadata: {
+			labels: { "homelab-paas.protected": "true" },
+			tags: ["app:current", "app:backup"],
+			digests: ["app@sha256:a"],
 		},
 	});
-	expect(await client.pruneUnused()).toBe(300);
-	expect(calls).toEqual([
-		{ method: "POST", path: "/containers/prune", body: undefined },
-		{ method: "POST", path: "/networks/prune", body: undefined },
-		{
-			method: "POST",
-			path: `/images/prune?filters=${encodeURIComponent(JSON.stringify({ dangling: ["false"] }))}`,
-			body: undefined,
-		},
-		{ method: "POST", path: "/build/prune?all=true", body: undefined },
-	]);
 });
-
-test.each(["/containers/prune", "/networks/prune", "/images/prune", "/build/prune"])(
-	"reports prune failures at %s and permits a subsequent retry",
-	async (failedPath) => {
-		let fail = true;
-		const client = new DockerClient({
-			async request(_method, path) {
-				if (fail && path.startsWith(failedPath)) return { status: 500, body: "prune failed" };
-				return {
-					status: 200,
-					body: JSON.stringify(path === "/networks/prune" ? { NetworksDeleted: [] } : { SpaceReclaimed: 0 }),
-				};
-			},
-		});
-		await expect(client.pruneUnused()).rejects.toMatchObject({ kind: "unavailable" });
-		fail = false;
-		expect(await client.pruneUnused()).toBe(0);
-	},
-);
-
-test.each(["not json", "{}", '{"SpaceReclaimed":-1}', '{"SpaceReclaimed":"100"}'])(
-	"rejects malformed prune responses: %s",
-	async (raw) => {
-		await expect(fixture(200, undefined, raw).client.pruneUnused()).rejects.toMatchObject({
-			kind: "invalid-response",
-		});
-	},
-);
 
 test.each([
 	{ exitCode: 0, owner: undefined },
@@ -660,9 +625,11 @@ test("lists running containers by default with optional stopped containers and l
 });
 
 test("inspects container state and network addresses without interpreting labels", async () => {
+	const createdAt = "2026-01-01T00:00:00.123456789Z";
 	const f = fixture(200, {
 		Id: "c",
 		Image: "sha256:a",
+		Created: createdAt,
 		State: { Running: false },
 		HostConfig: { NanoCpus: 0, Memory: 0 },
 		Config: { Labels: { owner: "x" }, Env: ["SECRET=value"] },
@@ -672,6 +639,7 @@ test("inspects container state and network addresses without interpreting labels
 		env: { SECRET: "value" },
 		id: "c",
 		imageId: "sha256:a",
+		createdAt,
 		running: false,
 		labels: { owner: "x" },
 		limits: { nanoCpus: 0, memoryBytes: 0 },

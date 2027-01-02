@@ -30,11 +30,55 @@ const request: WorkerDeploymentRequest = {
 	},
 };
 
-test("worker recreate protects its resolved image during predecessor retirement", async () => {
+test("worker recreate removes predecessors only after every replacement is ready", async () => {
 	const f = fixture();
 	f.old();
 	await f.service.deploy(request);
-	expect(f.docker.removeServiceContainer).toHaveBeenCalledWith("demo", "old", "image");
+	expect(f.events.indexOf("stop:old")).toBeLessThan(f.events.indexOf("start:new-1"));
+	expect(f.events.indexOf("remove:old")).toBeGreaterThan(f.events.indexOf("probe:new-2"));
+});
+
+test.each(["create", "start", "probe"] as const)(
+	"failed recreate %s retains stopped predecessors until the next complete rollout",
+	async (failure) => {
+		const f = fixture();
+		f.old();
+		f.old("old-stopped", request.spec, "exited");
+		const create = vi.mocked(f.docker.createResourceContainer);
+		const start = vi.mocked(f.docker.startServiceContainer);
+		if (failure === "create")
+			create
+				.mockImplementationOnce(create.getMockImplementation()!)
+				.mockRejectedValueOnce(new Error("create failed"));
+		if (failure === "start")
+			start
+				.mockImplementationOnce(start.getMockImplementation()!)
+				.mockRejectedValueOnce(new Error("start failed"));
+		if (failure === "probe") f.probe.mockImplementation(async (address) => address === "new-1");
+		await expect(f.service.deploy(request)).rejects.toThrow();
+		expect([...f.containers.values()].map(({ id, state }) => [id, state])).toEqual([
+			["old", "exited"],
+			["old-stopped", "exited"],
+		]);
+		f.probe.mockResolvedValue(true);
+		await f.newService().deploy(request);
+		expect([...f.containers.values()]).toEqual([
+			expect.objectContaining({ spec: request.spec, state: "running" }),
+			expect.objectContaining({ spec: request.spec, state: "running" }),
+		]);
+	},
+);
+
+test("recreate resumes ready replacements from Docker after interrupted retirement", async () => {
+	const f = fixture();
+	f.old();
+	vi.mocked(f.docker.removeServiceContainer).mockRejectedValueOnce(new Error("remove failed"));
+	await expect(f.service.deploy(request)).rejects.toThrow("Worker retirement failed");
+	expect(f.containers.get("old")?.state).toBe("exited");
+	await f.newService().deploy(request);
+	expect([...f.containers.keys()]).toEqual(["new-1", "new-2"]);
+	expect(f.docker.createResourceContainer).toHaveBeenCalledTimes(2);
+	expect(f.probe).toHaveBeenCalledTimes(4);
 });
 
 test.each(["limits", "alias"])("does not retain worker replicas with observed %s drift", async (drift) => {
@@ -177,13 +221,8 @@ const fixture = () => {
 	});
 	const sleep = vi.fn(async (_ms: number) => {});
 	let instance = 0;
-	return {
-		containers,
-		events,
-		docker,
-		probe,
-		sleep,
-		service: new DeploymentService(
+	const newService = () =>
+		new DeploymentService(
 			(["recreate", "surge"] as const).map(
 				(name) =>
 					new WorkerDeploymentStrategy(
@@ -194,7 +233,15 @@ const fixture = () => {
 						new ResourceSpecification(),
 					),
 			),
-		),
+		);
+	return {
+		containers,
+		events,
+		docker,
+		probe,
+		sleep,
+		service: newService(),
+		newService,
 		old(id = "old", spec = "previous", state = "running") {
 			containers.set(id, { id, spec, state, resourceId: "jobs", revision: "rev1", imageId: "old-image" });
 		},
@@ -296,9 +343,9 @@ test.each(["stopServiceContainer", "removeServiceContainer"] as const)(
 			});
 		} else {
 			const retire = vi.mocked(f.docker.removeServiceContainer).getMockImplementation()!;
-			vi.mocked(f.docker.removeServiceContainer).mockImplementation(async (serviceId, id, preserveImageId) => {
+			vi.mocked(f.docker.removeServiceContainer).mockImplementation(async (serviceId, id) => {
 				if (id === "new-1") throw cleanup;
-				await retire(serviceId, id, preserveImageId);
+				await retire(serviceId, id);
 			});
 		}
 		await expect(
@@ -308,7 +355,7 @@ test.each(["stopServiceContainer", "removeServiceContainer"] as const)(
 			errors: [startup, expect.objectContaining({ errors: [cleanup] })],
 		});
 		expect(f.docker.stopServiceContainer).toHaveBeenCalledWith("demo", "new-2", 60);
-		expect(f.docker.removeServiceContainer).toHaveBeenCalledWith("demo", "new-2");
+		expect(f.docker.removeServiceContainer).toHaveBeenCalledWith("demo", "new-2", "retain-image");
 		expect(f.docker.stopServiceContainer).not.toHaveBeenCalledWith("demo", "old", expect.anything());
 	},
 );
@@ -324,7 +371,7 @@ test("failure to create the second replica cleans the earlier success and preser
 	).rejects.toBe(failure);
 	expect([...f.containers.keys()]).toEqual(["old"]);
 	expect(f.docker.stopServiceContainer).toHaveBeenCalledExactlyOnceWith("demo", "new-1", 60);
-	expect(f.docker.removeServiceContainer).toHaveBeenCalledExactlyOnceWith("demo", "new-1");
+	expect(f.docker.removeServiceContainer).toHaveBeenCalledExactlyOnceWith("demo", "new-1", "retain-image");
 });
 
 test("failed replica cleanup and prior-success cleanup both preserve their failures without duplicate retirement", async () => {
@@ -356,7 +403,7 @@ test("failed replica cleanup and prior-success cleanup both preserve their failu
 		["demo", "new-2", 60],
 		["demo", "new-1", 60],
 	]);
-	expect(f.docker.removeServiceContainer).toHaveBeenCalledExactlyOnceWith("demo", "new-1");
+	expect(f.docker.removeServiceContainer).toHaveBeenCalledExactlyOnceWith("demo", "new-1", "retain-image");
 	expect([...f.containers.keys()]).toEqual(["old", "new-1", "new-2"]);
 });
 

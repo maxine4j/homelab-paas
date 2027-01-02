@@ -16,6 +16,8 @@ const durations = new Map<string, number>([
 	["control-plane update failure: unhealthy restore", 52],
 	["initial deployment owns isolated resources and unchanged Git keeps the workload", 12],
 	["recreate serves committed updates and retires the previous container", 16],
+	// Local Docker run includes two readiness windows and a control-plane restart.
+	["failed recreate keeps its stopped predecessor through startup cleanup until recovery", 95],
 	["surge serves committed updates and retires the previous container", 16],
 	["failed surge readiness preserves the serving revision", 43],
 	["simple devices support web and worker access, supplementary groups and replacement", 34],

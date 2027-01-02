@@ -371,7 +371,14 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	const deploymentContainers = new DeploymentContainers(docker, probe, sleep);
 	const deployment = new DeploymentService(
 		[
-			new RecreateDeploymentStrategy(routing, docker, networking, deploymentContainers),
+			new RecreateDeploymentStrategy(
+				routing,
+				docker,
+				networking,
+				deploymentContainers,
+				() => nanoid(10),
+				specification,
+			),
 			new SurgeDeploymentStrategy(routing, docker, networking, deploymentContainers, () => nanoid(10)),
 			...(["recreate", "surge"] as const).map(
 				(name) =>
@@ -542,9 +549,20 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 		new HealthHistoryService(new HealthHistoryStore(state), Date.now),
 		inspection,
 	);
+	lifecycle.registerShutdownHandler(
+		changes.subscribe(({ desiredInputs }) => {
+			if (desiredInputs) uiService.synchronizeConfiguration();
+		}),
+	);
 	serviceSnapshots = () => uiService.listServices();
 	const managementState = new ManagementStateTask(health, uiService);
-	const orphanCleanup = new OrphanCleanup(config, docker, scheduler, changes, nanoid);
+	const orphanCleanup = new OrphanCleanup(
+		config,
+		docker,
+		{ settle: () => scheduler.settle(), serialize: (operation) => reconciler.serialize(operation) },
+		changes,
+		nanoid,
+	);
 	orphanCleanup.initialize();
 	lifecycle.registerShutdownHandler(() => orphanCleanup.stop());
 	const audit = new DriftAudit(
@@ -649,12 +667,12 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 	let workloadIngressReady = false;
 	for (const network of ["internet", "tailscale"] as const) {
 		const effectiveEndpoints = {
-			getAll: () =>
+			getBoundEndpoint: (hostId: string, binding: string) =>
 				!workloadIngressReady
-					? Promise.resolve({})
+					? Promise.resolve(undefined)
 					: network === "tailscale"
-						? networking.getTailnetEndpoints()
-						: endpoints.getAll(),
+						? networking.getBoundTailnetEndpoint(hostId, binding)
+						: endpoints.getBoundEndpoint(hostId, binding, network),
 		};
 		const authorization = new Koa()
 			.use(createMetricsMiddleware(metrics, Date.now))
@@ -666,7 +684,7 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 					sessions,
 					workloadId: (host) => {
 						const id = workloadHostId(host, baseDomain, network);
-						return id && Object.hasOwn(config.getServices(), id.split(".").at(-1)!) ? id : undefined;
+						return id && config.hasService(id.split(".").at(-1)!) ? id : undefined;
 					},
 					authOrigin: () =>
 						(network === "tailscale" ? platform().internalAuth : platform().publicAuth)?.origin,
@@ -835,14 +853,14 @@ export async function start(lifecycle: Lifecycle, options: StartOptions = {}): P
 			task: {
 				run: async () => {
 					const results = await Promise.allSettled([
-						updateLauncher.pruneUnused().then((reclaimedBytes) => {
-							if (reclaimedBytes === undefined)
+						updateLauncher.pruneUnused().then((removedContainers) => {
+							if (removedContainers === undefined)
 								logger.info("Docker cleanup deferred for control-plane update");
-							else logger.info({ reclaimedBytes }, "Docker cleanup completed");
+							else logger.info({ removedContainers }, "Docker cleanup completed");
 						}),
 						internalCleanup.run().then(() => logger.info("Internal platform cleanup completed")),
 						dashboards
-							.pruneRemoved((id) => Object.hasOwn(config.getServices(), id))
+							.pruneRemoved((id) => config.hasService(id))
 							.then(() => logger.info("Dashboard publication cleanup completed")),
 					]);
 					const failures = results

@@ -3,8 +3,71 @@ import { expect, test, vi } from "vitest";
 import { InMemoryKeyValueStore } from "../../store/in-memory-store.ts";
 import { ReconciliationStore } from "../reconciliation-store.ts";
 import { EndpointsStore } from "./endpoints-store.ts";
+import { routeBinding } from "./route-binding.ts";
 
 const endpoint = { address: "10.0.0.2", port: 80, network: "internet" as const, auth: false, primary: false };
+
+test("a bound resource or alias reads only its owner's pause and route state", async () => {
+	const values = new InMemoryKeyValueStore<unknown>();
+	const read = vi.spyOn(values, "get");
+	const list = vi.fn(async () => ["demo", "other"]);
+	const state = new ReconciliationStore(values);
+	const store = new EndpointsStore(values, list, state);
+	const primary = { ...endpoint, primary: true };
+	const binding = routeBinding("web.demo", primary);
+	await store.set("web.demo", primary);
+	await values.set("other.state", null);
+	await values.set("other.routes", null);
+	read.mockClear();
+	for (const host of ["web.demo", "demo"]) {
+		expect(await store.getBoundEndpoint(host, binding, "internet")).toEqual(["web.demo", primary]);
+	}
+	expect(read.mock.calls).toEqual([["demo.state"], ["demo.routes"], ["demo.state"], ["demo.routes"]]);
+	expect(list).not.toHaveBeenCalled();
+	read.mockClear();
+	for (const [host, header] of [
+		["other", binding],
+		["web.demo", "web.aa.demo;v2"],
+		["../demo", binding],
+	] as const)
+		expect(await store.getBoundEndpoint(host, header, "internet")).toBeUndefined();
+	expect(read).not.toHaveBeenCalled();
+	await expect(store.getAll()).rejects.toThrow("Cannot read reconciliation data");
+	await values.set("demo.state", null);
+	await expect(store.getBoundEndpoint("demo", binding, "internet")).rejects.toThrow(
+		"Cannot read reconciliation data",
+	);
+	await values.set("demo.state", { phase: "ready", paused: true });
+	await values.set("demo.routes", null);
+	read.mockClear();
+	expect(await store.getBoundEndpoint("demo", binding, "internet")).toBeUndefined();
+	expect(read.mock.calls).toEqual([["demo.state"]]);
+	await values.set("demo.state", { phase: "ready", paused: false });
+	await expect(store.getBoundEndpoint("demo", binding, "internet")).rejects.toThrow(
+		"Cannot read reconciliation data",
+	);
+});
+
+test("scoped reads enforce pending cutover before persistence succeeds and after restart", async () => {
+	const values = new InMemoryKeyValueStore<unknown>();
+	const list = vi.fn(async () => ["demo"]);
+	const store = new EndpointsStore(values, list);
+	await store.set("main.demo", { ...endpoint, primary: true });
+	await store.set("moving.demo", endpoint);
+	const main = routeBinding("main.demo", endpoint);
+	const moving = routeBinding("moving.demo", endpoint);
+	const assertWithdrawal = async (reader: EndpointsStore) => {
+		expect(await reader.getBoundEndpoint("moving.demo", moving, "internet")).toBeUndefined();
+		expect(await reader.getBoundEndpoint("demo", main, "internet")).toBeUndefined();
+		expect(await reader.getBoundEndpoint("main.demo", main, "internet")).toEqual(["main.demo", endpoint]);
+	};
+	vi.spyOn(values, "set").mockRejectedValueOnce(new Error("storage failure"));
+	await expect(store.beginCutover("demo", ["moving"], true)).rejects.toThrow("Cannot write reconciliation data");
+	await assertWithdrawal(store);
+	await store.beginCutover("demo", ["moving"], true);
+	await assertWithdrawal(new EndpointsStore(values, list));
+	expect(list).not.toHaveBeenCalled();
+});
 test("paused routes are hidden from every reader across restart, and service withdrawal removes all routes", async () => {
 	const values = new InMemoryKeyValueStore<unknown>();
 	const state = new ReconciliationStore(values);

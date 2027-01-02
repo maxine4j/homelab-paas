@@ -41,6 +41,7 @@ export class WorkerDeploymentStrategy implements DeploymentStrategy<WorkerDeploy
 		const retiring = current.filter(({ id }) => !retainedIds.has(id)).map(({ id }) => id);
 		const missing = (resource.replicas ?? 1) - retained.length;
 		const imageId = missing > 0 ? await this.docker.resolveImage(resource.image) : undefined;
+		const timeoutSeconds = resource.termination?.timeoutSeconds ?? 30;
 		for (const { id } of retained)
 			await this.containers.waitReady({
 				serviceId,
@@ -48,7 +49,8 @@ export class WorkerDeploymentStrategy implements DeploymentStrategy<WorkerDeploy
 				networkName: network.name,
 				resource,
 			});
-		if (this.name === "recreate") await this.retire(request, retiring, imageId);
+		if (this.name === "recreate")
+			await this.containers.stop(serviceId, retiring, timeoutSeconds, "Failed to stop previous workers");
 		// startReady owns a failed replica; this ledger owns earlier ready replicas.
 		const readyCandidates: string[] = [];
 		try {
@@ -69,21 +71,13 @@ export class WorkerDeploymentStrategy implements DeploymentStrategy<WorkerDeploy
 			return this.containers.cleanupFailed(
 				serviceId,
 				readyCandidates,
-				resource.termination?.timeoutSeconds ?? 30,
+				timeoutSeconds,
 				failure,
 				"Worker startup and cleanup failed",
 			);
 		}
-		if (this.name === "surge") await this.retire(request, retiring);
-	}
-
-	private async retire(request: WorkerDeploymentRequest, ids: string[], preserveImageId?: string): Promise<void> {
-		await this.containers.retire(
-			request.serviceId,
-			ids,
-			request.resource.termination?.timeoutSeconds ?? 30,
-			"Worker retirement failed",
-			preserveImageId,
-		);
+		if (this.name === "recreate")
+			await this.containers.removeStopped(serviceId, retiring, "Worker retirement failed");
+		else await this.containers.retire(serviceId, retiring, timeoutSeconds, "Worker retirement failed");
 	}
 }

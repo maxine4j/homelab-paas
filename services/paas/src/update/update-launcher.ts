@@ -1,6 +1,7 @@
 import type { UiPaasReleaseTrack, UiPaasUpdateAttempt, UiPaasUpdateHistory } from "@homelab-paas/shared-contracts";
 
 import { DockerClientError } from "../docker/docker-client.ts";
+import type { IDockerVolumeHelperCleanup } from "../docker/docker-service.ts";
 import type {
 	CreateControlPlaneUpdaterOptions,
 	DockerControlPlaneContainer,
@@ -20,10 +21,9 @@ interface ILaunchDocker {
 	startContainer(id: string): Promise<void>;
 	/** Removes without force, so a concurrent successful start cannot be removed. */
 	removeContainer(id: string): Promise<void>;
-	pruneUnused(): Promise<number>;
 }
 
-interface ILaunchInfrastructure {
+interface ILaunchInfrastructure extends IDockerVolumeHelperCleanup {
 	controlPlaneUpdaterName(): string;
 	inspectControlPlaneContainer(): Promise<{ id: string }>;
 	createControlPlaneUpdater(options: Omit<CreateControlPlaneUpdaterOptions, "name" | "labels">): Promise<string>;
@@ -57,7 +57,7 @@ export interface IUpdateLauncher {
 	/** Reserves and starts an independent helper for the currently eligible image. */
 	launch(image: string, track?: UiPaasReleaseTrack): Promise<{ attemptId: string }>;
 	history(): Promise<UiPaasUpdateHistory>;
-	/** Serializes host-wide Docker cleanup with admission. Undefined means cleanup was deferred. */
+	/** Serializes cluster Docker cleanup with admission. Undefined means cleanup was deferred. */
 	pruneUnused(): Promise<number | undefined>;
 }
 
@@ -139,7 +139,7 @@ export class UpdateLauncher implements IUpdateLauncher {
 	async pruneUnused(): Promise<number | undefined> {
 		return this.serialize(async () => {
 			if ((await this.inspectAdmission()).admission !== "idle") return undefined;
-			return this.docker.pruneUnused();
+			return this.infrastructure.pruneVolumeHelpers();
 		});
 	}
 

@@ -22,7 +22,7 @@ const fixture = () => {
 		getLogs: vi.fn(async () => ({ containerId: "c", content: "live", tail: 200 as const })),
 	} satisfies IPaasUiService;
 	const changes = new ChangeBus();
-	const history = { observe: async (snapshot: UiService) => snapshot, interrupt: vi.fn() };
+	const history = { observe: vi.fn(async (snapshot: UiService) => snapshot), interrupt: vi.fn(), forget: vi.fn() };
 	return {
 		ui,
 		config,
@@ -38,7 +38,7 @@ test("enriches cached service snapshots with recorded health history once per ob
 		...service,
 		healthTimeline: { observedAt: 123, periods: [{ start: 123, end: 123, health: service.health }] },
 	}));
-	const cache = new CachedPaasUiService(f.ui, f.config, f.changes, { observe, interrupt: vi.fn() });
+	const cache = new CachedPaasUiService(f.ui, f.config, f.changes, { ...f.history, observe });
 	await cache.refresh();
 	expect((await cache.getService("demo")).healthTimeline?.observedAt).toBe(123);
 	await cache.getService("demo");
@@ -194,9 +194,24 @@ test("configuration changes discard old cache entries and in-flight fills cannot
 	expect((await f.cache.getService("demo")).health).toBe("Missing");
 	release();
 	expect((await old).health).toBe("Missing");
+	expect(f.history.observe).toHaveBeenCalledTimes(1);
 	f.config.getServices = () => ({});
 	await expect(f.cache.getService("demo")).rejects.toMatchObject({ kind: "not-found" });
 	await expect(f.cache.getResource("demo", "app")).rejects.toMatchObject({ kind: "not-found" });
+	expect(f.history.forget).toHaveBeenCalledExactlyOnceWith("demo");
+});
+
+test("configuration changes forget removed services even if the same ID is re-added before the next observation", async () => {
+	const f = fixture();
+	await f.cache.refresh();
+	const sources = f.config.getServices();
+	f.config.getServices = () => ({});
+	f.cache.synchronizeConfiguration();
+	f.config.getServices = () => sources;
+	f.cache.synchronizeConfiguration();
+	await f.cache.refresh();
+	expect(f.history.forget).toHaveBeenCalledExactlyOnceWith("demo");
+	expect(f.history.observe).toHaveBeenCalledTimes(2);
 });
 
 test("events, logs and configuration delegate without caching", async () => {

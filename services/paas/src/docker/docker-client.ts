@@ -15,6 +15,7 @@ import type {
 	DockerControlPlaneHostConfig,
 	DockerControlPlaneImage,
 	DockerHealthcheck,
+	DockerImage,
 	DockerNetwork,
 	DockerVolume,
 	Labels,
@@ -86,23 +87,16 @@ export interface IDockerClient {
 	/** Allows the full graceful termination timeout plus five seconds for the Engine response. */
 	stopContainer(id: string, timeoutSeconds: number): Promise<void>;
 	removeContainer(id: string): Promise<void>;
-	/** Removes by immutable ID, including all tags. Caller must freshly verify no containers use it.
-	 * Running-container conflicts still reject; stopped-container references do not prevent removal.
+	/** Requests removal by immutable ID without forcing conflicts or pruning parent images.
+	 * Caller checks ownership, protection and current references before requesting removal.
 	 */
 	removeImage(id: string): Promise<void>;
-	inspectImage(reference: string): Promise<{ id: string } | null>;
+	inspectImage(reference: string): Promise<DockerImage | null>;
 	pullImage(reference: string): Promise<void>;
 }
 
-export interface IDockerPruneClient {
-	/** Host-wide equivalent of system prune --all, excluding volumes. Returns reclaimed bytes.
-	 * Rejects with DockerClientError; earlier deletions remain if a later prune fails.
-	 */
-	pruneUnused(): Promise<number>;
-}
-
 /** Docker Engine adapter; naming, ownership and deployment policy belong to callers. */
-export class DockerClient implements IDockerClient, IDockerPruneClient {
+export class DockerClient implements IDockerClient {
 	constructor(
 		private readonly transport: IDockerTransport,
 		private readonly elapsedNow: () => number = () => performance.now(),
@@ -283,6 +277,7 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 		return {
 			id: data.Id,
 			imageId: data.Image,
+			...(data.Created !== undefined ? { createdAt: data.Created } : {}),
 			...(data.HostConfig
 				? { limits: { nanoCpus: data.HostConfig.NanoCpus, memoryBytes: data.HostConfig.Memory } }
 				: {}),
@@ -628,17 +623,27 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 	}
 
 	async removeImage(id: string): Promise<void> {
-		await this.request("DELETE", `/images/${encodeURIComponent(id)}?force=true`, undefined, [200]);
+		await this.request("DELETE", `/images/${encodeURIComponent(id)}?noprune=true`, undefined, [200]);
 	}
 
-	async inspectImage(reference: string): Promise<{ id: string } | null> {
+	async inspectImage(reference: string): Promise<DockerImage | null> {
 		const response = await this.request(
 			"GET",
 			`/images/${encodeURIComponent(reference)}/json`,
 			undefined,
 			[200, 404],
 		);
-		return response.status === 404 ? null : { id: decode(identity, response.body).Id };
+		if (response.status === 404) return null;
+		const { Id, Config, RepoTags, RepoDigests } = decode(imageInspection, response.body);
+		if (!Config || RepoTags === undefined || RepoDigests === undefined) return { id: Id };
+		return {
+			id: Id,
+			metadata: {
+				labels: Config.Labels,
+				tags: RepoTags ?? [],
+				digests: RepoDigests ?? [],
+			},
+		};
 	}
 
 	async pullImage(reference: string): Promise<void> {
@@ -665,28 +670,6 @@ export class DockerClient implements IDockerClient, IDockerPruneClient {
 				});
 			}
 		}
-	}
-
-	async pruneUnused(): Promise<number> {
-		let reclaimedBytes = 0;
-		const imageFilters = encodeURIComponent(JSON.stringify({ dangling: ["false"] }));
-		for (const path of [
-			"/containers/prune",
-			"/networks/prune",
-			`/images/prune?filters=${imageFilters}`,
-			"/build/prune?all=true",
-		]) {
-			const response = await this.request("POST", path, undefined, [200]);
-			if (path === "/networks/prune") {
-				decode(z.object({ NetworksDeleted: z.array(z.string()).nullable() }), response.body);
-			} else {
-				reclaimedBytes += decode(
-					z.object({ SpaceReclaimed: z.number().int().nonnegative() }),
-					response.body,
-				).SpaceReclaimed;
-			}
-		}
-		return reclaimedBytes;
 	}
 
 	private readControlPlaneConfig(config: z.infer<typeof controlPlaneConfig>): DockerControlPlaneConfig {
@@ -798,6 +781,11 @@ const labels = z
 	.record(z.string(), z.string())
 	.nullable()
 	.transform((value) => value ?? {});
+const imageInspection = identity.extend({
+	Config: z.object({ Labels: labels }).nullish(),
+	RepoTags: z.array(z.string()).nullish(),
+	RepoDigests: z.array(z.string()).nullish(),
+});
 const containers = z.array(
 	z.object({
 		Id: z.string().min(1),
@@ -819,6 +807,7 @@ const network = z.object({
 const container = z.object({
 	Id: z.string().min(1),
 	Image: z.string().min(1),
+	Created: z.iso.datetime({ offset: true }).optional(),
 	State: z.object({
 		Running: z.boolean(),
 		Paused: z.boolean().optional(),

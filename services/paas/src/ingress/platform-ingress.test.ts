@@ -42,6 +42,19 @@ test.each([
 	},
 );
 
+test("ingress admission and return URLs do not copy every configured source", () => {
+	const scoped = {
+		...config,
+		getServices: () => {
+			throw new Error("Unexpected service snapshot");
+		},
+	};
+	const routes = { "app.demo": endpoint };
+	const url = "https://demo.public.example.test/";
+	expect(selectPlatformIngress(scoped, routes).publicAuth).toBeDefined();
+	expect(validIngressReturn(url, scoped, "internet", routes)).toBe(url);
+});
+
 test("permits return to same-network, published and authenticated workloads", () => {
 	const routes: Record<string, Endpoint> = {
 		"app.demo": endpoint,

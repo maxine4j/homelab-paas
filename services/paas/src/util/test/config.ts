@@ -72,6 +72,7 @@ export const testConfig = (
 		getGitConfig: () => value.git,
 		getGitEnvironment: () => environment,
 		getReconciliationConfig: () => value.reconciliation,
+		hasService: (serviceId) => Object.hasOwn(value.services, serviceId),
 		getServices: () => value.services,
 		getEditableConfig: () => ({ config: sanitize(value), revision: "fixture", fields: [] }),
 		updateConfig: async () => {
